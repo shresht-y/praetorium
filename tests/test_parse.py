@@ -1,9 +1,9 @@
+import pytest
+
+from conftest import FIXTURE, read
 from praetorium.parse import parse_note
 from praetorium.schema import load_schema
 from praetorium.vault import AmbiguousNote, NoteNotFound, load_all, resolve
-from conftest import FIXTURE, read
-
-import pytest
 
 
 def sqlite_note():
@@ -20,7 +20,7 @@ def test_frontmatter_subset():
 
 
 def test_quoted_scalars_and_lists():
-    note = parse_note("x.md", '---\na: "x: y"\nb: \'it\'\'s\'\nc: ["p, q", r]\n---\nbody\n')
+    note = parse_note("x.md", "---\na: \"x: y\"\nb: 'it''s'\nc: [\"p, q\", r]\n---\nbody\n")
     assert note.fm == {"a": "x: y", "b": "it's", "c": ["p, q", "r"]}
 
 

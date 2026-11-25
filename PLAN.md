@@ -296,6 +296,17 @@ Each phase ends with a check on the real legion, not just tests.
      hook on `/search`.
    - Migrations add note `id`s and block IDs, each run only after you approve it.
    - Legion: the guardrail hook goes live.
+   - Built in slices, each reviewed before the next starts:
+     - **2a, cache and search** (built 2026-11-25): parser with positioned links, tags, callouts and fences; Obsidian
+       link resolution; the persistent SQLite index with incremental refresh; the full query grammar; `^block`
+       reads, `neighbors`, `backlinks`. Plus the quality gate (ruff, mypy, warnings as errors, coverage floor, CI).
+     - **2b, writes and history:** `set-props`, `create`, `draft`, `rename`, `replace-section`; summary and folder
+       schema checks; the `versions` table; events in SQLite, which also enables `agent:`.
+     - **2c, leases:** scopes, expiry, FIFO wait queues, caps, `--wait`; an injectable clock for tests.
+     - **2d, server:** `praetoriumd` HTTP API with token auth, SSE events, the CLI's client mode, the file watcher.
+     - **2e, remote MCP and git sync.**
+     - **2f, migrations, recall hook on `/search`, the retrieval eval, the legion guardrail hook**, and the
+       done-when checks on the real hub.
    - **Done when:**
      - the retrieval eval matches or beats today's recall tests (18 of 18 intended hits, 0 of 5 false attaches),
        with the median answer under 200 tokens;

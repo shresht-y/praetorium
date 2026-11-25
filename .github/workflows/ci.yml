@@ -1,16 +1,28 @@
 name: ci
+
 on:
   push:
     branches: [main]
   pull_request:
 
 jobs:
-  test:
+  check:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
+        python: ["3.11", "3.13"]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
-      - run: uv run --group dev pytest -q
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Lint
+        run: uv run --group dev ruff check
+      - name: Format
+        run: uv run --group dev ruff format --check
+      - name: Types
+        run: uv run --group dev mypy
+      - name: Tests
+        run: uv run --group dev pytest --cov --cov-report=term

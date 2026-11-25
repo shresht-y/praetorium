@@ -31,7 +31,7 @@ class Schema:
 
     @property
     def superseded_marker(self) -> str:
-        return self.raw.get("bullets", {}).get("superseded_marker", "**Superseded")
+        return str(self.raw.get("bullets", {}).get("superseded_marker", "**Superseded"))
 
     def headings_for(self, note_type: str | None) -> list[str]:
         return list(self.raw.get("types", {}).get(note_type or "", {}).get("headings", []))

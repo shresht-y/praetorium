@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 
@@ -18,8 +18,15 @@ def identity() -> dict[str, str]:
 
 def record(vault: Path, kind: str, note: str | None = None, section: str | None = None, **detail) -> None:
     """Best-effort: logging must never fail the command that triggered it."""
-    event = {"v": 1, "ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
-             **identity(), "kind": kind, "note": note, "section": section, "detail": detail}
+    event = {
+        "v": 1,
+        "ts": datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+        **identity(),
+        "kind": kind,
+        "note": note,
+        "section": section,
+        "detail": detail,
+    }
     try:
         state = vault / ".praetorium"
         state.mkdir(exist_ok=True)

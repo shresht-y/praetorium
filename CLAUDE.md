@@ -9,6 +9,16 @@ It is meant to be open-sourced: no personal paths, names or project details in c
   (such as `semantic`) may add dependencies; the core must keep working without them.
   Tests: `uv run --group dev pytest`.
   The UI (Phase 3) is the only part allowed a JavaScript toolchain, and it lives in `ui/`.
+- **Quality gate** (CI runs it on Linux and Windows, Python 3.11 and 3.13; run it before every commit):
+  `uv run --group dev ruff check && uv run --group dev ruff format --check && uv run --group dev mypy && uv run --group dev pytest --cov`.
+  - ruff: the rule set in `pyproject.toml`. Fix findings rather than adding `noqa`; a `noqa` needs a reason on the line.
+  - mypy must pass on `src/`. New and changed functions get type annotations.
+  - pytest treats warnings as errors (unclosed files and SQLite connections included), and branch coverage must
+    stay at or above `fail_under`. Every bug fix comes with a test that fails without it.
+  - Close what you open: SQLite connections and the index through `with` or `close()`. Read every row of a query
+    (`fetchall`), since a half-read statement pins a WAL connection to an old snapshot.
+- **Review:** every phase slice gets an independent code review before it is called done; findings are fixed or
+  answered in the commit or PR, not dropped.
 - Markdown files are the source of truth. Anything under a vault's `.praetorium/` must be rebuildable or disposable.
 - Writes change only the bytes they mean to: never re-serialize a whole note or its frontmatter.
 - Anything that limits agents (schema rules, lock timeouts, caps, review policy) is enforced in code and covered

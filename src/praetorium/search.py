@@ -1,18 +1,24 @@
-"""Ranked search over a vault with SQLite FTS5 (BM25), at bullet, section or note granularity.
+"""Ranked search over the index with SQLite FTS5 (BM25), at bullet, section or note granularity.
 
-Phase 1 builds the index in memory on every call; at a few hundred notes that takes well under a second.
-The engine (Phase 2) keeps the same tables on disk and updates them as files change.
+1. Candidates come from FTS5: every unit containing at least one of the query's positive words or phrases, best
+   BM25 score first.
+2. Each candidate is checked against the rest of the query in order: note filters, the default status and
+   superseded rules, then words that must or mustn't appear (FTS5 membership, so stemming matches ranking), then
+   regexes and line/block/section scopes on the unit's text.
+3. Results stop at `limit`, then `budget` trims them by token cost.
+
+A query without words (only filters, scopes or regexes) has no ranking: note-filter queries list notes newest
+first, and the others scan every unit of the matching notes in note order.
 """
 
 from __future__ import annotations
 
-import re
-import sqlite3
+from collections.abc import Iterator
 from dataclasses import dataclass
 
-from praetorium.parse import BLOCK_ID, Note, estimate_tokens
-from praetorium.query import Query
-from praetorium.schema import Schema
+from praetorium.index import NoteMeta, VaultIndex
+from praetorium.parse import Note, estimate_tokens
+from praetorium.query import Query, Term, Unit
 
 UNITS = ("bullet", "section", "note")
 # BM25 column weights. Each table's columns: path, idx, superseded (unindexed), title, aliases, <third>, body.
@@ -23,7 +29,6 @@ WEIGHTS = {
     "section": (0, 0, 0, 3.0, 2.0, 3.0, 1.0),
     "note": (0, 0, 0, 10.0, 6.0, 4.0, 1.0),
 }
-LIST_MARKER = re.compile(r"^([-*+]|\d+[.)])\s+")
 
 
 @dataclass
@@ -41,77 +46,109 @@ class Hit:
         return estimate_tokens(self.text)
 
 
-def _clean(text: str) -> str:
-    return BLOCK_ID.sub("", LIST_MARKER.sub("", text))
+def search(
+    index: VaultIndex,
+    query: Query,
+    *,
+    unit: str = "bullet",
+    limit: int = 8,
+    budget: int | None = None,
+    include_all: bool = False,
+) -> list[Hit]:
+    if unit not in UNITS:
+        raise ValueError(f"unit must be one of {', '.join(UNITS)}")
+    active = index.schema.active_statuses
+    status_free = include_all or query.filters_status()
+
+    def note_ok(m: NoteMeta) -> bool:
+        return status_free or (m.prop("status") or "active") in active
+
+    if query.is_note_level:
+        notes = [m for m in index.meta.values() if note_ok(m) and query.accepts_note(m)]
+        notes.sort(key=lambda m: (m.prop("updated") or "", m.path), reverse=True)
+        listed = [Hit("note", index.note(m.path), "", m.prop("summary") or "", 0.0, 1) for m in notes[:limit]]
+        return fit(listed, limit, budget)
+
+    members: dict[str, set[tuple[str, int]]] = {}
+
+    def has_term(path: str, idx: int):
+        def check(term: Term) -> bool:
+            if term.text not in members:
+                rows = index.db.execute(f"SELECT path, idx FROM {unit} WHERE {unit} MATCH ?", (term.fts(),))
+                members[term.text] = set(rows)
+            return (path, idx) in members[term.text]
+
+        return check
+
+    hits: list[Hit] = []
+    for path, idx, superseded, score in _candidates(index, query, unit):
+        meta = index.meta.get(path)
+        if meta is None or not note_ok(meta) or (superseded and not include_all):
+            continue
+
+        def unit_text(path: str = path, idx: int = idx) -> Unit:  # built only if a regex or scope needs it
+            return _unit(index.note(path), unit, idx)
+
+        if not query.accepts(meta, unit_text, has_term(path, idx)):
+            continue
+        hits.append(_hit(index.note(path), unit, idx, score))
+        if len(hits) >= limit:
+            break
+    return fit(hits, limit, budget)
 
 
-class Index:
-    def __init__(self, notes: list[Note], schema: Schema):
-        self.schema = schema
-        self.notes = {n.path: n for n in notes}
-        self.db = sqlite3.connect(":memory:")
-        cols = "path UNINDEXED, idx UNINDEXED, superseded UNINDEXED, title, aliases, {third}, body"
-        for unit, third in (("bullet", "heading"), ("section", "heading"), ("note", "summary")):
-            self.db.execute(f"CREATE VIRTUAL TABLE {unit} USING fts5({cols.format(third=third)}, "
-                            "tokenize='porter unicode61')")
-        self.db.execute("CREATE TEMP TABLE allowed(path TEXT PRIMARY KEY)")
-        marker = schema.superseded_marker
-        for note in notes:
-            title, aliases = note.title, " ".join(note.prop_list("aliases"))
-            for i, b in enumerate(note.blocks):
-                self.db.execute("INSERT INTO bullet VALUES (?,?,?,?,?,?,?)",
-                                (note.path, i, int(marker in b.text.split("\n")[0]), title, aliases, b.section,
-                                 _clean(b.text)))
-            for i, s in enumerate(note.sections):
-                body = note.slice(s.start, s.own_end)
-                if body.strip():
-                    self.db.execute("INSERT INTO section VALUES (?,?,0,?,?,?,?)",
-                                    (note.path, i, title, aliases, s.heading, body))
-            self.db.execute("INSERT INTO note VALUES (?,0,0,?,?,?,?)",
-                            (note.path, title, aliases, note.prop("summary") or "", note.slice(note.body_start,
-                                                                                                len(note.lines))))
-
-    def _allow(self, query: Query, include_all: bool) -> list[Note]:
-        active = self.schema.active_statuses
-        allowed = [n for n in self.notes.values() if query.accepts(n) and (
-            include_all or query.filters_status() or (n.prop("status") or "active") in active)]
-        self.db.execute("DELETE FROM allowed")
-        self.db.executemany("INSERT INTO allowed VALUES (?)", [(n.path,) for n in allowed])
-        return allowed
-
-    def search(self, query: Query, unit: str = "bullet", limit: int = 8, budget: int | None = None,
-               include_all: bool = False) -> list[Hit]:
-        if unit not in UNITS:
-            raise ValueError(f"unit must be one of {', '.join(UNITS)}")
-        allowed = self._allow(query, include_all)
-        expr = query.fts()
-        if expr is None:  # filters only: list the matching notes, newest first
-            allowed.sort(key=lambda n: (n.prop("updated") or "", n.path), reverse=True)
-            hits = [Hit("note", n, "", n.prop("summary") or "", 0.0, 1) for n in allowed]
-            return _fit(hits, limit, budget)
+def _candidates(index: VaultIndex, query: Query, unit: str) -> Iterator[tuple[str, int, int, float]]:
+    expr = query.fts()
+    if expr is not None:
         weights = ", ".join(str(w) for w in WEIGHTS[unit])
-        rows = self.db.execute(
-            f"SELECT path, idx, bm25({unit}, {weights}) AS s FROM {unit} "
-            f"WHERE {unit} MATCH ? AND path IN (SELECT path FROM allowed) AND (? OR superseded = 0) "
-            f"ORDER BY s LIMIT ?", (expr, int(include_all), limit)).fetchall()
-        return _fit([self._hit(unit, path, idx, -s) for path, idx, s in rows], limit, budget)
+        yield from (
+            (p, i, s, -score)
+            for p, i, s, score in index.db.execute(
+                f"SELECT path, idx, superseded, bm25({unit}, {weights}) AS score FROM {unit} WHERE {unit} MATCH ? "
+                "ORDER BY score",
+                (expr,),
+            )
+        )
+        return
+    order = sorted(index.meta.values(), key=lambda m: (m.prop("updated") or "", m.path), reverse=True)
+    for m in order:
+        yield from (
+            (m.path, i, s, 0.0)
+            for i, s in index.db.execute(f"SELECT idx, superseded FROM {unit} WHERE path = ? ORDER BY idx", (m.path,))
+        )
 
-    def _hit(self, unit: str, path: str, idx: int, score: float) -> Hit:
-        note = self.notes[path]
-        if unit == "bullet":
-            b = note.blocks[idx]
-            return Hit(unit, note, b.section, b.text, score, b.start + 1, b.block_id)
-        if unit == "section":
-            s = note.sections[idx]
-            return Hit(unit, note, s.heading, note.slice(s.start, s.own_end).rstrip(), score, s.start + 1)
-        return Hit(unit, note, "", note.prop("summary") or "", score, 1)
+
+def _unit(note: Note, unit: str, idx: int) -> Unit:
+    if unit == "bullet":
+        b = note.blocks[idx]
+        sec = note.section_at(b.start)
+        return Unit(b.text, b.text.split("\n"), [b.text], [note.slice(sec.start, sec.own_end)])
+    if unit == "section":
+        s = note.sections[idx]
+        text = note.slice(s.start, s.own_end)
+        blocks = [b.text for b in note.blocks if s.start <= b.start < s.own_end]
+        return Unit(text, text.splitlines(), blocks, [text])
+    text = note.slice(note.body_start, len(note.lines))
+    sections = [note.slice(s.start, s.own_end) for s in note.sections]
+    return Unit(text, text.splitlines(), [b.text for b in note.blocks], sections)
 
 
-def _fit(hits: list[Hit], limit: int, budget: int | None) -> list[Hit]:
+def _hit(note: Note, unit: str, idx: int, score: float) -> Hit:
+    if unit == "bullet":
+        b = note.blocks[idx]
+        return Hit(unit, note, b.section, b.text, score, b.start + 1, b.block_id)
+    if unit == "section":
+        s = note.sections[idx]
+        return Hit(unit, note, s.heading, note.slice(s.start, s.own_end).rstrip(), score, s.start + 1)
+    return Hit(unit, note, "", note.prop("summary") or "", score, 1)
+
+
+def fit(hits: list[Hit], limit: int, budget: int | None) -> list[Hit]:
     hits = hits[:limit]
     if budget is None:
         return hits
-    kept, used = [], 0
+    kept: list[Hit] = []
+    used = 0
     for h in hits:
         if kept and used + h.tokens > budget:
             break

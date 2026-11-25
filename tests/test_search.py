@@ -1,21 +1,35 @@
+from praetorium.index import open_index
 from praetorium.query import parse_query
 from praetorium.schema import load_schema
-from praetorium.search import Index
-from praetorium.vault import load_all
+from praetorium.search import search
+
+
+class _Ix:
+    def __init__(self, vault):
+        self.ix = open_index(vault, load_schema(vault))
+
+    def search(self, query, **kw):
+        return search(self.ix, query, **kw)
 
 
 def index(vault):
-    schema = load_schema(vault)
-    return Index(load_all(vault, schema), schema)
+    return _Ix(vault)
 
 
 def test_query_parsing():
+    from praetorium.query import Filter, Not, Term
+
     q = parse_query('busy "busy timeout" -wal type:knowledge -path:Old [aliases:FTS5] [related] tag:#database')
-    assert q.words == ["busy"] and q.phrases == ["busy timeout"] and q.excluded == ["wal"]
-    assert [(f.key, f.value, f.negated, f.prop) for f in q.filters] == [
-        ("type", "knowledge", False, ""), ("path", "Old", True, ""), ("prop", "FTS5", False, "aliases"),
-        ("prop", "", False, "related"), ("tag", "#database", False, "")]
-    assert parse_query("what is the lock").words == ["lock"]  # stopwords dropped
+    assert q.soft == [Term("busy"), Term("busy timeout", True)]
+    assert q.hard == [
+        Not(Term("wal")),
+        Filter("type", "knowledge"),
+        Not(Filter("path", "Old")),
+        Filter("prop", "FTS5", "aliases"),
+        Filter("prop", "", "related"),
+        Filter("tag", "#database"),
+    ]
+    assert parse_query("what is the lock").soft == [Term("lock")]  # stopwords dropped
 
 
 def test_bullet_search_finds_the_right_bullet(vault):

@@ -1,4 +1,5 @@
-"""The `praetorium` / `prae` command line (docs/cli.md). Phase 1: direct mode on the vault's files."""
+"""The `praetorium` / `prae` command line (docs/cli.md). Direct mode: the library runs in-process on the vault's
+files, with the index cached at `<vault>/.praetorium/index.db`."""
 
 from __future__ import annotations
 
@@ -9,12 +10,13 @@ import sys
 from pathlib import Path
 
 from praetorium import __version__, events
+from praetorium.index import VaultIndex, open_index
 from praetorium.parse import Note, estimate_tokens
 from praetorium.query import parse_query
 from praetorium.schema import load_schema
-from praetorium.search import UNITS, Hit, Index
+from praetorium.search import UNITS, Hit, search
 from praetorium.store import LockTimeout, Store, WriteRefused
-from praetorium.vault import load_all, resolve, split_ref
+from praetorium.vault import split_ref
 
 EXIT_OK, EXIT_USAGE, EXIT_REFUSED, EXIT_LOCK = 0, 1, 2, 3
 
@@ -33,24 +35,48 @@ def _vault(args) -> Path:
     return path
 
 
+def _index(args) -> VaultIndex:
+    """The vault's index, opened once per command; main() closes it."""
+    if getattr(args, "opened_index", None) is None:
+        vault = _vault(args)
+        args.opened_index = open_index(vault, load_schema(vault))
+    index: VaultIndex = args.opened_index
+    return index
+
+
 def _out(args, payload: dict, text: str) -> None:
     print(json.dumps(payload, ensure_ascii=False, indent=1) if args.json else text)
 
 
 def _hit_json(h: Hit) -> dict:
-    return {"unit": h.unit, "note": h.note.path, "section": h.section, "line": h.line, "block": h.block_id,
-            "score": round(h.score, 2), "tokens": h.tokens, "text": h.text}
+    return {
+        "unit": h.unit,
+        "note": h.note.path,
+        "section": h.section,
+        "line": h.line,
+        "block": h.block_id,
+        "score": round(h.score, 2),
+        "tokens": h.tokens,
+        "text": h.text,
+    }
 
 
 def cmd_search(args) -> int:
-    vault = _vault(args)
-    schema = load_schema(vault)
     query = parse_query(args.query)
-    if not query.has_terms and not query.filters:
+    if query.is_empty:
         raise UsageError("The query has no words or filters.")
-    hits = Index(load_all(vault, schema), schema).search(query, args.unit, args.limit, args.budget, args.all)
-    events.record(vault, "search", None, None, query=args.query, unit=args.unit,
-                  results=list(dict.fromkeys(h.note.path for h in hits)))
+    index = _index(args)
+    hits = search(index, query, unit=args.unit, limit=args.limit, budget=args.budget, include_all=args.all)
+    events.record(
+        index.vault,
+        "search",
+        None,
+        None,
+        query=args.query,
+        unit=args.unit,
+        results=list(dict.fromkeys(h.note.path for h in hits)),
+        hits=[[h.note.path, h.line, h.block_id] for h in hits],
+    )
     if not hits:
         _out(args, {"results": []}, "No results.")
         return EXIT_OK
@@ -60,8 +86,11 @@ def cmd_search(args) -> int:
         score = f"score {h.score:.1f}, " if h.score else ""
         blocks.append(f"{n}. {where}  ({score}~{h.tokens} tok, line {h.line})\n" + _indent(h.text))
     total = sum(h.tokens for h in hits)
-    _out(args, {"results": [_hit_json(h) for h in hits], "tokens": total},
-         "\n".join(blocks) + f"\n-- {len(hits)} results, ~{total} tokens")
+    _out(
+        args,
+        {"results": [_hit_json(h) for h in hits], "tokens": total},
+        "\n".join(blocks) + f"\n-- {len(hits)} results, ~{total} tokens",
+    )
     return EXIT_OK
 
 
@@ -70,33 +99,79 @@ def _indent(text: str) -> str:
 
 
 def _summary(note: Note) -> tuple[dict, str]:
-    outline = []
-    for s in note.sections:
-        if s.level:
-            outline.append({"heading": s.heading, "level": s.level, "line": s.start + 1,
-                            "tokens": estimate_tokens(note.slice(s.start, s.end))})
+    sections = [s for s in note.sections if s.level]
+    outline = [
+        {
+            "heading": s.heading,
+            "level": s.level,
+            "line": s.start + 1,
+            "tokens": estimate_tokens(note.slice(s.start, s.end)),
+        }
+        for s in sections
+    ]
     meta = {k: note.prop(k) for k in ("type", "status", "updated", "summary")}
-    payload = {"note": note.path, "hash": note.hash, "tokens": note.tokens, **meta,
-               "aliases": note.prop_list("aliases"), "links": note.links, "outline": outline}
-    head = " · ".join(x for x in (meta["type"], meta["status"], meta["updated"] and f"updated {meta['updated']}",
-                                  f"~{note.tokens} tok", f"hash {note.hash}") if x)
+    aliases = note.prop_list("aliases")
+    payload = {
+        "note": note.path,
+        "hash": note.hash,
+        "tokens": note.tokens,
+        **meta,
+        "aliases": aliases,
+        "links": note.links,
+        "outline": outline,
+    }
+    head = " · ".join(
+        x
+        for x in (
+            meta["type"],
+            meta["status"],
+            meta["updated"] and f"updated {meta['updated']}",
+            f"~{note.tokens} tok",
+            f"hash {note.hash}",
+        )
+        if x
+    )
     lines = [f"{note.path}  [{head}]"]
     if meta["summary"]:
         lines.append(f"summary: {meta['summary']}")
-    if payload["aliases"]:
-        lines.append("aliases: " + ", ".join(payload["aliases"]))
+    if aliases:
+        lines.append("aliases: " + ", ".join(aliases))
     if note.links:
         lines.append("links: " + ", ".join(f"[[{t}]]" for t in note.links))
-    if outline:
+    if sections:
         lines.append("outline:")
-        lines += [f"  {'#' * o['level']} {o['heading']}  (~{o['tokens']} tok, line {o['line']})" for o in outline]
+        lines += [
+            f"  {'#' * s.level} {s.heading}  (~{estimate_tokens(note.slice(s.start, s.end))} tok, line {s.start + 1})"
+            for s in sections
+        ]
     return payload, "\n".join(lines)
 
 
 def cmd_read(args) -> int:
-    vault = _vault(args)
-    ref, heading = split_ref(args.note)
-    note = resolve(load_all(vault, load_schema(vault)), ref)
+    index = _index(args)
+    vault = index.vault
+    ref, heading, block_id = split_ref(args.note)
+    note = index.note(index.resolve(ref))
+    if block_id:
+        block = note.block(block_id)
+        if block is None:
+            have = ", ".join("^" + b.block_id for b in note.blocks if b.block_id) or "none"
+            raise UsageError(f"{note.path} has no block ^{block_id}. Its block IDs: {have}.")
+        events.record(vault, "read", note.path, block.section, tier="block", block=block.block_id)
+        _out(
+            args,
+            {
+                "note": note.path,
+                "hash": note.hash,
+                "section": block.section,
+                "block": block.block_id,
+                "line": block.start + 1,
+                "tokens": estimate_tokens(block.text),
+                "text": block.text,
+            },
+            block.text,
+        )
+        return EXIT_OK
     tier = args.tier or ("section" if heading else "summary")
     if tier == "section":
         if not heading:
@@ -106,15 +181,20 @@ def cmd_read(args) -> int:
             have = ", ".join(s.heading for s in note.sections if s.level) or "none"
             raise UsageError(f"{note.path} has no section '{heading}'. Its sections: {have}.")
         text = note.slice(sec.start, sec.end).rstrip()
-        payload = {"note": note.path, "hash": note.hash, "section": sec.heading, "line": sec.start + 1,
-                   "tokens": estimate_tokens(text), "text": text}
+        payload = {
+            "note": note.path,
+            "hash": note.hash,
+            "section": sec.heading,
+            "line": sec.start + 1,
+            "tokens": estimate_tokens(text),
+            "text": text,
+        }
         events.record(vault, "read", note.path, sec.heading, tier=tier)
         _out(args, payload, text)
         return EXIT_OK
     if tier == "full":
         events.record(vault, "read", note.path, None, tier=tier)
-        _out(args, {"note": note.path, "hash": note.hash, "tokens": note.tokens, "text": note.text},
-             note.text.rstrip())
+        _out(args, {"note": note.path, "hash": note.hash, "tokens": note.tokens, "text": note.text}, note.text.rstrip())
         return EXIT_OK
     payload, text = _summary(note)
     events.record(vault, "read", note.path, None, tier="summary")
@@ -122,22 +202,86 @@ def cmd_read(args) -> int:
     return EXIT_OK
 
 
-def _write_result(args, result, verb: str) -> int:
-    where = result.path + (f" › {result.section}" if result.section else "")
-    _out(args, {"note": result.path, "section": result.section, "line": result.line, "hash": result.hash},
-         f"{verb} {where} (line {result.line}); hash {result.hash}")
+def _note_line(item: dict) -> str:
+    if item["path"] is None:
+        return f"  [[{item['target']}]]  (unresolved)"
+    arrow = {"out": "→", "in": "←", "both": "↔"}[item["direction"]]
+    extra = " · ".join(x for x in (item.get("type"), item.get("status"), f"~{item['tokens']} tok") if x)
+    hops = f" {item['hops']} hops" if item["hops"] > 1 else ""
+    line = f"  {arrow}{hops} {item['path']}  [{extra}]"
+    return line + (f"\n      {item['summary']}" if item.get("summary") else "")
+
+
+def cmd_neighbors(args) -> int:
+    index = _index(args)
+    path = index.resolve(split_ref(args.note)[0])
+    both = not (args.inbound or args.outbound)
+    items = index.neighbors(path, args.hops, inbound=both or args.inbound, outbound=both or args.outbound)
+    events.record(index.vault, "neighbors", path, None, hops=args.hops, results=[i["path"] for i in items if i["path"]])
+    text = f"{path}: {len(items)} neighbors" + ("\n" + "\n".join(_note_line(i) for i in items) if items else "")
+    _out(args, {"note": path, "neighbors": items}, text)
     return EXIT_OK
 
 
+def cmd_backlinks(args) -> int:
+    index = _index(args)
+    path = index.resolve(split_ref(args.note)[0])
+    linked = []
+    for ln in index.backlinks(path):
+        src = index.note(ln.src)
+        block = src.block_at(ln.line - 1)
+        context = block.text if block else src.lines[ln.line - 1].rstrip("\r\n")
+        linked.append(
+            {
+                "note": ln.src,
+                "line": ln.line,
+                "kind": ln.kind,
+                "embed": ln.embed,
+                "heading": ln.heading,
+                "block": ln.block,
+                "text": context,
+            }
+        )
+    unlinked = [{"note": p, "line": n, "text": t} for p, n, t in index.unlinked_mentions(path)] if args.unlinked else []
+    events.record(
+        index.vault,
+        "backlinks",
+        path,
+        None,
+        results=list(dict.fromkeys(x["note"] for x in linked)),
+        unlinked=args.unlinked,
+    )
+    lines = [f"{path}: {len(linked)} backlinks"]
+    lines += [f"  {x['note']}:{x['line']}\n" + _indent(str(x["text"])) for x in linked]
+    if args.unlinked:
+        lines.append(f"unlinked mentions: {len(unlinked)}")
+        lines += [f"  {x['note']}:{x['line']}\n" + _indent(str(x["text"])) for x in unlinked]
+    _out(args, {"note": path, "linked": linked, "unlinked": unlinked}, "\n".join(lines))
+    return EXIT_OK
+
+
+def _write_result(args, result, verb: str) -> int:
+    where = result.path + (f" › {result.section}" if result.section else "")
+    _out(
+        args,
+        {"note": result.path, "section": result.section, "line": result.line, "hash": result.hash},
+        f"{verb} {where} (line {result.line}); hash {result.hash}",
+    )
+    return EXIT_OK
+
+
+def _store(args) -> Store:
+    index = _index(args)
+    return Store(index.vault, index.schema, index)
+
+
 def cmd_append(args) -> int:
-    vault = _vault(args)
-    result = Store(vault, load_schema(vault)).append(args.note, args.section, args.bullet, args.if_match)
+    result = _store(args).append(args.note, args.section, args.bullet, args.if_match)
     return _write_result(args, result, "Appended to")
 
 
 def cmd_supersede(args) -> int:
-    vault = _vault(args)
-    result = Store(vault, load_schema(vault)).supersede(args.note, args.match, args.now_true, args.if_match)
+    result = _store(args).supersede(args.note, args.match, args.now_true, args.if_match)
     return _write_result(args, result, "Superseded a bullet in")
 
 
@@ -159,9 +303,21 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_search)
 
     r = sub.add_parser("read", parents=[common], help="read a note's summary, one section, or all of it")
-    r.add_argument("note", help="path, title or alias; add #Heading for a section")
+    r.add_argument("note", help="id, path, title or alias; add #Heading for a section or #^id for a block")
     r.add_argument("--tier", choices=("summary", "section", "full"))
     r.set_defaults(func=cmd_read)
+
+    nb = sub.add_parser("neighbors", parents=[common], help="notes linked to or from a note")
+    nb.add_argument("note")
+    nb.add_argument("--hops", type=int, default=1)
+    nb.add_argument("--in", dest="inbound", action="store_true", help="only notes linking here")
+    nb.add_argument("--out", dest="outbound", action="store_true", help="only notes this one links to")
+    nb.set_defaults(func=cmd_neighbors)
+
+    bl = sub.add_parser("backlinks", parents=[common], help="links to a note, with their context")
+    bl.add_argument("note")
+    bl.add_argument("--unlinked", action="store_true", help="also list mentions of its title or aliases")
+    bl.set_defaults(func=cmd_backlinks)
 
     a = sub.add_parser("append", parents=[common], help="add a dated bullet to a section")
     a.add_argument("note")
@@ -185,7 +341,8 @@ def main(argv: list[str] | None = None) -> int:
             stream.reconfigure(encoding="utf-8", errors="replace")
     args = build_parser().parse_args(argv)
     try:
-        return args.func(args)
+        code: int = args.func(args)
+        return code
     except (UsageError, LookupError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_USAGE
@@ -195,3 +352,6 @@ def main(argv: list[str] | None = None) -> int:
     except LockTimeout as exc:
         print(f"busy: {exc}", file=sys.stderr)
         return EXIT_LOCK
+    finally:
+        if getattr(args, "opened_index", None) is not None:
+            args.opened_index.close()

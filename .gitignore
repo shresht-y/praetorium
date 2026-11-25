@@ -9,3 +9,4 @@ uv.lock
 node_modules/
 # engine state inside a vault (index, locks, events); never part of this repo
 .praetorium/
+.coverage

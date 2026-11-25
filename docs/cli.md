@@ -28,32 +28,46 @@ If more than one note matches, the command fails and lists the candidates. Add `
 - `--budget` stops adding results once their tokens would pass the budget; the first result is always shown.
 - By default, only notes whose `status` is active are searched, and superseded bullets are skipped. `--all`
   includes both.
-- Query syntax (Phase 1 subset of the Obsidian grammar):
-  - `word`;
-  - `"exact phrase"`;
-  - `-word`, which excludes;
-  - `path:<text>`;
-  - `file:<text>`;
-  - `type:<type>`;
-  - `status:<status>`;
-  - `tag:<tag>`;
-  - `[property:value]` and `[property]`.
-  
-  Prefixing any filter with `-` negates it. A query with filters and no words lists the matching notes, newest
-  first.
-- Phase 2 adds `OR`, parentheses, `/regex/`, `section:`, `line:`, `block:`, `repo:` and `agent:`.
+- Query syntax (Obsidian's grammar plus fleet filters; `src/praetorium/query.py`):
+  - `word` and `"exact phrase"`. Top-level words **rank**: a result needs at least one of them, and BM25 orders
+    results by how many match and how well. Inside parentheses or an `OR`, words must match.
+  - `-x` excludes anything: a word, a phrase, a filter or a parenthesized group.
+  - `a OR b` (upper case) and `( … )`. `OR` binds tighter than the implicit AND, so `sqlite wal OR journal` means
+    sqlite, and wal or journal.
+  - `/regex/` matches the result's text (Python syntax, case-sensitive; `(?i)` ignores case).
+  - Note filters: `path:<text>`, `file:<text>`, `type:<type>`, `status:<status>`, `tag:<tag>` (frontmatter and
+    inline `#tags`; `tag:area` also matches `area/storage`), `repo:<name>` (`Projects/<name>.md`, anything under
+    `Projects/<name>/`, or a `repo` property), `[property:value]` and `[property]`. Quote values with spaces:
+    `path:"Old trick"`.
+  - Content scopes: `line:(…)`, `block:(…)` and `section:(…)` match when one line, block or section of the result
+    satisfies the inner query. Inside a scope, words match as case-insensitive substrings, as in Obsidian.
+  - `agent:` is reserved; it arrives with the engine's event store.
+
+  A query with only note filters lists the matching notes, newest first. A query with regexes or scopes but no
+  words checks every unit of the matching notes, newest note first. Bad syntax exits with code 1 and says what to
+  fix.
 
 **P1** `read <note>[#heading] [--tier summary|section|full] [--json]`
 - `summary` is the default without a heading: type, status, updated, token cost, summary, aliases, outgoing links,
   and the outline with each section's token cost.
 - `section` is the default with a heading: that section, including its subsections.
 - `full` is the whole file.
-- Phase 2 adds `^block` addressing and `--wait SECONDS`, which waits for a write lease to clear.
+- `<note>#^<id>` (or `<note>^<id>`) reads one block by its block ID.
+- Phase 2 (engine) adds `--wait SECONDS`, which waits for a write lease to clear.
 
-Phase 2:
-- `neighbors <note> [--hops 1] [--in] [--out]`;
-- `backlinks <note> [--unlinked]`;
+**P2** `neighbors <note> [--hops 1] [--in] [--out] [--json]`
+- Notes within `--hops` links, nearest first, with direction (`→` out, `←` in, `↔` both), type, status, token
+  cost and summary. Unresolved link targets are listed too. Without `--in` or `--out`, both directions.
+
+**P2** `backlinks <note> [--unlinked] [--json]`
+- Every link to the note from another note (frontmatter links included), with the block around it.
+- `--unlinked` adds blocks that name the note's title or an alias outside a link, as Obsidian's unlinked mentions.
+
+Phase 2, later:
 - `inbox [--answered]`.
+
+**Index:** commands keep a disposable index at `<vault>/.praetorium/index.db` and refresh it from the files before
+each command, re-reading only files whose modification time or size changed. Deleting it is always safe.
 
 ## Writing
 Every write:

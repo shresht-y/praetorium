@@ -43,3 +43,31 @@ def test_missing_vault(capsys, monkeypatch):
     monkeypatch.delenv("PRAETORIUM_VAULT", raising=False)
     code, _, err = run(capsys, "search", "x")
     assert code == 1 and "PRAETORIUM_VAULT" in err
+
+
+def test_read_block(vault, capsys, monkeypatch):
+    monkeypatch.setenv("PRAETORIUM_VAULT", str(vault))
+    code, out, _ = run(capsys, "read", "SQLite#^b-bm25")
+    assert code == 0 and out.startswith("- 2026-11-03: FTS5 `bm25()`")
+    code, out, _ = run(capsys, "read", "SQLite^b-bm25", "--json")
+    assert json.loads(out)["line"] == 23 and json.loads(out)["section"] == "Reference"
+    code, _, err = run(capsys, "read", "SQLite#^nope")
+    assert code == 1 and "Its block IDs: ^b-bm25" in err
+
+
+def test_neighbors_and_backlinks(vault, capsys, monkeypatch):
+    monkeypatch.setenv("PRAETORIUM_VAULT", str(vault))
+    code, out, _ = run(capsys, "neighbors", "demo")
+    assert code == 0 and "↔ Knowledge/SQLite.md" in out and "← Home.md" in out
+    code, out, _ = run(capsys, "backlinks", "demo-app", "--unlinked", "--json")
+    data = json.loads(out)
+    assert {x["note"] for x in data["linked"]} == {"Home.md", "Knowledge/SQLite.md"}
+    assert [x["note"] for x in data["unlinked"]] == ["Home.md"]
+    events = (vault / ".praetorium" / "events.jsonl").read_text(encoding="utf-8").splitlines()
+    assert [json.loads(e)["kind"] for e in events[-2:]] == ["neighbors", "backlinks"]
+
+
+def test_search_grammar_errors_are_usage_errors(vault, capsys, monkeypatch):
+    monkeypatch.setenv("PRAETORIUM_VAULT", str(vault))
+    code, _, err = run(capsys, "search", "(sqlite")
+    assert code == 1 and "Missing ')'" in err
