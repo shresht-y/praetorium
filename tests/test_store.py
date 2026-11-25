@@ -114,6 +114,14 @@ def test_events_carry_identity(vault, monkeypatch):
     event = json.loads((vault / ".praetorium" / "events.jsonl").read_text(encoding="utf-8").splitlines()[-1])
     assert (event["agent"], event["role"], event["session"], event["kind"]) == ("Finch", "vault", "task-1/2", "append")
     assert event["note"] == "Knowledge/SQLite.md" and event["detail"]["hash"] == result.hash
+    assert event["detail"]["text"] == "2026-11-24: x."
+
+
+def test_supersede_events_carry_what_was_matched_and_written(vault):
+    store(vault).supersede("SQLite", "busy timeout is 0", "set it in the connection factory.", today=TODAY)
+    event = json.loads((vault / ".praetorium" / "events.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+    assert event["kind"] == "supersede"
+    assert (event["detail"]["match"], event["detail"]["text"]) == ("busy timeout is 0", "set it in the connection factory.")
 
 
 def test_lock_timeout_and_stale_lock(vault):

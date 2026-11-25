@@ -28,14 +28,18 @@ Every read and write produces one event. Events feed the live graph, the agents 
 |---|---|---|
 | `search` | P1 | `query`, `unit`, `results` (paths of the notes returned, in order) |
 | `read` | P1 | `tier` |
-| `append` | P1 | `hash` (new), `line` |
-| `supersede` | P1 | `hash` (new), `line` |
+| `append` | P1 | `hash` (new), `line`, `text` (the bullet as written) |
+| `supersede` | P1 | `hash` (new), `line`, `match`, `text` (what is true now) |
 | `refused` | P1 | `op`, `reason` |
 | `neighbors`, `backlinks` | P2 | `hops`, `results` |
 | `lease`, `wait`, `release`, `expire` | P2 | `token`, `scope`, `queue_position` |
 | `write`, `create`, `rename`, `set-props` | P2 | `hash`, `op`, `review` |
 | `external_change` | P2 | `hash` (new), `source` (`watcher` or `git`) |
 | `conflict` | P2 | `expected`, `actual` |
+
+Writes carry their text, and searches their query and results, so one session's events replay what an agent
+looked for and what it decided. The Logs screen shows them, and the retrieval eval and any future curator model
+(see `docs/research/scale-and-small-models.md`) are built from them.
 
 ## Presence (UI rule)
 An agent's state comes from its latest event within the last 20 seconds:

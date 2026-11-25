@@ -1,6 +1,6 @@
 # Plan: Praetorium, the legion's knowledge hub (rev 1, 2026-11-24)
 
-Status: **adopted 2026-11-24**; Phase 1 (contract) has started. The name was chosen from a shortlist checked against
+Status: **adopted 2026-11-24**; Phase 1 (contract) is done, Phase 2 (engine) is next. The name was chosen from a shortlist checked against
 PyPI, npm and GitHub: a praetorium is the commander's headquarters in a legion camp. The CLI is `praetorium`, with
 `prae` as a short alias.
 
@@ -138,7 +138,9 @@ praetorium backlinks <id> [--unlinked]
 - The session (`PRAETORIUM_SESSION`) remembers what it has been given, and doesn't repeat it unless asked.
 - `--tier summary` returns the frontmatter summary, aliases and the outline with a token cost per section (~60–150
   tokens), which is enough to decide what to open.
-- Embeddings are out of scope for v1. They come later behind a flag once word-mismatch misses show up in the eval.
+- Embeddings are not in v1. Hybrid search (BM25 plus vectors) is an optional extra that can start once the Phase 2
+  index exists, when the eval shows word-mismatch misses or the vault passes a few thousand bullets. Design and
+  sizing, including turbovec as the compressed index for a large vault: `docs/research/scale-and-small-models.md`.
 
 ### Writes
 Every write is one engine operation:
@@ -287,7 +289,7 @@ Each phase ends with a check on the real legion, not just tests.
    - Ship `praetorium` in direct mode with `search`, `read`, `append` and `supersede`, writes guarded by a file lock.
      Once the engine exists (Phase 2), direct mode becomes the read-only fallback described under Engine.
    - Legion: `PRAETORIUM_*` at launch; the `vault` loop uses the CLI.
-   - **Done when** a real `vault` loop run writes its bullets through `praetorium`.
+   - **Done when** a real `vault` loop run writes its bullets through `praetorium`. **Done 2026-11-24**, on the hub.
 2. **Engine.**
    - Build the parser, cache, index, link resolution, query grammar and ranked search, read tiers, every write
      operation with schema checks and history, leases, events, git sync, HTTP server, MCP server, and the recall
@@ -313,8 +315,15 @@ Each phase ends with a check on the real legion, not just tests.
    - CodeMirror 6 source mode, then Live Preview; wikilink autocomplete; the properties panel; code blocks; rename
      with link updates from the UI; owner leases.
    - **Done when** you go a week without opening Obsidian.
-6. **Later.** Hybrid search with embeddings (when the eval shows word-mismatch misses), the Tauri wrapper, Canvas,
-   OTel export to legion's Grafana, more than one vault.
+6. **Later.**
+   - Hybrid search with embeddings, as the `semantic` extra: vectors in SQLite, a plain scan first and turbovec at
+     4 bits once the vault passes about 250k chunks, fused with BM25. It can start any time after Phase 2, when its
+     trigger is met (see Search and reads).
+   - A curator for the vault graph: engine rules for hygiene, embeddings for candidates, and a model only for the
+     short judgment calls (duplicate, supersede, which section). It proposes into the review queue and never
+     writes. Taught by a frontier model through skill files first, a fine-tuned small model only once the event
+     log holds enough decisions to train and test it. Needs a curator eval and legion's per-loop model setting.
+   - The Tauri wrapper, Canvas, OTel export to legion's Grafana, more than one vault.
 
 ## Testing
 - **Engine:** pytest, standard library only, like the legion. Golden files for the parser; round-trip byte checks;
@@ -343,6 +352,10 @@ Settled 2026-11-24:
 - **One engine on the manager's host, reached remotely:** agents on every machine call it through remote MCP (or
   the CLI). Only the engine commits, and it pushes the vault to GitHub. The rejected alternative was each agent
   pushing to the vault repo itself.
+- **Phase 1 done:** a real `vault` loop run on the hub wrote its bullets through `prae`.
+- **Dependencies:** the core engine and the CLI stay standard-library only, but optional extras may add
+  dependencies when they make the system much better (first candidate: `semantic`, for hybrid search). The vault
+  is expected to grow large over years of use, so search is planned for that scale.
 
 Defaults in use until the owner says otherwise:
 - **Engine host:** the hub (laptop, WSL), next to the `vault` loop's clone.
@@ -354,3 +367,5 @@ Still open:
    the whole vault.
 3. **Editing on the desktop:** keep using Obsidian through git sync until Phase 5, or move to the hub UI as soon as
    Phase 3 lands?
+4. **Curator:** take the staged path in `docs/research/scale-and-small-models.md` (a cheaper hosted model,
+   then skill files, then fine-tuning behind an eval) and rule out direct weight editing?

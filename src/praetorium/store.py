@@ -144,11 +144,11 @@ class Store:
                                "Read it again, then retry.")
         return fresh
 
-    def _commit(self, note: Note, lines: list[str], kind: str, section: str, line: int) -> WriteResult:
+    def _commit(self, note: Note, lines: list[str], kind: str, section: str, line: int, **detail) -> WriteResult:
         text = "".join(lines)
         atomic_write(self.vault / note.path, text)
         result = WriteResult(note.path, section, line, parse_note(note.path, text).hash)
-        events.record(self.vault, kind, note.path, section, hash=result.hash, line=line)
+        events.record(self.vault, kind, note.path, section, hash=result.hash, line=line, **detail)
         return result
 
     def _refuse(self, op: str, ref: str, exc: Exception) -> None:
@@ -174,7 +174,7 @@ class Store:
                     at, name = self._new_section(note, lines, section, text)
                 _set_updated(note, lines, today)
                 shift = 1 if note.fm_close >= 0 and "updated" not in note.fm_keys else 0
-                return self._commit(note, lines, "append", name, at + 1 + shift)
+                return self._commit(note, lines, "append", name, at + 1 + shift, text=text)
         except (WriteRefused, LookupError) as exc:
             self._refuse("append", ref, exc)
             raise
@@ -230,7 +230,8 @@ class Store:
                 lines[block.start] = f"{body} {marker} {today}:** {now_true}{head[len(body):] or note.newline}"
                 _set_updated(note, lines, today)
                 shift = 1 if note.fm_close >= 0 and "updated" not in note.fm_keys else 0
-                return self._commit(note, lines, "supersede", block.section, block.start + 1 + shift)
+                return self._commit(note, lines, "supersede", block.section, block.start + 1 + shift,
+                                    match=match, text=now_true)
         except (WriteRefused, LookupError) as exc:
             self._refuse("supersede", ref, exc)
             raise
