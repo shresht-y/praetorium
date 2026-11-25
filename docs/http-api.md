@@ -22,7 +22,7 @@ against it.
 | Method and path | Query or body | Returns |
 |---|---|---|
 | `GET /search` | `q`, `unit`, `limit`, `budget`, `all` | `{results: [{note, section, block, text, score, tokens}]}` |
-| `GET /notes/{id}` | `tier` (`summary`, `section`, `full`), `section`, `block`, `wait` | the note slice plus `hash` and the current `lease`, if any |
+| `GET /notes/{id}` | `tier` (`summary`, `section`, `full`), `section`, `block`, `wait` | the note slice plus `hash` (and `section_hash` for a section) and the current `lease`, if any |
 | `GET /notes/{id}/neighbors` | `hops`, `in`, `out` | summaries of linked notes |
 | `GET /notes/{id}/backlinks` | `unlinked` | `{linked: [...], unlinked: [...]}` |
 | `GET /graph` | `local`, `hops` | nodes and edges for the UI |
@@ -39,10 +39,10 @@ Every write accepts `if_match` (a note hash) and returns the new `hash`.
 | `POST /ops/append` | `note`, `section`, `text` | takes and drops its own lease |
 | `POST /ops/supersede` | `note`, `match` or `block`, `text` | same |
 | `POST /ops/set-props` | `note`, `props` | edits only the changed frontmatter lines |
-| `POST /ops/replace-section` | `note`, `section`, `body`, `lease` | needs `if_match`, and a lease from slice 2c; flagged for review |
+| `POST /ops/replace-section` | `note`, `section`, `body`, `lease` | needs a lease covering the section and `if_match`: the `section_hash` (or the note's hash); flagged for review |
 | `POST /ops/create` | `type`, `title`, `props`, `body` | schema-checked; adds an `id` |
 | `POST /ops/rename` | `note`, `path` | rewrites every link; leases all affected notes |
 | `POST /ops/draft` | `title`, `type`, `body` | written under `Inbox/drafts/` |
-| `POST /leases` | `note`, `section`, `ttl` | `{token, expires}`, or a queue position with `wait=true` |
-| `POST /leases/{token}/renew` | `ttl` | |
-| `DELETE /leases/{token}` | | |
+| `POST /leases` | `note`, `section` or `block`, `ttl`, `wait` (seconds) | `{token, lease, scope, expires, …}`; `423` if held (its body names the holders, never their tokens), `504` if `wait` ran out |
+| `POST /leases/{token}/renew` | `ttl` | only the lease's holder (same agent and session); never past 30 minutes after the lease was taken |
+| `DELETE /leases/{token}` | | only the lease's holder |

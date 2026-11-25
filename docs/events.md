@@ -32,9 +32,12 @@ Every read and write produces one event. Events feed the live graph, the agents 
 | `read` | P1 | `tier` |
 | `append` | P1 | `hash` (new), `line`, `text` (the bullet as written), `review` |
 | `supersede` | P1 | `hash` (new), `line`, `match`, `text` (what is true now), `review` |
-| `refused` | P1 | `op`, `reason` |
+| `refused` | P1 | `op`, `reason`, `cause` (`check` for a refused write, `lease` when someone else's lease or an earlier waiter blocked it) |
 | `neighbors`, `backlinks` | P2 | `hops`, `results` |
-| `lease`, `wait`, `release`, `expire` | P2 | `token`, `scope`, `queue_position` |
+| `lease` | P2 | `lease` (a digest of the token, never the token), `scope` (e.g. `Knowledge/SQLite.md#Gotchas`), `expires`; `renewed: true` on a renewal, and `limit: true` when the 30-minute hold limit capped it |
+| `wait` | P2 | `scope`, and `queue_position` (1 = next) for a writer, or `read: true` for `read --wait`. Logged when the wait starts, every 10 s while it lasts (with `waited`, in seconds), and when it ends, with `outcome`: `in`, `timeout` or `left` (interrupted) |
+| `release` | P2 | `lease`, `scope` |
+| `expire` | P2 | `lease`, `scope`, and `limit: true` if the 30-minute hold limit ended it; recorded under the holder's agent and session, by whichever process noticed |
 | `set-props` | P2 | `hash`, `line`, `props` (what was set; `null` removed a key), `review` |
 | `create`, `draft` | P2 | `hash`, `id`, `type`, `review` |
 | `write` | P2 | `hash`, `line` (first line of the new text), `review` |

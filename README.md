@@ -32,6 +32,9 @@ prae set-props "Vault recall" status=archived
 prae create --type knowledge --title "Windows locks" --prop "summary=File locking on Windows."
 prae rename "Windows locks" "Knowledge/Windows file locks"   # rewrites every link to it
 prae versions "Vault recall"                  # who changed it, and how
+prae lease "Vault recall#Gotchas"             # a write lease: others wait or are refused until you release
+prae write "Vault recall#Gotchas" --if-match <hash> --lease <token> --stdin
+prae append "Vault recall" --section Gotchas "…" --wait 30   # queue behind whoever is editing there
 prae search "agent:Finch type:knowledge"      # notes an agent touched lately
 ```
 

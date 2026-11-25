@@ -6,6 +6,7 @@ from conftest import events, read
 from praetorium.errors import WriteRefused
 from praetorium.history import History
 from praetorium.index import open_index
+from praetorium.leases import scope_for
 from praetorium.query import parse_query
 from praetorium.schema import load_schema
 from praetorium.search import search
@@ -15,10 +16,17 @@ TODAY = "2026-11-25"
 
 
 @pytest.fixture
-def store(vault):
+def store(vault, monkeypatch):
+    monkeypatch.setenv("PRAETORIUM_AGENT", "Finch")
+    monkeypatch.setenv("PRAETORIUM_SESSION", "task-1")
     index = open_index(vault, load_schema(vault))
     yield Store(vault, index.schema, index)
     index.close()
+
+
+def lease(store, ref, heading=None):
+    """A lease's token on a note or one of its sections, as `prae lease` gives it."""
+    return store.leases.acquire(scope_for(store.index.note(store.index.resolve(ref)), heading)).token
 
 
 def versions(vault, path):
@@ -54,7 +62,11 @@ def test_existing_violations_do_not_block_other_writes(vault, store):
     store.append("Legacy", "Gotchas", "2026-11-25: a proper bullet.", today=TODAY)  # the old bullet is tolerated
     with pytest.raises(WriteRefused, match="date or task ID"):
         store.write_section(
-            "Legacy", "Gotchas", "- another undated one\n", store.index.meta["Knowledge/Legacy.md"].hash
+            "Legacy",
+            "Gotchas",
+            "- another undated one\n",
+            store.index.meta["Knowledge/Legacy.md"].hash,
+            lease=lease(store, "Legacy", "Gotchas"),
         )
 
 
@@ -119,7 +131,8 @@ def test_write_replaces_a_section_and_keeps_the_rest(vault, store):
     path = vault / "Projects" / "demo-app.md"
     before = read(path)
     h = store.index.meta["Projects/demo-app.md"].hash
-    store.write_section("demo-app", "Summary", "A rewritten summary.\nTwo lines.", h, today=TODAY)
+    token = lease(store, "demo-app", "Summary")
+    store.write_section("demo-app", "Summary", "A rewritten summary.\nTwo lines.", h, today=TODAY, lease=token)
     after = read(path)
     assert "## Summary\nA rewritten summary.\nTwo lines.\n\n## Decisions\n" in after
     assert after.split("## Decisions")[1] == before.split("## Decisions")[1]
@@ -131,9 +144,10 @@ def test_write_needs_the_current_hash_and_subsections_only(vault, store):
     with pytest.raises(WriteRefused, match="changed since you read it"):
         store.write_section("demo-app", "Summary", "x", "000000000000")
     h = store.index.meta["Projects/demo-app.md"].hash
+    token = lease(store, "demo-app")  # a lease on the whole note covers every section
     with pytest.raises(WriteRefused, match="only hold subsections"):
-        store.write_section("demo-app", "Summary", "## Not a subsection\n", h)
-    store.write_section("demo-app", "Summary", "### A subsection\n- 2026-11-25: fine.\n", h, today=TODAY)
+        store.write_section("demo-app", "Summary", "## Not a subsection\n", h, lease=token)
+    store.write_section("demo-app", "Summary", "### A subsection\n- 2026-11-25: fine.\n", h, today=TODAY, lease=token)
 
 
 # --- rename ----------------------------------------------------------------------------------------------------

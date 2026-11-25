@@ -1,17 +1,18 @@
 """Every write operation (PLAN.md, "Writes"): a vault-wide lock, schema checks, minimal line edits, atomic
 replacement, a version in the history, a fresh index and an event.
 
-Every operation re-reads the note under the lock, so concurrent writers never lose each other's changes.
+Every operation re-reads the note under the lock, so concurrent writers never lose each other's changes. Leases
+(`leases.py`) say who may write where: `append`, `supersede`, `set-props` and `rename` are let through only when
+nobody else holds or awaits their scope (queueing up to `wait` seconds first), and `write` needs a lease of its own.
 """
 
 from __future__ import annotations
 
-import json
 import os
 import sqlite3
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import date
@@ -19,19 +20,28 @@ from pathlib import Path
 
 from praetorium import events, frontmatter
 from praetorium.checks import check_note, new_violations
-from praetorium.errors import LockTimeout, WriteRefused
+from praetorium.errors import LeaseHeld, LeaseRefused, LockTimeout, WriteRefused
 from praetorium.frontmatter import Value
 from praetorium.history import History
 from praetorium.index import VaultIndex, open_index
-from praetorium.locks import file_lock
-from praetorium.parse import BLOCK_ID, Note, parse_note
+from praetorium.leases import MIN_WAIT_S, Leases, Scope, frontmatter_scope, scope_for, scope_of
+from praetorium.locks import LOCK_TIMEOUT_S, vault_lock
+from praetorium.parse import BLOCK_ID, Block, Note, parse_note
 from praetorium.rename import RenameResult, plan_rename
 from praetorium.schema import Schema
 from praetorium.vault import read_text
 
-__all__ = ["REVIEW_POLICY", "LockTimeout", "RenameResult", "Store", "WriteRefused", "WriteResult", "vault_lock"]
-
-LOCK_TIMEOUT_S = 10.0
+__all__ = [
+    "REVIEW_POLICY",
+    "LeaseHeld",
+    "LeaseRefused",
+    "LockTimeout",
+    "RenameResult",
+    "Store",
+    "WriteRefused",
+    "WriteResult",
+    "vault_lock",
+]
 
 
 @dataclass
@@ -40,29 +50,6 @@ class WriteResult:
     section: str
     line: int  # 1-based line that was added or changed
     hash: str
-
-
-@contextmanager
-def vault_lock(vault: Path, timeout: float = LOCK_TIMEOUT_S) -> Iterator[None]:
-    """The vault-wide write lock: an OS lock on `.praetorium/write.lock` (see locks.py), released when the holder
-    exits, however it exits. `.praetorium/write.holder` says who holds it, for the timeout message."""
-    state = vault / ".praetorium"
-    state.mkdir(exist_ok=True)
-    holder = state / "write.holder"
-    with file_lock(state / "write.lock", timeout, f"The vault write lock is held ({_holder(holder)}). Try again."):
-        with suppress(OSError):
-            holder.write_text(
-                json.dumps({**events.identity(), "pid": os.getpid(), "since": time.time()}), encoding="utf-8"
-            )
-        yield
-
-
-def _holder(holder: Path) -> str:
-    try:
-        info = json.loads(holder.read_text(encoding="utf-8"))
-        return f"by {info.get('agent', '?')}, pid {info.get('pid', '?')}"
-    except (OSError, ValueError):
-        return "holder unknown"
 
 
 def atomic_write(path: Path, text: str) -> None:
@@ -131,11 +118,15 @@ def new_note_id() -> str:
     return "n-" + uuid.uuid4().hex[:8]
 
 
+Scopes = Callable[[Note], list[Scope]]
+
+
 class Store:
-    def __init__(self, vault: Path, schema: Schema, index: VaultIndex | None = None):
+    def __init__(self, vault: Path, schema: Schema, index: VaultIndex | None = None, leases: Leases | None = None):
         self.vault = vault
         self.schema = schema
         self._index = index
+        self.leases = leases or Leases(vault)
 
     @property
     def index(self) -> VaultIndex:
@@ -144,7 +135,15 @@ class Store:
         return self._index
 
     # --- shared write path -------------------------------------------------------------------------------------
-    def _locked_note(self, ref: str, if_match: str | None) -> Note:
+    def _locked_note(
+        self,
+        ref: str,
+        if_match: str | None,
+        scopes: Scopes | None = None,
+        ticket: int | None = None,
+    ) -> Note:
+        """Re-read the note under the vault lock; refuse it if it changed since the caller's read, or if someone
+        else holds a lease on `scopes(note)` or queued for one before the caller's `ticket`."""
         self.index.sync()  # cheap: _op refreshed before taking the lock; this picks up commits since then
         path = self.index.resolve(ref)
         fresh = parse_note(path, read_text(self.vault / path))
@@ -152,6 +151,8 @@ class Store:
             raise WriteRefused(
                 f"{path} changed since you read it (hash {fresh.hash}, you had {if_match}). Read it again, then retry."
             )
+        if scopes is not None:
+            self.leases.admit(scopes(fresh), ticket=ticket)
         return fresh
 
     def _check(self, before: Note | None, after: Note, drafts_ok: bool = False) -> None:
@@ -199,34 +200,73 @@ class Store:
                 **detail,
             )
 
-    def _refuse(self, op: str, ref: str, exc: Exception) -> None:
-        events.record(self.vault, "refused", ref, None, op=op, reason=str(exc))
+    def _refuse(self, op: str, ref: str, exc: Exception, cause: str = "check") -> None:
+        events.record(self.vault, "refused", ref, None, op=op, reason=str(exc), cause=cause)
 
     @contextmanager
-    def _op(self, op: str, ref: str) -> Iterator[None]:
-        """Run one operation under the vault lock, logging a refusal before re-raising it.
+    def _op(self, op: str, ref: str, scopes: Scopes | None = None, wait: float = 0.0) -> Iterator[int | None]:
+        """Run one operation under the vault lock, logging a refusal before re-raising it. Yields the operation's
+        queue ticket, if it waited for one.
 
         The index is refreshed *before* the lock is taken: a refresh after a large change (a git pull, a first
-        build) can take long, and writers shouldn't queue behind it. Inside the lock, operations re-read the files
-        they change, so they never act on a stale index row.
+        build) can take long, and writers shouldn't queue behind it. For the same reason a writer that may `wait`
+        for a lease queues before taking the lock, and keeps its ticket until the write has landed: inside the lock
+        the operation checks again with that ticket (`_locked_note`), so nobody who queued after it can have
+        slipped in while it waited for the lock. Inside the lock, operations re-read the files they change, so they
+        never act on a stale index row.
+
+        `wait` bounds the whole wait, the queue and the write lock together (to within `MIN_WAIT_S`): the lock gets
+        whatever the queue left.
         """
         with suppress(OSError, sqlite3.Error):
             self.index.refresh()
+        ticket = None
+        deadline = self.leases.clock.now() + wait
         try:
-            with vault_lock(self.vault):
-                yield
+            if wait > 0 and scopes is not None:
+                ticket = self._queue(ref, scopes, wait)
+            timeout = max(deadline - self.leases.clock.now(), MIN_WAIT_S) if wait > 0 else LOCK_TIMEOUT_S
+            with vault_lock(self.vault, timeout):
+                yield ticket
         except (WriteRefused, LookupError) as exc:
             self._refuse(op, ref, exc)
             raise
+        except LeaseHeld as exc:  # someone else's lease: logged too, or the refusal leaves a gap in the log (L3)
+            self._refuse(op, ref, exc, "lease")
+            raise
+        finally:
+            if ticket is not None:
+                self.leases.leave(ticket)
+
+    def _queue(self, ref: str, scopes: Scopes, wait: float) -> int | None:
+        try:
+            wanted = scopes(self.index.note(self.index.resolve(ref)))
+        except (WriteRefused, LookupError):
+            return None  # the operation itself reports this, under the lock
+        return self.leases.reserve(wanted, wait=wait)
 
     # --- append and supersede ----------------------------------------------------------------------------------
     def append(
-        self, ref: str, section: str, bullet: str, if_match: str | None = None, today: str | None = None
+        self,
+        ref: str,
+        section: str,
+        bullet: str,
+        if_match: str | None = None,
+        today: str | None = None,
+        *,
+        wait: float = 0.0,
     ) -> WriteResult:
+        """Add a bullet at the end of a section. Its lease scope is the section (the whole note when the section
+        has to be created)."""
         today = today or date.today().isoformat()
-        with self._op("append", ref):
+
+        def scopes(note: Note) -> list[Scope]:
+            sec = note.section(section)
+            return [scope_of(note, sec) if sec else scope_for(note)]
+
+        with self._op("append", ref, scopes, wait) as ticket:
             text = check_bullet(bullet, self.schema)
-            note = self._locked_note(ref, if_match)
+            note = self._locked_note(ref, if_match, scopes, ticket)
             nl, lines = note.newline, list(note.lines)
             if lines and not lines[-1].endswith(("\n", "\r")):
                 lines[-1] += nl
@@ -268,26 +308,30 @@ class Store:
         return at + block.index(f"- {text}{nl}"), canonical
 
     def supersede(
-        self, ref: str, match: str, now_true: str, if_match: str | None = None, today: str | None = None
+        self,
+        ref: str,
+        match: str,
+        now_true: str,
+        if_match: str | None = None,
+        today: str | None = None,
+        *,
+        wait: float = 0.0,
     ) -> WriteResult:
+        """Mark the one bullet containing `match` superseded. Its lease scope is the bullet's section."""
         today = today or date.today().isoformat()
         marker = self.schema.superseded_marker
-        with self._op("supersede", ref):
+
+        def scopes(note: Note) -> list[Scope]:
+            return [scope_of(note, note.section_at(_one_bullet(note, match).start))]
+
+        with self._op("supersede", ref, scopes, wait) as ticket:
             now_true = now_true.strip()
             if not now_true or "\n" in now_true:
                 raise WriteRefused("Say in one line what is true now.")
             if not match.strip():
                 raise WriteRefused("--match needs some text from the bullet to supersede.")
-            note = self._locked_note(ref, if_match)
-            hits = [b for b in note.blocks if b.kind == "bullet" and match.lower() in b.text.lower()]
-            if not hits:
-                raise WriteRefused(f"No bullet in {note.path} contains '{match}'.")
-            if len(hits) > 1:
-                lines_at = ", ".join(str(b.start + 1) for b in hits)
-                raise WriteRefused(
-                    f"{len(hits)} bullets in {note.path} contain '{match}' (lines {lines_at}). Use a longer --match."
-                )
-            block = hits[0]
+            note = self._locked_note(ref, if_match, scopes, ticket)
+            block = _one_bullet(note, match)
             if marker in block.text.split("\n")[0]:
                 raise WriteRefused(f"That bullet (line {block.start + 1}) is already superseded.")
             lines = list(note.lines)
@@ -307,17 +351,29 @@ class Store:
 
     # --- properties --------------------------------------------------------------------------------------------
     def set_props(
-        self, ref: str, changes: dict[str, Value | None], if_match: str | None = None, today: str | None = None
+        self,
+        ref: str,
+        changes: dict[str, Value | None],
+        if_match: str | None = None,
+        today: str | None = None,
+        *,
+        wait: float = 0.0,
     ) -> WriteResult:
-        """Change frontmatter keys (None removes one), editing only their lines, and bump `updated`."""
+        """Change frontmatter keys (None removes one), editing only their lines, and bump `updated`.
+
+        Its lease scope is the frontmatter, which only a lease on the whole note contains."""
         today = today or date.today().isoformat()
-        with self._op("set-props", ref):
+
+        def scopes(note: Note) -> list[Scope]:
+            return [frontmatter_scope(note)]
+
+        with self._op("set-props", ref, scopes, wait) as ticket:
             if not changes:
                 raise WriteRefused("Give at least one key=value to set.")
             protected = [k for k in changes if k in PROTECTED_PROPS]
             if protected:
                 raise WriteRefused(f"{', '.join(protected)} can't be set by hand; the engine manages them.")
-            note = self._locked_note(ref, if_match)
+            note = self._locked_note(ref, if_match, scopes, ticket)
             lines, first = frontmatter.edit(note, {**changes, "updated": today})
             return self._finish(note, "".join(lines), "set-props", "", first + 1, props=dict(changes))
 
@@ -412,22 +468,38 @@ class Store:
 
     # --- whole-section writes ----------------------------------------------------------------------------------
     def write_section(
-        self, ref: str, heading: str, body: str, if_match: str | None, today: str | None = None
+        self,
+        ref: str,
+        heading: str,
+        body: str,
+        if_match: str | None,
+        today: str | None = None,
+        *,
+        lease: str | None = None,
     ) -> WriteResult:
         """Replace everything under one heading (its subsections included); the heading line stays.
 
-        Needs the hash from the caller's last read, so it never overwrites a change the caller hasn't seen.
-        From slice 2c it also needs a lease on the section.
+        Needs a live lease (`lease`, its token) on the section, a section around it, or the whole note, and the
+        hash from the caller's last read, so it never overwrites a change the caller hasn't seen. That hash may be
+        the section's (`section_hash` from `read 'Note#Heading' --json`), which other writers' changes elsewhere in
+        the note leave alone (H2), or the whole note's. `heading` may be a heading path, `Parent#Child`.
         """
         today = today or date.today().isoformat()
         with self._op("write", ref):
             if not if_match:
-                raise WriteRefused("write needs --if-match HASH from your last read of the note.")
-            note = self._locked_note(ref, if_match)
+                raise WriteRefused("write needs --if-match HASH from your last read of the section.")
+            note = self._locked_note(ref, None)
             sec = note.section(heading)
             if sec is None:
                 have = ", ".join(s.heading for s in note.sections if s.level) or "none"
                 raise WriteRefused(f"{note.path} has no section '{heading}'. Its sections: {have}.")
+            scope = scope_of(note, sec)
+            if if_match not in {note.section_hash(sec), note.hash}:
+                raise WriteRefused(
+                    f"{scope.label} changed since you read it (section hash {note.section_hash(sec)}, you had "
+                    f"{if_match}). Read it again, then retry."
+                )
+            self.leases.check(lease, scope)
             nl = note.newline
             new_lines = (
                 [line + nl for line in body.replace("\r\n", "\n").rstrip("\n").split("\n")] if body.strip() else []
@@ -448,18 +520,34 @@ class Store:
             return self._finish(note, "".join(lines), "write", sec.heading, sec.start + 2 + shift)
 
     # --- rename ------------------------------------------------------------------------------------------------
-    def rename(self, ref: str, new_path: str) -> RenameResult:
-        """Move a note and rewrite every link to it, as Obsidian does (see rename.py)."""
-        with self._op("rename", ref):
+    def rename(self, ref: str, new_path: str, *, wait: float = 0.0) -> RenameResult:
+        """Move a note and rewrite every link to it, as Obsidian does (see rename.py).
+
+        Its lease scopes are the whole of the note and of every note whose links it rewrites."""
+
+        def scopes(note: Note) -> list[Scope]:
+            plan = plan_rename(self.index, note.path, new_path)
+            return [scope_for(self.index.note(p)) for p in [note.path, *sorted(plan.rewrites)]]
+
+        with self._op("rename", ref, scopes, wait) as ticket:
             self.index.refresh()
             old = self.index.resolve(ref)
             plan = plan_rename(self.index, old, new_path)
             before = parse_note(old, read_text(self.vault / old))
+            others = [scope_for(parse_note(p, t)) for p, t in sorted(plan.originals.items())]
+            self.leases.admit([scope_for(before), *others], ticket=ticket)
             moved = parse_note(plan.new, plan.moved_text)
             self._check(before, moved)
             target = self.vault / plan.new
             target.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(self.vault / old, target)  # atomic, and changes letter case on case-insensitive disks too
+            # leases follow the note *before* it moves (M6). Nobody can be granted one meanwhile: grants take the
+            # vault lock, which this rename holds.
+            self.leases.moved(old, plan.new)
+            try:
+                os.replace(self.vault / old, target)  # atomic, and changes letter case on case-insensitive disks too
+            except OSError:
+                self.leases.moved(plan.new, old)
+                raise
             if plan.moved_text != before.text:
                 atomic_write(target, plan.moved_text)
             for src, text in plan.rewrites.items():
@@ -485,6 +573,18 @@ class Store:
                 links=plan.link_count,
             )
             return RenameResult(old, plan.new, moved.hash, sorted(plan.rewrites), plan.link_count)
+
+
+def _one_bullet(note: Note, match: str) -> Block:
+    hits = [b for b in note.blocks if b.kind == "bullet" and match.lower() in b.text.lower()]
+    if not hits:
+        raise WriteRefused(f"No bullet in {note.path} contains '{match}'.")
+    if len(hits) > 1:
+        lines_at = ", ".join(str(b.start + 1) for b in hits)
+        raise WriteRefused(
+            f"{len(hits)} bullets in {note.path} contain '{match}' (lines {lines_at}). Use a longer --match."
+        )
+    return hits[0]
 
 
 def _fill(text: str, values: dict[str, str]) -> str:

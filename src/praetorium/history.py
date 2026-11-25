@@ -8,6 +8,8 @@ source of truth. The index can be dropped and rebuilt at any time without touchi
 - `versions`: one row per write, with the note's path and `id`, the new hash, the previous hash (`parent`), who
   wrote it, the operation, and whether the review policy wants a human to look at it.
 - `events`: every read and write (docs/events.md), kept 30 days.
+- `leases` and `waits`: who is editing what right now, and who is queued for it (`leases.py`). Short-lived state,
+  kept here so that every process on the vault sees the same leases.
 """
 
 from __future__ import annotations
@@ -16,14 +18,18 @@ import json
 import os
 import sqlite3
 import zlib
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from praetorium.errors import LockTimeout
+from praetorium.locks import file_lock
+
 EVENT_DAYS = 30
-LAYOUT = 1  # PRAGMA user_version; a newer layout migrates the tables in place (history is never dropped)
+INIT_TIMEOUT_S = 30.0  # how long a process waits for another to finish setting up history.db
+LAYOUT = 3  # PRAGMA user_version; a newer layout migrates in place (versions and events are never dropped)
 TABLES = """
 CREATE TABLE IF NOT EXISTS blobs(hash TEXT PRIMARY KEY, data BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS versions(
@@ -37,7 +43,20 @@ CREATE TABLE IF NOT EXISTS events(
 CREATE INDEX IF NOT EXISTS events_ts ON events(ts);
 CREATE INDEX IF NOT EXISTS events_note ON events(note, seq);
 CREATE INDEX IF NOT EXISTS events_agent ON events(agent, seq);
+CREATE TABLE IF NOT EXISTS leases(
+    token TEXT PRIMARY KEY, note TEXT NOT NULL, path TEXT NOT NULL, section TEXT NOT NULL, heading TEXT, block TEXT,
+    agent TEXT, role TEXT, session TEXT, holder TEXT NOT NULL, since REAL NOT NULL, expires REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS leases_note ON leases(note);
+CREATE INDEX IF NOT EXISTS leases_holder ON leases(holder);
+CREATE TABLE IF NOT EXISTS waits(
+    ticket INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT, session TEXT, pid INTEGER, host TEXT,
+    since REAL NOT NULL, seen REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS wait_scopes(
+    ticket INTEGER NOT NULL, note TEXT NOT NULL, path TEXT NOT NULL, section TEXT NOT NULL, heading TEXT, block TEXT);
+CREATE INDEX IF NOT EXISTS wait_scopes_note ON wait_scopes(note, ticket);
 """
+# Queue tickets are short-lived, so a layout that changes their shape drops them instead of migrating them.
+DROP_BEFORE = {3: "DROP TABLE IF EXISTS waits;"}
 
 
 def identity() -> dict[str, str]:
@@ -75,13 +94,27 @@ class History:
         self.db = sqlite3.connect(state / "history.db", timeout=30, isolation_level=None, check_same_thread=False)
         try:
             self.db.execute("PRAGMA busy_timeout = 30000").fetchall()
-            if self.db.execute("PRAGMA user_version").fetchall()[0][0] != LAYOUT:
-                self.db.execute("PRAGMA journal_mode = WAL").fetchall()  # persistent: set once with the tables
-                self.db.executescript(TABLES)
-                self.db.execute(f"PRAGMA user_version = {LAYOUT}")
-        except sqlite3.Error:
+            if self._version() != LAYOUT:
+                self._init(state)
+        except (sqlite3.Error, LockTimeout):
             self.db.close()
             raise
+
+    def _version(self) -> int:
+        return int(self.db.execute("PRAGMA user_version").fetchall()[0][0])
+
+    def _init(self, state: Path) -> None:
+        """Create the tables, or upgrade an older layout. Several processes may open a new database at once, and
+        switching to WAL needs an exclusive lock that SQLite won't wait for (it fails "database is locked" at once),
+        so they take turns under a file lock and only the first does the work (M4)."""
+        with file_lock(state / "history.init.lock", INIT_TIMEOUT_S, "history.db is being set up. Try again."):
+            version = self._version()  # another process may have done it while this one waited
+            if version == LAYOUT:
+                return
+            self.db.execute("PRAGMA journal_mode = WAL").fetchall()  # persistent: set once with the tables
+            drops = "".join(sql for layout, sql in DROP_BEFORE.items() if 0 < version < layout)
+            self.db.executescript(drops + TABLES)
+            self.db.execute(f"PRAGMA user_version = {LAYOUT}")
 
     def close(self) -> None:
         self.db.close()
@@ -177,8 +210,11 @@ class History:
         return zlib.decompress(rows[0][0]).decode("utf-8") if rows else None
 
     # --- events ------------------------------------------------------------------------------------------------
-    def record_event(self, kind: str, note: str | None, section: str | None, detail: dict) -> None:
-        who = identity()
+    def record_event(
+        self, kind: str, note: str | None, section: str | None, detail: dict, who: Mapping[str, str] | None = None
+    ) -> None:
+        """`who` defaults to this process's identity; an expired lease is recorded under its holder's."""
+        who = who or identity()
         self.db.execute(
             "INSERT INTO events(ts, agent, role, session, kind, note, section, detail) VALUES (?,?,?,?,?,?,?,?)",
             (

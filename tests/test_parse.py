@@ -71,3 +71,17 @@ def test_m8_bom_without_frontmatter_still_reads_the_heading():
     assert [s.heading for s in note.sections if s.level] == ["Title [[Link]]"]
     link = note.link_refs[0]
     assert note.lines[0][link.start : link.end] == "[[Link]]"
+
+
+def test_heading_paths_name_the_section_obsidian_would():
+    note = parse_note(
+        "n.md",
+        "# Title\n## Alpha\n### Notes\nfirst\n## Beta\n### Deep\n#### Notes\nsecond\n## C# tips\nthird\n",
+    )
+    first, second = (s for s in note.sections if s.heading == "Notes")
+    assert note.section("Notes") is first and note.section("Alpha#Notes") is first
+    assert note.section("Beta#Notes") is second and note.section("title#beta#notes") is second  # gaps are fine
+    assert note.section("Notes#Beta") is None and note.section("Gamma#Notes") is None  # order matters
+    assert note.section("C# tips").heading == "C# tips"  # a heading with a # is still found whole
+    assert [note.heading_ref(s) for s in (first, second)] == ["Notes", "Title#Beta#Deep#Notes"]
+    assert note.section_hash(second) != note.section_hash(first)

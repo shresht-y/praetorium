@@ -10,19 +10,41 @@ any other writer (and times out), so code must not nest it.
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from praetorium.errors import LockTimeout
 
 POLL_S = 0.02
+LOCK_TIMEOUT_S = 10.0  # how long a write waits for the vault write lock by default; writes hold it for milliseconds
 
 if sys.platform == "win32":
+    import ctypes
     import msvcrt
+    from ctypes import wintypes
+
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _kernel32.OpenProcess.restype = wintypes.HANDLE
+    _kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    _kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _QUERY_LIMITED_INFORMATION, _ACCESS_DENIED, _STILL_ACTIVE = 0x1000, 5, 259
+
+    def pid_alive(pid: int) -> bool:
+        """Whether a process with this id is running on this machine. (`os.kill(pid, 0)` would kill it here.)"""
+        handle = _kernel32.OpenProcess(_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return ctypes.get_last_error() == _ACCESS_DENIED  # it exists, but belongs to someone else
+        try:
+            code = wintypes.DWORD()
+            return not _kernel32.GetExitCodeProcess(handle, ctypes.byref(code)) or code.value == _STILL_ACTIVE
+        finally:
+            _kernel32.CloseHandle(handle)
 
     def _try_lock(fd: int) -> bool:
         os.lseek(fd, 0, os.SEEK_SET)
@@ -38,6 +60,16 @@ if sys.platform == "win32":
 
 else:
     import fcntl
+
+    def pid_alive(pid: int) -> bool:
+        """Whether a process with this id is running on this machine."""
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True  # it exists, but belongs to someone else
+        return True
 
     def _try_lock(fd: int) -> bool:
         try:
@@ -66,3 +98,31 @@ def file_lock(path: Path, timeout: float, busy_message: str = "") -> Iterator[No
             _unlock(fd)
     finally:
         os.close(fd)
+
+
+@contextmanager
+def vault_lock(vault: Path, timeout: float = LOCK_TIMEOUT_S) -> Iterator[None]:
+    """The vault-wide write lock: an OS lock on `.praetorium/write.lock`, released when the holder exits, however it
+    exits. Every file write takes it, and so does granting a lease (leases.py), so a lease is never granted between
+    a write's checks and its file change. `.praetorium/write.holder` says who holds it, for the timeout message."""
+    state = vault / ".praetorium"
+    state.mkdir(exist_ok=True)
+    holder = state / "write.holder"
+    with file_lock(state / "write.lock", timeout, f"The vault write lock is held ({_holder(holder)}). Try again."):
+        info = {
+            "agent": os.environ.get("PRAETORIUM_AGENT") or "guest",
+            "session": os.environ.get("PRAETORIUM_SESSION", ""),
+            "pid": os.getpid(),
+            "since": time.time(),
+        }
+        with suppress(OSError):
+            holder.write_text(json.dumps(info), encoding="utf-8")
+        yield
+
+
+def _holder(holder: Path) -> str:
+    try:
+        info = json.loads(holder.read_text(encoding="utf-8"))
+        return f"by {info.get('agent', '?')}, pid {info.get('pid', '?')}"
+    except (OSError, ValueError):
+        return "holder unknown"

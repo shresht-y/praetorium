@@ -26,7 +26,9 @@ def read_text(path: Path) -> str:
 
 
 def split_ref(ref: str) -> tuple[str, str | None, str | None]:
-    """'Note#Heading' -> ('Note', 'Heading', None); 'Note#^id' or 'Note^id' -> ('Note', None, 'id')."""
+    """'Note#Heading' -> ('Note', 'Heading', None); 'Note#^id' or 'Note^id' -> ('Note', None, 'id').
+
+    A heading path stays whole: 'Note#Parent#Child' -> ('Note', 'Parent#Child', None), which `Note.section` finds."""
     name, _, sub = ref.partition("#")
     sub = sub.strip()
     if sub.startswith("^"):

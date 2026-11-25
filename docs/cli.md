@@ -21,6 +21,9 @@ are fixed now so agents and the legion can be written against them.
 - an alias from the note's frontmatter.
 
 If more than one note matches, the command fails and lists the candidates. Add `#<heading>` to address a section.
+When two sections share a name (say `### Notes` under both `## Alpha` and `## Beta`), `#<heading>` finds the first;
+a heading path names the other, as Obsidian does: `Note#Beta#Notes`. Each heading in the path must be a section
+around the next, in that order, but needn't be its direct parent.
 
 ## Reading
 **P1** `search "<query>" [--unit bullet|section|note] [--limit 8] [--budget TOKENS] [--all] [--json]`
@@ -59,10 +62,15 @@ If more than one note matches, the command fails and lists the candidates. Add `
 **P1** `read <note>[#heading] [--tier summary|section|full] [--json]`
 - `summary` is the default without a heading: type, status, updated, token cost, summary, aliases, outgoing links,
   and the outline with each section's token cost.
-- `section` is the default with a heading: that section, including its subsections.
+- `section` is the default with a heading: that section, including its subsections. With `--json` it also gives
+  `section_hash`, the hash of that section's text, for `write --if-match`.
 - `full` is the whole file.
 - `<note>#^<id>` (or `<note>^<id>`) reads one block by its block ID.
-- Phase 2 (engine) adds `--wait SECONDS`, which waits for a write lease to clear.
+- If someone else holds a write lease on what you read (the block, the section, or for summary and full reads
+  any part of the note), you get the last saved version, with a notice on stderr ("note: … is being edited by
+  Finch …") and the lease in `--json` output (`lease`, else `null`).
+- `--wait SECONDS` waits for that lease to be released first (P2). Readers don't join the writers' queue. If it
+  is still held when the time is up, the read fails with exit code 3.
 
 **P2** `neighbors <note> [--hops 1] [--in] [--out] [--limit 50] [--json]`
 - Notes within `--hops` links, nearest first, with how each was first reached (`→` out, `←` in; `↔` for notes one
@@ -95,6 +103,15 @@ Every write:
 
 A refused write exits with code 2 and a message saying how to fix it. `--if-match HASH` refuses the write if the
 note changed since you read it: `read --json` and every write print the note's `hash`.
+
+**Leases** (P2, [below](#leases)): `append`, `supersede`, `set-props` and `rename` take theirs automatically. They
+go through only when nobody else holds a lease on what they change, or is queued for it ahead of them; otherwise
+they exit with code 3. Your own leases (same agent and session) never block them. `--wait SECONDS` queues them
+(first in, first out) until it is free.
+
+What each one needs free: `append` its section (the whole note when it creates the section), `supersede` the
+section of the bullet, `set-props` the frontmatter (only a whole-note lease contains it), and `rename` the whole of
+the note and of every note whose links it rewrites. `write` needs a lease of its own.
 
 **Review policy** (in code: `REVIEW_POLICY` in `store.py`): `write`, `create` and `rename` are flagged for a
 person to review; `append`, `supersede`, `set-props` and `draft` are not (promoting a draft is its review). The
@@ -133,8 +150,11 @@ flag is stored on each version and event; Phase 4's review queue reads it.
 
 **P2** `write <note>#<heading> --if-match HASH (--body TEXT | --stdin)`
 - Replaces everything under the heading, subsections included; the heading line stays.
-- `--if-match` is required. The new text may hold only subsections of the heading (deeper `#` levels).
-- From slice 2c it also needs a lease: `--lease TOKEN`.
+- `--if-match` is required: the `section_hash` from your last `read '<note>#<heading>' --json`, or the note's
+  `hash`. With the section's hash, other writers' changes elsewhere in the note (appends to other sections,
+  properties) don't make your write stale; only a change to the section itself does.
+- The new text may hold only subsections of the heading (deeper `#` levels).
+- It also needs `--lease TOKEN`: a live lease on that section, a section around it, or the whole note.
 
 **P2** `rename <note> <new path>`
 - Moves the note (`.md` optional) and rewrites every link that would otherwise change where it points: links to
@@ -145,9 +165,60 @@ flag is stored on each version and event; Phase 4's review queue reads it.
 - Refused if the path exists, leaves the vault, is in a skipped folder, or breaks the type's folder rule.
 
 Phase 2, later:
-- `lease <note>[#heading] [--ttl 120]`;
-- `release TOKEN`;
 - `events --follow`.
+
+## Leases
+A lease says "I am editing this; wait for me" (PLAN.md, "Leases"; the code is `src/praetorium/leases.py`).
+- **Scope:** a whole note, a section (its subsections included), or one block. Two scopes conflict when one
+  contains the other. The frontmatter is a scope of its own, inside the note but outside every section.
+- **Expiry:** 120 seconds by default, 1 to 600 allowed. Renew while you work; a crashed agent's lease lapses.
+  One lease is held for 30 minutes at most, renewals included, so a holder that keeps renewing can't starve the
+  writers queued behind it. Take a new lease (and re-read) to keep going.
+- **Queue:** writers that pass `--wait` queue first in, first out. Each gets a ticket for everything its
+  operation touches (a `rename`: every note whose links it rewrites), and tickets are served in order. A writer
+  gets in only when nothing conflicting is leased and no conflicting ticket is older than its own.
+  - Writers queued for a lease you hold don't block your own writes under it.
+  - A short write keeps its ticket until its write lands, so nobody queued behind it slips in while it waits for
+    the vault write lock.
+  - Strict order has a cost: a writer queued for a whole note (a `rename`, or `lease Note --wait`) also holds back
+    writes to that note's other sections until it has had its turn.
+  - A ticket whose process has died leaves the queue at the next check. A live waiter keeps its place however
+    long it stalls. (A waiter on another machine, through the engine, leaves after 60 seconds without polling.)
+- **Caps:** at most 3 live leases per agent and session, checked before you queue, and a wait lasts at most 600
+  seconds. A holder waiting for another holder therefore can't deadlock: one of them times out.
+- **`--wait` is a bound** on the whole wait: the queue, the database and the vault write lock together. A command
+  gives up within 2 seconds of it (exit 3).
+- **Granting a lease takes the vault write lock** for a moment, so a lease never appears halfway through a write
+  or a rename. A lease asked for on a note that a rename has just moved is refused (exit 2): look it up again.
+- **Ownership:**
+  - A lease belongs to the agent and session that took it: the same `PRAETORIUM_AGENT` and `PRAETORIUM_SESSION`,
+    in any process. Both must match, because legion gives every loop working on one issue the same session.
+  - Without both set (a guest), you can't take a lease. Your short writes still work, and still respect
+    everyone's leases.
+  - The token names the lease for `write --lease`, `renew` and `release`, and each of these also checks that you
+    are its holder, so a copied token is useless.
+  - Only the holder ever sees the token: other people's rows in `leases`, events and error messages show `lease`,
+    a short one-way digest of it.
+
+**P2** `lease <note>[#heading | #^block] [--ttl 120] [--wait SECONDS] [--json]`
+- Prints the token and when it expires. Exit code 3 if someone else holds a conflicting lease (and `--wait` ran
+  out). Exit code 2 for:
+  - a bad TTL;
+  - a missing section or block;
+  - a fourth lease for one agent and session;
+  - a guest.
+
+**P2** `renew TOKEN [--ttl 120]`
+- Sets the expiry to `--ttl` seconds from now, but never past 30 minutes after the lease was taken (the message
+  says when that limit applies). Refused (exit 2) once the lease has lapsed: take a new one and re-read the note,
+  since someone else may have written in between.
+
+**P2** `release TOKEN`
+- Gives the lease back; the next writer in the queue gets in. Only its holder can renew or release it.
+
+**P2** `leases [--note N] [--json]`
+- Live leases and queued writers, oldest first; a writer queued on several notes is listed once per note, with
+  its `ticket`. Tokens appear only on your own leases.
 
 ## History
 **P2** `versions <note> [--limit 20] [--show HASH]`
@@ -164,4 +235,4 @@ Phase 2, later:
 | `0` | ok |
 | `1` | usage error or note not found |
 | `2` | write refused (schema, mismatch, ambiguity) |
-| `3` | lock timeout: the vault write lock, or the index or history database, stayed busy |
+| `3` | busy: someone else holds a lease on the target or is queued for it ahead of you (and `--wait` ran out), or the vault write lock or a database stayed locked |

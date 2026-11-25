@@ -149,8 +149,35 @@ class Note(Props):
         return "\r\n" if self.lines and self.lines[0].endswith("\r\n") else "\n"
 
     def section(self, heading: str) -> Section | None:
+        """The first section with this heading. A heading path, `Parent#Child` as Obsidian writes it, picks the
+        first `Child` whose outer sections include `Parent` (each named heading an ancestor, in that order), so the
+        second of two same-named sections can be named too."""
         wanted = heading.strip().lower()
-        return next((s for s in self.sections if s.level and s.heading.lower() == wanted), None)
+        found = next((s for s in self.sections if s.level and s.heading.lower() == wanted), None)
+        if found is not None or "#" not in wanted:
+            return found
+        *outer, last = [p.strip() for p in wanted.split("#") if p.strip()] or [""]
+        for s in self.sections:
+            if s.level and s.heading.lower() == last and _in_order(outer, [p.heading.lower() for p in self.parents(s)]):
+                return s
+        return None
+
+    def parents(self, sec: Section) -> list[Section]:
+        """The sections around `sec`, outermost first."""
+        if not sec.level:
+            return []
+        return [s for s in self.sections if s.level and s.level < sec.level and s.start < sec.start < s.end]
+
+    def heading_ref(self, sec: Section) -> str:
+        """The shortest heading reference that finds `sec`: its heading, or its heading path when an earlier
+        section has the same name."""
+        if self.section(sec.heading) is sec:
+            return sec.heading
+        return "#".join(s.heading for s in [*self.parents(sec), sec])
+
+    def section_hash(self, sec: Section) -> str:
+        """The hash of one section's text (heading line and subsections included), for a leased `write`."""
+        return content_hash(self.slice(sec.start, sec.end))
 
     def section_at(self, line: int) -> Section:
         """The innermost section containing a line."""
@@ -165,6 +192,12 @@ class Note(Props):
 
     def slice(self, start: int, end: int) -> str:
         return "".join(self.lines[start:end])
+
+
+def _in_order(wanted: list[str], have: list[str]) -> bool:
+    """Whether every item of `wanted` appears in `have`, in the same order."""
+    rest = iter(have)
+    return all(any(w == h for h in rest) for w in wanted)
 
 
 def _unquote(value: str) -> str:

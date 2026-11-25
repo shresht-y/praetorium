@@ -12,8 +12,9 @@ from pathlib import Path
 
 from praetorium import __version__, events
 from praetorium.frontmatter import Value
-from praetorium.history import History
+from praetorium.history import History, identity
 from praetorium.index import VaultIndex, open_index
+from praetorium.leases import DEFAULT_TTL_S, MAX_HOLD_S, Lease, Leases, Scope, is_holder, scope_for
 from praetorium.parse import Note, estimate_tokens, parse_value
 from praetorium.query import parse_query
 from praetorium.schema import load_schema
@@ -150,11 +151,48 @@ def _summary(note: Note) -> tuple[dict, str]:
     return payload, "\n".join(lines)
 
 
+def _read_scope(note: Note, heading: str | None, block_id: str | None, tier: str) -> Scope:
+    """What a read covers: the block, the section, or (summary and full reads) the whole note."""
+    try:
+        if block_id:
+            return scope_for(note, block=block_id)
+        if heading and tier == "section":
+            return scope_for(note, heading)
+    except WriteRefused:
+        pass  # a missing block or section is reported by the read itself
+    return scope_for(note)
+
+
+def _being_edited(args, holders: list[Lease]) -> None:
+    """Reads during an edit return the last saved version, with a notice (PLAN.md, "Leases")."""
+    args.lease_holders = holders
+    if holders and not args.json:
+        print(
+            f"note: {holders[0].scope.label} is being edited by {holders[0].describe()}; "
+            "this is the last saved version. Add --wait SECONDS to wait for the edit.",
+            file=sys.stderr,
+        )
+
+
+def _with_lease(args, payload: dict) -> dict:
+    holders = getattr(args, "lease_holders", [])
+    return {**payload, "lease": holders[0].to_json() if holders else None}
+
+
 def cmd_read(args) -> int:
     index = _index(args)
     vault = index.vault
     ref, heading, block_id = split_ref(args.note)
-    note = index.note(index.resolve(ref))
+    path = index.resolve(ref)
+    note = index.note(path)
+    tier = args.tier or ("section" if heading else "summary")
+    leases = Leases(vault)
+    scope = _read_scope(note, heading, block_id, "block" if block_id else tier)
+    if args.wait:
+        leases.wait_clear(scope, args.wait)
+        index.refresh()
+        note = index.note(path)
+    _being_edited(args, leases.held(scope))
     if block_id:
         block = note.block(block_id)
         if block is None:
@@ -163,19 +201,21 @@ def cmd_read(args) -> int:
         events.record(vault, "read", note.path, block.section, tier="block", block=block.block_id)
         _out(
             args,
-            {
-                "note": note.path,
-                "hash": note.hash,
-                "section": block.section,
-                "block": block.block_id,
-                "line": block.start + 1,
-                "tokens": estimate_tokens(block.text),
-                "text": block.text,
-            },
+            _with_lease(
+                args,
+                {
+                    "note": note.path,
+                    "hash": note.hash,
+                    "section": block.section,
+                    "block": block.block_id,
+                    "line": block.start + 1,
+                    "tokens": estimate_tokens(block.text),
+                    "text": block.text,
+                },
+            ),
             block.text,
         )
         return EXIT_OK
-    tier = args.tier or ("section" if heading else "summary")
     if tier == "section":
         if not heading:
             raise UsageError("--tier section needs a heading: read 'Note#Heading'.")
@@ -188,20 +228,22 @@ def cmd_read(args) -> int:
             "note": note.path,
             "hash": note.hash,
             "section": sec.heading,
+            "section_hash": note.section_hash(sec),
             "line": sec.start + 1,
             "tokens": estimate_tokens(text),
             "text": text,
         }
         events.record(vault, "read", note.path, sec.heading, tier=tier)
-        _out(args, payload, text)
+        _out(args, _with_lease(args, payload), text)
         return EXIT_OK
     if tier == "full":
         events.record(vault, "read", note.path, None, tier=tier)
-        _out(args, {"note": note.path, "hash": note.hash, "tokens": note.tokens, "text": note.text}, note.text.rstrip())
+        full = {"note": note.path, "hash": note.hash, "tokens": note.tokens, "text": note.text}
+        _out(args, _with_lease(args, full), note.text.rstrip())
         return EXIT_OK
     payload, text = _summary(note)
     events.record(vault, "read", note.path, None, tier="summary")
-    _out(args, payload, text)
+    _out(args, _with_lease(args, payload), text)
     return EXIT_OK
 
 
@@ -281,12 +323,12 @@ def _store(args) -> Store:
 
 
 def cmd_append(args) -> int:
-    result = _store(args).append(args.note, args.section, args.bullet, args.if_match)
+    result = _store(args).append(args.note, args.section, args.bullet, args.if_match, wait=args.wait)
     return _write_result(args, result, "Appended to")
 
 
 def cmd_supersede(args) -> int:
-    result = _store(args).supersede(args.note, args.match, args.now_true, args.if_match)
+    result = _store(args).supersede(args.note, args.match, args.now_true, args.if_match, wait=args.wait)
     return _write_result(args, result, "Superseded a bullet in")
 
 
@@ -313,7 +355,7 @@ def cmd_set_props(args) -> int:
     changes: dict[str, Value | None] = dict(_props(args.pairs))
     for key in args.unset or []:
         changes[key] = None
-    result = _store(args).set_props(args.note, changes, args.if_match)
+    result = _store(args).set_props(args.note, changes, args.if_match, wait=args.wait)
     return _write_result(args, result, "Set properties on")
 
 
@@ -331,14 +373,52 @@ def cmd_write(args) -> int:
     body = _body(args)
     if body is None:
         raise UsageError("Give the new section text with --body TEXT or --stdin.")
-    result = _store(args).write_section(ref, heading, body, args.if_match)
+    result = _store(args).write_section(ref, heading, body, args.if_match, lease=args.lease)
     return _write_result(args, result, "Rewrote")
 
 
 def cmd_rename(args) -> int:
-    r = _store(args).rename(args.note, args.new_path)
+    r = _store(args).rename(args.note, args.new_path, wait=args.wait)
     text = f"Renamed {r.old} → {r.new}; rewrote {r.links} links in {len(r.rewritten)} other notes; hash {r.hash}"
     _out(args, {"old": r.old, "new": r.new, "hash": r.hash, "rewritten": r.rewritten, "links": r.links}, text)
+    return EXIT_OK
+
+
+def cmd_lease(args) -> int:
+    index = _index(args)
+    ref, heading, block_id = split_ref(args.note)
+    note = index.note(index.resolve(ref))
+    lease = Leases(index.vault).acquire(scope_for(note, heading, block_id), ttl=args.ttl, wait=args.wait)
+    text = f"Leased {lease.scope.label} until {lease.to_json()['expires']}; token {lease.token}"
+    _out(args, lease.to_json(token=True), text)  # the holder sees its token; nobody else ever does
+    return EXIT_OK
+
+
+def cmd_renew(args) -> int:
+    lease = Leases(_vault(args)).renew(args.token, args.ttl)
+    limit = f" (its {MAX_HOLD_S / 60:g}-minute limit)" if lease.expires >= lease.since + MAX_HOLD_S else ""
+    _out(args, lease.to_json(), f"Renewed {lease.scope.label} until {lease.to_json()['expires']}{limit}")
+    return EXIT_OK
+
+
+def cmd_release(args) -> int:
+    lease = Leases(_vault(args)).release(args.token)
+    _out(args, lease.to_json(), f"Released {lease.scope.label}")
+    return EXIT_OK
+
+
+def cmd_leases(args) -> int:
+    vault = _vault(args)
+    note = _index(args).resolve(split_ref(args.note)[0]) if args.note else None
+    held, waiting = Leases(vault).current(note)
+    me = identity()
+    lines = [f"{x.scope.label}  {x.describe()}" + (f"  token {x.token}" if is_holder(x, me) else "") for x in held]
+    lines += [f"{w.scope.label}  waiting: {w.agent}" + (f" ({w.session})" if w.session else "") for w in waiting]
+    _out(
+        args,
+        {"leases": [x.to_json(token=is_holder(x, me)) for x in held], "waiting": [w.to_json() for w in waiting]},
+        "\n".join(lines) if lines else "No leases.",
+    )
     return EXIT_OK
 
 
@@ -395,6 +475,12 @@ def cmd_events(args) -> int:
     return EXIT_OK
 
 
+def _lease_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--wait", type=float, default=0.0, metavar="SECONDS", help="queue this long if someone else is editing there"
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--vault", help="vault folder (default: $PRAETORIUM_VAULT)")
@@ -415,6 +501,7 @@ def build_parser() -> argparse.ArgumentParser:
     r = sub.add_parser("read", parents=[common], help="read a note's summary, one section, or all of it")
     r.add_argument("note", help="id, path, title or alias; add #Heading for a section or #^id for a block")
     r.add_argument("--tier", choices=("summary", "section", "full"))
+    r.add_argument("--wait", type=float, default=0.0, metavar="SECONDS", help="wait for an edit to finish first")
     r.set_defaults(func=cmd_read)
 
     nb = sub.add_parser("neighbors", parents=[common], help="notes linked to or from a note")
@@ -435,6 +522,7 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--section", required=True)
     a.add_argument("bullet")
     a.add_argument("--if-match", help="refuse if the note's hash differs")
+    _lease_args(a)
     a.set_defaults(func=cmd_append)
 
     x = sub.add_parser("supersede", parents=[common], help="mark one bullet superseded, saying what is true now")
@@ -442,6 +530,7 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--match", required=True, help="text that appears in exactly one bullet")
     x.add_argument("now_true", metavar="what-is-true-now")
     x.add_argument("--if-match", help="refuse if the note's hash differs")
+    _lease_args(x)
     x.set_defaults(func=cmd_supersede)
 
     sp = sub.add_parser("set-props", parents=[common], help="change frontmatter keys, editing only their lines")
@@ -449,6 +538,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("pairs", nargs="*", metavar="key=value", help="a value in brackets is a list: tags=[a, b]")
     sp.add_argument("--unset", action="append", metavar="KEY", help="remove a key (repeatable)")
     sp.add_argument("--if-match", help="refuse if the note's hash differs")
+    _lease_args(sp)
     sp.set_defaults(func=cmd_set_props)
 
     for name, is_draft, help_text in (
@@ -466,15 +556,38 @@ def build_parser() -> argparse.ArgumentParser:
 
     w = sub.add_parser("write", parents=[common], help="replace one section's text (body on stdin or --body)")
     w.add_argument("note", help="'Note#Heading'")
-    w.add_argument("--if-match", required=True, help="the note's hash from your last read")
+    w.add_argument(
+        "--if-match", required=True, help="the section_hash (or the note's hash) from your last read of the section"
+    )
     w.add_argument("--body")
     w.add_argument("--stdin", action="store_true")
+    w.add_argument("--lease", metavar="TOKEN", help="your lease on the section or the note (prae lease)")
     w.set_defaults(func=cmd_write)
 
     rn = sub.add_parser("rename", parents=[common], help="move a note and rewrite every link to it")
     rn.add_argument("note")
     rn.add_argument("new_path", metavar="new-path", help="vault path, e.g. Knowledge/New name (.md optional)")
+    _lease_args(rn)
     rn.set_defaults(func=cmd_rename)
+
+    ls = sub.add_parser("lease", parents=[common], help="take a write lease on a note, section or block")
+    ls.add_argument("note", help="'Note', 'Note#Heading' or 'Note#^block'")
+    ls.add_argument("--ttl", type=float, default=DEFAULT_TTL_S, help="seconds until it lapses (default 120, max 600)")
+    ls.add_argument("--wait", type=float, default=0.0, metavar="SECONDS", help="queue this long if it's taken")
+    ls.set_defaults(func=cmd_lease)
+
+    rw = sub.add_parser("renew", parents=[common], help="extend a lease you hold")
+    rw.add_argument("token")
+    rw.add_argument("--ttl", type=float, default=DEFAULT_TTL_S, help="seconds from now (default 120, max 600)")
+    rw.set_defaults(func=cmd_renew)
+
+    rl = sub.add_parser("release", parents=[common], help="give a lease back")
+    rl.add_argument("token")
+    rl.set_defaults(func=cmd_release)
+
+    lss = sub.add_parser("leases", parents=[common], help="who holds which leases, and who is waiting")
+    lss.add_argument("--note")
+    lss.set_defaults(func=cmd_leases)
 
     v = sub.add_parser("versions", parents=[common], help="a note's version history")
     v.add_argument("note")

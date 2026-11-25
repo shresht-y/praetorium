@@ -177,13 +177,16 @@ bypass the locks, presence and schema checks and turn every concurrent edit into
 - **Write leases only.** Reads never take one and never wait unless asked.
 - **Scope:** a note, a section or a block. A note lease conflicts with any lease inside that note.
 - **Expiry:** 120 seconds by default (600 at most), renewed while working, so a crashed agent frees its notes.
-- **Queue:** writers wait first-in, first-out per target. This is the "1 waiting" in the UI.
-- **Caps** (in code, tested): at most 3 leases per session, and a wait gives up after its timeout. Together these
-  rule out deadlocks.
+- **Queue:** writers wait first-in, first-out, each on everything its operation touches (a rename: every note whose
+  links it rewrites). This is the "1 waiting" in the UI.
+- **Caps** (in code, tested): at most 3 leases per agent and session, a wait gives up after its timeout, and one
+  lease is held for 30 minutes at most, renewals included. Together these rule out deadlocks and starvation.
 - **Reads during an edit** return the last saved version with a notice ("being edited by Finch since 14:02").
   `--wait` blocks until the lease is released, and shows the agent as "Waiting for access".
 - **You win.** Your edits in the hub take an owner lease, which can break an agent's lease. The agent's next write
   then fails its hash check, and it re-reads.
+- **A holder's hash is its section's.** A leased section write checks the hash of the section, so writes to the rest
+  of the note while the lease is held don't make it stale.
 - **Edits in Obsidian or arriving by git pull** aren't leased. They change the hash, so any agent write based on
   the old version is refused.
 
@@ -201,7 +204,8 @@ bypass the locks, presence and schema checks and turn every concurrent edit into
   - `PRAETORIUM_AGENT`: the profile name, e.g. `Finch`;
   - `PRAETORIUM_ROLE`: e.g. `vault`;
   - `PRAETORIUM_SESSION`: the run, i.e. task and iteration.
-- Anything without them, such as your own Claude sessions, shows up as `guest:<session>`.
+- Anything without them, such as your own Claude sessions, shows up as `guest`. A guest can read and make short
+  writes, but can't take a lease: a lease belongs to one agent and session.
 - `praetoriumd` listens on localhost and the tailnet address only, and requires the token. The browser UI asks for it
   once and keeps it in a cookie.
 - **When the engine is down:**
@@ -304,7 +308,13 @@ Each phase ends with a check on the real legion, not just tests.
        rewriting), `write` (replace a section); whole-note schema checks that refuse only new violations; the
        review policy table; versions and events in `.praetorium/history.db`, kept apart from the disposable
        index; `agent:` search; `versions` and `events` commands.
-     - **2c, leases:** scopes, expiry, FIFO wait queues, caps, `--wait`; an injectable clock for tests.
+     - **2c, leases** (built 2026-11-25): note, section and block scopes (the frontmatter its own); expiry
+       and renewal, 30 minutes at most per lease; FIFO wait queues with `--wait`, one ticket per operation;
+       leases held by agent and session (3 at most), none for guests, tokens shown only to their holder;
+       automatic leases on the short writes, a held lease for `write`, checked against the section's hash;
+       `Note#A#B` heading paths; `read --wait` and the "being edited" notice; `lease`, `renew`, `release` and
+       `leases` commands; leases and waits in `history.db`; an injectable clock for tests. Audit:
+       `docs/reviews/2026-11-25-phase-2c-audit*.md`.
      - **2d, server:** `praetoriumd` HTTP API with token auth, SSE events, the CLI's client mode, the file watcher.
      - **2e, remote MCP and git sync.**
      - **2f, migrations, recall hook on `/search`, the retrieval eval, the legion guardrail hook**, and the

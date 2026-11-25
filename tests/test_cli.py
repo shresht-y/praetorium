@@ -76,6 +76,7 @@ def test_search_grammar_errors_are_usage_errors(vault, capsys, monkeypatch):
 def test_2b_commands(vault, capsys, monkeypatch):
     monkeypatch.setenv("PRAETORIUM_VAULT", str(vault))
     monkeypatch.setenv("PRAETORIUM_AGENT", "Finch")
+    monkeypatch.setenv("PRAETORIUM_SESSION", "task-1")
     code, out, _ = run(capsys, "set-props", "SQLite", "owner=Finch", "tags=[a, b]", "--unset", "applies_to")
     assert code == 0 and out.startswith("Set properties on Knowledge/SQLite.md")
     code, out, _ = run(
@@ -96,10 +97,16 @@ def test_2b_commands(vault, capsys, monkeypatch):
     assert code == 0 and out.startswith("Drafted Inbox/drafts/Idea.md")
     code, out, _ = run(capsys, "read", "demo-app", "--json")
     h = json.loads(out)["hash"]
-    code, out, _ = run(capsys, "write", "demo-app#Summary", "--if-match", h, "--body", "Rewritten.")
+    code, _, err = run(capsys, "write", "demo-app#Summary", "--if-match", h, "--body", "Rewritten.")
+    assert code == 2 and "needs a lease" in err
+    code, out, _ = run(capsys, "lease", "demo-app#Summary", "--json")
+    token = json.loads(out)["token"]
+    code, out, _ = run(capsys, "write", "demo-app#Summary", "--if-match", h, "--lease", token, "--body", "Rewritten.")
     assert code == 0 and out.startswith("Rewrote Projects/demo-app.md › Summary")
-    code, _, err = run(capsys, "write", "demo-app#Summary", "--if-match", h, "--body", "Again.")
+    code, _, err = run(capsys, "write", "demo-app#Summary", "--if-match", h, "--lease", token, "--body", "Again.")
     assert code == 2 and "changed since you read it" in err
+    code, out, _ = run(capsys, "release", token)
+    assert code == 0 and out.startswith("Released Projects/demo-app.md#Summary")
     code, out, _ = run(capsys, "rename", "demo-app", "Projects/Web app")
     assert code == 0 and "rewrote 3 links in 2 other notes" in out
     code, out, _ = run(capsys, "versions", "Web app", "--json")
