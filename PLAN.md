@@ -319,10 +319,19 @@ Each phase ends with a check on the real legion, not just tests.
    - Hybrid search with embeddings, as the `semantic` extra: vectors in SQLite, a plain scan first and turbovec at
      4 bits once the vault passes about 250k chunks, fused with BM25. It can start any time after Phase 2, when its
      trigger is met (see Search and reads).
-   - A curator for the vault graph: engine rules for hygiene, embeddings for candidates, and a model only for the
-     short judgment calls (duplicate, supersede, which section). It proposes into the review queue and never
-     writes. Taught by a frontier model through skill files first, a fine-tuned small model only once the event
-     log holds enough decisions to train and test it. Needs a curator eval and legion's per-loop model setting.
+   - A "manager" built from small single-purpose models with Claude as the teacher; code decides when each runs,
+     and they only propose or rank:
+     - a **curator** for the vault graph: engine rules for hygiene, embeddings for candidates, and a model only for
+       the short judgment calls (duplicate, supersede, which section). It proposes into the review queue and never
+       writes. Skill files first; a fine-tuned small model once the event log holds enough decisions;
+     - a **reranker and pruner** that orders and trims results for the asker, using the asker's role and task. It is
+       trained on Claude's relevance labels;
+     - an **update matcher** that tells running agents about new bullets relevant to their task. Updates come with
+       the agent's next call by default and are capped; only blocking cases (a freed lease, a changed note) are
+       pushed.
+     Needs: search events with block IDs and ranks, a short task description per session (`PRAETORIUM_TASK` from
+     legion), Claude-labelled eval sets, and legion's per-loop model setting. Benchmarked against the planned
+     search without a model (`docs/research/scale-and-small-models.md`, sections 4–5).
    - The Tauri wrapper, Canvas, OTel export to legion's Grafana, more than one vault.
 
 ## Testing
@@ -367,5 +376,6 @@ Still open:
    the whole vault.
 3. **Editing on the desktop:** keep using Obsidian through git sync until Phase 5, or move to the hub UI as soon as
    Phase 3 lands?
-4. **Curator:** take the staged path in `docs/research/scale-and-small-models.md` (a cheaper hosted model,
-   then skill files, then fine-tuning behind an eval) and rule out direct weight editing?
+4. **Manager models:** build the curator, reranker and update matcher as in `docs/research/scale-and-small-models.md`
+   (taught by Claude, each shipped only when its benchmark beats the version without a model), and rule out direct
+   weight editing?

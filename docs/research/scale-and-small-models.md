@@ -1,12 +1,14 @@
 # Research: search at scale, grep vs BM25 vs embeddings, and small models for curating the vault (2026-11-24)
 
-Three questions, all looking past v1 (section 4 is the benchmark that should settle them):
+Four questions, all looking past v1 (section 4 is the benchmark that should settle them):
 
 1. The vault will grow for years. What does search need once keyword search (FTS5 with BM25 ranking) stops being
    enough, and is turbovec the right vector index?
 2. Could a small, cheap model, taught by a frontier model, do one narrow job such as curating the vault graph and
    save tokens across the fleet?
 3. Is the search grep, and is it better or faster than matching embeddings?
+4. Could a small model taught by Claude also rank and trim results for the asker, and tell agents about new
+   data they need?
 
 Short answers:
 - Yes to hybrid search, built as an optional extra that is turned on when the retrieval eval says so. turbovec is
@@ -19,6 +21,9 @@ Short answers:
   Direct weight editing is not worth it here.
 - Not grep: search is BM25 over an inverted index (FTS5), ranked and token-budgeted. With embeddings it becomes
   one of two equal signals, fused by rank and weighted by the kind of query (section 3).
+- Yes to a manager that ranks, trims and sends updates, built as small single-purpose models trained on
+  Claude's labels (a reranker and pruner, and an update matcher). Code still decides who is told, when, and how
+  much (section 5).
 
 ## 1. Search at scale
 
@@ -252,8 +257,77 @@ attached, would show how often keyword search misses today.
 | BM25 + embeddings (weighted reciprocal rank fusion, with and without a reranker) | Same, plus the best weights for each kind of query |
 | Vector index: plain scan, turbovec at 4 and 2 bits with rescoring, sqlite-vec (float32 and int8) | Recall against the exact scan, latency and memory at 10k, 100k and 1M chunks (synthetic copies of real bullets) |
 | Curator: hosted small model, the same model with a skill file, a fine-tuned small model | Agreement with the teacher's decisions on past `vault` runs, tokens or cost per decision |
+| Serving (section 5): fused search alone; plus an off-the-shelf reranker; plus a reranker and pruner trained on Claude's labels; plus a small chat model with a skill file; plus Claude Haiku | hit@1, nDCG@5, tokens served, whether the served text holds what the asker needed (judged by Claude), latency |
+| Updates (section 5): none; rules only; embedding threshold; a trained matcher; Claude Haiku | Precision and recall of updates against Claude's labels, updates per agent-hour, tokens added |
 
 Run it once now as a baseline, and again whenever a trigger in section 1 fires.
+
+## 5. A manager that serves results and updates agents
+The idea: a lightweight model, taught by Claude, sitting in the engine. It would:
+1. sort the search results and decide what to hand the asker;
+2. tell agents, including waiting ones, about new data they need.
+
+### Short answer
+Both are good ideas, and teaching a small model from Claude's judgments is a proven way to build the first one. Two
+things change, though:
+- **It's several small models, not one manager agent.** Each has one job and the engine calls it.
+- **The control flow stays in code:** who gets told, when, and how much.
+
+### 1. Sorting and serving results
+This job already has a name: reranking, plus context pruning (keeping only the sentences that matter). There is
+good evidence that small models learn it from a big teacher:
+- **RankZephyr** (7B) was trained on GPT-4's rankings and beat its teacher on standard benchmarks.
+- **LiT5** passed that ranking skill on to models as small as 220M parameters, and they stayed competitive.
+- **Provence** prunes retrieved text sentence by sentence. It was trained on labels from an 8B model and runs as
+  part of the reranker, at almost no extra cost. Its authors report a negligible drop in answer quality.
+
+The student should be a small **reranking model** (about 100M–600M parameters) that scores and trims, not a chat
+model that writes an answer:
+- **It's faster.** One benchmark had a 0.3B reranking model at about 130 ms against about 830 ms for a 0.6B
+  chat-style model on the same GPU. On a CPU the gap matters more.
+- **It can't invent text.** It only picks and trims real bullets, so provenance (note, section, block ID) survives.
+- **Training it is the "distill" step.** Claude labels (query, bullet) pairs from real searches as relevant or
+  not, and marks which sentences matter. That trains the student, and the eval decides whether it ships.
+
+"Serving the asker" also means knowing who is asking. The query can carry the agent's role and task, as an
+instruction to the reranker, for example "the asker is the build role, fixing a failing Windows test". Remembering
+what the session has already seen, so it isn't repeated, stays in code.
+
+### 2. Updating agents that need new data
+This splits into two halves.
+
+**The mechanics are code**, and most of them are already planned for Phase 2:
+- the wait queue on leases, which hands the lease to the next agent when it is released;
+- a "changed since you read it" check on every read and write, which uses note hashes.
+
+**Deciding relevance is the model's half.** When a bullet is written, which running agents should hear about it?
+It's the same matcher as serving, run the other way round. The new bullet is the query, and each active session's
+task is a candidate; Claude's labels train it.
+
+Guardrails, all in code:
+- **Pull before push.** By default an update rides along with the agent's next `prae` call, as a short "1 update
+  since your last call" header with the bullet. It is pushed as a message (hcom) only for blocking cases, such as a
+  lease the agent waits on being freed, or a change to a note it holds open.
+- **Caps and a bar.** At most a few updates per agent per hour, each above a relevance bar, and never the same one
+  twice. Irrelevant context lowers model accuracy (Shi et al., ICML 2023), so an update costs something even when
+  it is ignored. This is why the recall hook attaches at most 2 bullets.
+- **The agent decides what to do with an update.** Blackboard-style systems, where agents pick what is relevant
+  from a shared board, beat coordinator-routed ones in recent work (13–57% better end-to-end in one study). So an
+  update informs the agent; it never redirects it.
+
+How much this is worth grows with how many agents run in parallel. Each legion agent is fresh and lives for one
+task, so updates matter most when a new gotcha lands while another task is in flight.
+
+### What it needs first
+- Search events should record the **block IDs and ranks** of the results, and the engine should log what the agent
+  opened or wrote next. That is free feedback for training the reranker. Planned for Phase 2's event schema.
+- Each session needs a **short task description**, so it can be matched against. Legion could pass one at launch,
+  as `PRAETORIUM_TASK` next to `PRAETORIUM_SESSION`.
+- Claude-labelled sets for both jobs, kept next to the retrieval eval.
+
+### How this changes section 2
+The curator, the reranker and pruner, and the update matcher together make up the "manager". They share the same
+training loop, with Claude as the teacher, and the same rule: they propose or rank, and code decides.
 
 ## Sources
 - [turbovec on GitHub](https://github.com/RyanCodrai/turbovec), its
@@ -278,3 +352,12 @@ Run it once now as a baseline, and again whenever a trigger in section 1 fires.
 - [How FTS5 works (inverted index, BM25)](https://dev.to/vahid_aghajani_60ce9dbec9/sqlite-fts5-how-full-text-search-actually-works-inverted-index-bm25-2kl8)
 - [Why coding agents don't use RAG for code](https://labuladong.online/en/interview/agent/coding-agent-rag/)
 - [Agent retrieval is a cost-curve problem](https://dev.to/harrisonsec/agent-retrieval-is-a-cost-curve-problem-why-claude-code-doesnt-use-rag-5c6m)
+- [RankZephyr (arXiv 2312.02724)](https://arxiv.org/abs/2312.02724)
+- [Distilling LLMs into cross-encoders for re-ranking (arXiv 2405.07920)](https://arxiv.org/html/2405.07920v1)
+- [LiT5](https://manveertamber.github.io/assets/pdf/LiT5.pdf)
+- [Provence: context pruning for RAG (arXiv 2501.16214)](https://arxiv.org/abs/2501.16214)
+- [Qwen3-Reranker 0.6B](https://superlinked.com/models/qwen-qwen3-reranker-0-6b)
+- [MemReranker (arXiv 2605.06132)](https://arxiv.org/pdf/2605.06132)
+- [LLMs can be easily distracted by irrelevant context (Shi et al., ICML 2023)](https://arxiv.org/abs/2302.00093)
+- [Blackboard LLM multi-agent system (arXiv 2507.01701)](https://arxiv.org/abs/2507.01701)
+- [Blackboard system for information discovery (arXiv 2510.01285)](https://arxiv.org/abs/2510.01285)
