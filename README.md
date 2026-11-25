@@ -28,6 +28,11 @@ prae read "Vault recall"                      # summary + outline with token cos
 prae read "Vault recall#Gotchas"              # one section
 prae append "Vault recall" --section Gotchas "2026-11-24: <symptom> → <cause> → <fix>. Source: <where>"
 prae supersede "Vault recall" --match "thresholds drift" "<what is true now>"
+prae set-props "Vault recall" status=archived
+prae create --type knowledge --title "Windows locks" --prop "summary=File locking on Windows."
+prae rename "Windows locks" "Knowledge/Windows file locks"   # rewrites every link to it
+prae versions "Vault recall"                  # who changed it, and how
+prae search "agent:Finch type:knowledge"      # notes an agent touched lately
 ```
 
 Agents identify themselves with `PRAETORIUM_AGENT`, `PRAETORIUM_ROLE` and `PRAETORIUM_SESSION`.

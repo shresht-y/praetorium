@@ -2,10 +2,12 @@
 
 Every read and write produces one event. Events feed the live graph, the agents list and the Logs screen.
 
-- **Direct mode (Phase 1):** events are appended to `<vault>/.praetorium/events.jsonl`, one JSON object per line.
-  Recording is best-effort: a failure to log never fails the command.
-- **Engine (Phase 2):** events are stored in SQLite, streamed at `GET /events` as server-sent events, and kept for
-  30 days.
+- **Storage (since slice 2b):** the `events` table of `<vault>/.praetorium/history.db`, next to the version
+  history, in direct mode and in the engine alike. Phase 1 wrote `events.jsonl` instead; that file is no longer
+  written. `prae events` reads them.
+- Recording is best-effort: a failure to log never fails the command.
+- Events older than 30 days are pruned (checked every 500 events). Versions are never pruned.
+- **Engine (slice 2d):** events are also streamed at `GET /events` as server-sent events.
 
 ## Shape
 ```json
@@ -26,14 +28,17 @@ Every read and write produces one event. Events feed the live graph, the agents 
 ## Kinds
 | Kind | Since | `detail` |
 |---|---|---|
-| `search` | P1 | `query`, `unit`, `results` (paths of the notes returned, in order) |
+| `search` | P1 | `query`, `unit`, `results` (paths of the notes returned, in order), `hits` (`[path, line, block id]` per result, in rank order; P2) |
 | `read` | P1 | `tier` |
-| `append` | P1 | `hash` (new), `line`, `text` (the bullet as written) |
-| `supersede` | P1 | `hash` (new), `line`, `match`, `text` (what is true now) |
+| `append` | P1 | `hash` (new), `line`, `text` (the bullet as written), `review` |
+| `supersede` | P1 | `hash` (new), `line`, `match`, `text` (what is true now), `review` |
 | `refused` | P1 | `op`, `reason` |
 | `neighbors`, `backlinks` | P2 | `hops`, `results` |
 | `lease`, `wait`, `release`, `expire` | P2 | `token`, `scope`, `queue_position` |
-| `write`, `create`, `rename`, `set-props` | P2 | `hash`, `op`, `review` |
+| `set-props` | P2 | `hash`, `line`, `props` (what was set; `null` removed a key), `review` |
+| `create`, `draft` | P2 | `hash`, `id`, `type`, `review` |
+| `write` | P2 | `hash`, `line` (first line of the new text), `review` |
+| `rename` | P2 | `hash`, `renamed_from`, `rewritten` (other notes whose links changed), `links` (how many), `review` |
 | `external_change` | P2 | `hash` (new), `source` (`watcher` or `git`) |
 | `conflict` | P2 | `expected`, `actual` |
 

@@ -19,3 +19,11 @@ def vault(tmp_path: Path, monkeypatch) -> Path:
 def read(path: Path) -> str:
     with open(path, encoding="utf-8", newline="") as f:
         return f.read()
+
+
+def events(vault: Path, limit: int = 50) -> list[dict]:
+    """The vault's events, oldest first."""
+    from praetorium.history import History
+
+    with History(vault) as history:
+        return list(reversed(history.events(limit=limit)))

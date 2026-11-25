@@ -300,8 +300,10 @@ Each phase ends with a check on the real legion, not just tests.
      - **2a, cache and search** (built 2026-11-25): parser with positioned links, tags, callouts and fences; Obsidian
        link resolution; the persistent SQLite index with incremental refresh; the full query grammar; `^block`
        reads, `neighbors`, `backlinks`. Plus the quality gate (ruff, mypy, warnings as errors, coverage floor, CI).
-     - **2b, writes and history:** `set-props`, `create`, `draft`, `rename`, `replace-section`; summary and folder
-       schema checks; the `versions` table; events in SQLite, which also enables `agent:`.
+     - **2b, writes and history** (built 2026-11-25): `set-props`, `create`, `draft`, `rename` (with link
+       rewriting), `write` (replace a section); whole-note schema checks that refuse only new violations; the
+       review policy table; versions and events in `.praetorium/history.db`, kept apart from the disposable
+       index; `agent:` search; `versions` and `events` commands.
      - **2c, leases:** scopes, expiry, FIFO wait queues, caps, `--wait`; an injectable clock for tests.
      - **2d, server:** `praetoriumd` HTTP API with token auth, SSE events, the CLI's client mode, the file watcher.
      - **2e, remote MCP and git sync.**

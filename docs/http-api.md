@@ -27,7 +27,8 @@ against it.
 | `GET /notes/{id}/backlinks` | `unlinked` | `{linked: [...], unlinked: [...]}` |
 | `GET /graph` | `local`, `hops` | nodes and edges for the UI |
 | `GET /agents` | | profiles plus live state |
-| `GET /versions/{id}` | `limit` | history entries with agent, op and hash |
+| `GET /versions/{id}` | `limit` | history entries with agent, op, hash, parent and review flag |
+| `GET /versions/{id}/{hash}` | | the note's text at that version |
 | `GET /events` | `agent`, `note`, `since` | a server-sent event stream; see [events](events.md) |
 
 ## Writing
@@ -38,7 +39,7 @@ Every write accepts `if_match` (a note hash) and returns the new `hash`.
 | `POST /ops/append` | `note`, `section`, `text` | takes and drops its own lease |
 | `POST /ops/supersede` | `note`, `match` or `block`, `text` | same |
 | `POST /ops/set-props` | `note`, `props` | edits only the changed frontmatter lines |
-| `POST /ops/replace-section` | `note`, `section`, `body`, `lease` | needs a lease; may queue for review |
+| `POST /ops/replace-section` | `note`, `section`, `body`, `lease` | needs `if_match`, and a lease from slice 2c; flagged for review |
 | `POST /ops/create` | `type`, `title`, `props`, `body` | schema-checked; adds an `id` |
 | `POST /ops/rename` | `note`, `path` | rewrites every link; leases all affected notes |
 | `POST /ops/draft` | `title`, `type`, `body` | written under `Inbox/drafts/` |

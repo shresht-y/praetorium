@@ -6,7 +6,8 @@
 - `a OR b` (upper case) and parentheses. `OR` binds tighter than the implicit AND between terms, so
   `sqlite wal OR journal` means sqlite, and wal or journal.
 - `/regex/` matches the unit's text (Python syntax, case-sensitive; add `(?i)` to ignore case).
-- Note filters: `path:` `file:` `type:` `status:` `tag:` `repo:` `[property:value]` `[property]`.
+- Note filters: `path:` `file:` `type:` `status:` `tag:` `repo:` `agent:` `[property:value]` `[property]`.
+  `agent:Finch` matches notes that agent read or wrote in the last 30 days (from the event log).
 - Content scopes: `line:(…)`, `block:(…)` and `section:(…)` match when one line, block or section of the result
   satisfies the inner query. Inside a scope, words match as case-insensitive substrings, as in Obsidian.
 
@@ -22,9 +23,9 @@ from dataclasses import dataclass, field
 from praetorium.parse import Props
 
 WORD = re.compile(r"\w+")
-NOTE_FILTERS = ("path", "file", "type", "status", "tag", "repo")
+NOTE_FILTERS = ("path", "file", "type", "status", "tag", "repo", "agent")
 SCOPES = ("line", "block", "section")
-FUTURE = {"agent": "agent: needs the engine's event store, which arrives later in Phase 2."}
+FUTURE: dict[str, str] = {}  # filter names reserved for later phases, with the message to show
 STOPWORDS = frozenset(
     [
         "a",
@@ -85,6 +86,8 @@ class Filter:
     key: str  # one of NOTE_FILTERS, or "prop"
     value: str
     prop: str = ""
+    # agent: needs the event log; search fills in the notes that agent touched before evaluating the query
+    paths: frozenset[str] | None = field(default=None, compare=False, repr=False)
 
     def matches(self, note: Props) -> bool:
         v = self.value.lower()
@@ -99,6 +102,8 @@ class Filter:
             tags = getattr(note, "tags", None) or note.prop_list("tags")
             v = v.lstrip("#")
             return any(t.lower().lstrip("#") == v or t.lower().lstrip("#").startswith(v + "/") for t in tags)
+        if self.key == "agent":
+            return note.path in (self.paths or frozenset())  # type: ignore[attr-defined]
         if self.key == "repo":
             return (
                 path == f"projects/{v}.md"
@@ -345,6 +350,10 @@ class Query:
         if self.soft and not any(has_term(t) for t in self.soft):
             return False
         return all(_eval(c, note, unit, has_term) for c in self.hard)
+
+
+def agent_filters(query: Query) -> list[Filter]:
+    return [n for n in _walk(query.root) if isinstance(n, Filter) and n.key == "agent"]
 
 
 def _walk(node: Node):

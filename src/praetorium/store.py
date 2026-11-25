@@ -1,4 +1,5 @@
-"""Writes in direct mode: a vault-wide lock, schema checks, minimal line edits and atomic replacement.
+"""Every write operation (PLAN.md, "Writes"): a vault-wide lock, schema checks, minimal line edits, atomic
+replacement, a version in the history, a fresh index and an event.
 
 Every operation re-reads the note under the lock, so concurrent writers never lose each other's changes.
 """
@@ -15,21 +16,21 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-from praetorium import events
+from praetorium import events, frontmatter
+from praetorium.checks import check_note, new_violations
+from praetorium.errors import LockTimeout, WriteRefused
+from praetorium.frontmatter import Value
+from praetorium.history import History
+from praetorium.index import VaultIndex, open_index
 from praetorium.parse import Note, parse_note
+from praetorium.rename import RenameResult, plan_rename
 from praetorium.schema import Schema
 from praetorium.vault import read_text
 
+__all__ = ["REVIEW_POLICY", "LockTimeout", "RenameResult", "Store", "WriteRefused", "WriteResult", "vault_lock"]
+
 LOCK_TIMEOUT_S = 10.0
 LOCK_STALE_S = 60.0  # a lock older than this belongs to a crashed writer and is broken
-
-
-class WriteRefused(Exception):
-    """The write would break the schema, or the note changed since the caller read it."""
-
-
-class LockTimeout(Exception):
-    pass
 
 
 @dataclass
@@ -131,20 +132,38 @@ def _set_updated(note: Note, lines: list[str], today: str) -> None:
         lines.insert(note.fm_close, f"updated: {today}{nl}")
 
 
+# Which operations a person should look at before they count (PLAN.md, "Writes"). Phase 4's review queue reads
+# this flag from the version history; until then it is recorded on every version and event.
+REVIEW_POLICY: dict[str, bool] = {
+    "append": False,
+    "supersede": False,
+    "set-props": False,
+    "write": True,
+    "create": True,
+    "draft": False,  # promotion out of the drafts folder is the review
+    "rename": True,
+}
+PROTECTED_PROPS = ("id", "updated")  # the engine owns these
+TITLE_FORBIDDEN = set('\\/:*?"<>|#^[]')  # unsafe in file names, or meaningful inside Obsidian links
+
+
+def new_note_id() -> str:
+    return "n-" + uuid.uuid4().hex[:8]
+
+
 class Store:
-    def __init__(self, vault: Path, schema: Schema, index=None):
+    def __init__(self, vault: Path, schema: Schema, index: VaultIndex | None = None):
         self.vault = vault
         self.schema = schema
         self._index = index
 
     @property
-    def index(self):
+    def index(self) -> VaultIndex:
         if self._index is None:
-            from praetorium.index import open_index
-
             self._index = open_index(self.vault, self.schema)
         return self._index
 
+    # --- shared write path -------------------------------------------------------------------------------------
     def _locked_note(self, ref: str, if_match: str | None) -> Note:
         self.index.refresh()
         path = self.index.resolve(ref)
@@ -155,44 +174,86 @@ class Store:
             )
         return fresh
 
-    def _commit(self, note: Note, lines: list[str], kind: str, section: str, line: int, **detail) -> WriteResult:
-        text = "".join(lines)
-        atomic_write(self.vault / note.path, text)
-        result = WriteResult(note.path, section, line, parse_note(note.path, text).hash)
-        # the file is written; the index is only a cache, and the next refresh catches up if this one fails
-        with suppress(OSError, sqlite3.Error):
-            self.index.refresh(force=[note.path])
-        events.record(self.vault, kind, note.path, section, hash=result.hash, line=line, **detail)
-        return result
+    def _check(self, before: Note | None, after: Note, drafts_ok: bool = False) -> None:
+        old = check_note(before, self.schema, drafts_ok=drafts_ok) if before is not None else []
+        added = new_violations(old, check_note(after, self.schema, drafts_ok=drafts_ok))
+        if added:
+            raise WriteRefused(" ".join(v.message for v in added))
+
+    def _finish(
+        self,
+        before: Note | None,
+        new_text: str,
+        op: str,
+        section: str,
+        line: int,
+        *,
+        path: str | None = None,
+        drafts_ok: bool = False,
+        **detail: object,
+    ) -> WriteResult:
+        """Check, write, version, reindex and log one note. Runs under the vault lock."""
+        path = path or (before.path if before else "")
+        after = parse_note(path, new_text)
+        self._check(before, after, drafts_ok)
+        target = self.vault / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write(target, new_text)
+        review = REVIEW_POLICY[op]
+        self._version(path, after, before, op, review, section=section, line=line)
+        with suppress(OSError, sqlite3.Error):  # the index is a cache: the next refresh catches up
+            self.index.refresh(force=[path])
+        events.record(self.vault, op, path, section or None, hash=after.hash, line=line, review=review, **detail)
+        return WriteResult(path, section, line, after.hash)
+
+    def _version(self, path: str, after: Note, before: Note | None, op: str, review: bool, **detail: object) -> None:
+        # the file is already written and is the source of truth; losing a history row loses attribution only
+        with suppress(OSError, sqlite3.Error), History(self.vault) as history:
+            history.record_version(
+                path,
+                note_id=after.id,
+                before=(before.text, before.hash) if before else None,
+                after=(after.text, after.hash),
+                op=op,
+                review=review,
+                **detail,
+            )
 
     def _refuse(self, op: str, ref: str, exc: Exception) -> None:
         events.record(self.vault, "refused", ref, None, op=op, reason=str(exc))
 
+    @contextmanager
+    def _op(self, op: str, ref: str):
+        """Run one operation under the vault lock, logging a refusal before re-raising it."""
+        try:
+            with vault_lock(self.vault):
+                yield
+        except (WriteRefused, LookupError) as exc:
+            self._refuse(op, ref, exc)
+            raise
+
+    # --- append and supersede ----------------------------------------------------------------------------------
     def append(
         self, ref: str, section: str, bullet: str, if_match: str | None = None, today: str | None = None
     ) -> WriteResult:
         today = today or date.today().isoformat()
-        try:
+        with self._op("append", ref):
             text = check_bullet(bullet, self.schema)
-            with vault_lock(self.vault):
-                note = self._locked_note(ref, if_match)
-                nl, lines = note.newline, list(note.lines)
-                if lines and not lines[-1].endswith(("\n", "\r")):
-                    lines[-1] += nl
-                sec = note.section(section)
-                if sec is not None:
-                    last = max((i for i in range(sec.start + 1, sec.own_end) if lines[i].strip()), default=sec.start)
-                    at = last + 1
-                    lines.insert(at, f"- {text}{nl}")
-                    name = sec.heading
-                else:
-                    at, name = self._new_section(note, lines, section, text)
-                _set_updated(note, lines, today)
-                shift = 1 if note.fm_close >= 0 and "updated" not in note.fm_keys else 0
-                return self._commit(note, lines, "append", name, at + 1 + shift, text=text)
-        except (WriteRefused, LookupError) as exc:
-            self._refuse("append", ref, exc)
-            raise
+            note = self._locked_note(ref, if_match)
+            nl, lines = note.newline, list(note.lines)
+            if lines and not lines[-1].endswith(("\n", "\r")):
+                lines[-1] += nl
+            sec = note.section(section)
+            if sec is not None:
+                last = max((i for i in range(sec.start + 1, sec.own_end) if lines[i].strip()), default=sec.start)
+                at = last + 1
+                lines.insert(at, f"- {text}{nl}")
+                name = sec.heading
+            else:
+                at, name = self._new_section(note, lines, section, text)
+            _set_updated(note, lines, today)
+            shift = 1 if note.fm_close >= 0 and "updated" not in note.fm_keys else 0
+            return self._finish(note, "".join(lines), "append", name, at + 1 + shift, text=text)
 
     def _new_section(self, note: Note, lines: list[str], section: str, text: str) -> tuple[int, str]:
         fixed = self.schema.headings_for(note.prop("type"))
@@ -224,35 +285,218 @@ class Store:
     ) -> WriteResult:
         today = today or date.today().isoformat()
         marker = self.schema.superseded_marker
-        try:
+        with self._op("supersede", ref):
             now_true = now_true.strip()
             if not now_true or "\n" in now_true:
                 raise WriteRefused("Say in one line what is true now.")
             if not match.strip():
                 raise WriteRefused("--match needs some text from the bullet to supersede.")
-            with vault_lock(self.vault):
-                note = self._locked_note(ref, if_match)
-                hits = [b for b in note.blocks if b.kind == "bullet" and match.lower() in b.text.lower()]
-                if not hits:
-                    raise WriteRefused(f"No bullet in {note.path} contains '{match}'.")
-                if len(hits) > 1:
-                    lines_at = ", ".join(str(b.start + 1) for b in hits)
-                    raise WriteRefused(
-                        f"{len(hits)} bullets in {note.path} contain '{match}' (lines {lines_at}). "
-                        "Use a longer --match."
-                    )
-                block = hits[0]
-                if marker in block.text.split("\n")[0]:
-                    raise WriteRefused(f"That bullet (line {block.start + 1}) is already superseded.")
-                lines = list(note.lines)
-                head = lines[block.start]
-                body = head.rstrip("\r\n")
-                lines[block.start] = f"{body} {marker} {today}:** {now_true}{head[len(body) :] or note.newline}"
-                _set_updated(note, lines, today)
-                shift = 1 if note.fm_close >= 0 and "updated" not in note.fm_keys else 0
-                return self._commit(
-                    note, lines, "supersede", block.section, block.start + 1 + shift, match=match, text=now_true
+            note = self._locked_note(ref, if_match)
+            hits = [b for b in note.blocks if b.kind == "bullet" and match.lower() in b.text.lower()]
+            if not hits:
+                raise WriteRefused(f"No bullet in {note.path} contains '{match}'.")
+            if len(hits) > 1:
+                lines_at = ", ".join(str(b.start + 1) for b in hits)
+                raise WriteRefused(
+                    f"{len(hits)} bullets in {note.path} contain '{match}' (lines {lines_at}). Use a longer --match."
                 )
-        except (WriteRefused, LookupError) as exc:
-            self._refuse("supersede", ref, exc)
-            raise
+            block = hits[0]
+            if marker in block.text.split("\n")[0]:
+                raise WriteRefused(f"That bullet (line {block.start + 1}) is already superseded.")
+            lines = list(note.lines)
+            head = lines[block.start]
+            body = head.rstrip("\r\n")
+            lines[block.start] = f"{body} {marker} {today}:** {now_true}{head[len(body) :] or note.newline}"
+            _set_updated(note, lines, today)
+            shift = 1 if note.fm_close >= 0 and "updated" not in note.fm_keys else 0
+            return self._finish(
+                note, "".join(lines), "supersede", block.section, block.start + 1 + shift, match=match, text=now_true
+            )
+
+    # --- properties --------------------------------------------------------------------------------------------
+    def set_props(
+        self, ref: str, changes: dict[str, Value | None], if_match: str | None = None, today: str | None = None
+    ) -> WriteResult:
+        """Change frontmatter keys (None removes one), editing only their lines, and bump `updated`."""
+        today = today or date.today().isoformat()
+        with self._op("set-props", ref):
+            if not changes:
+                raise WriteRefused("Give at least one key=value to set.")
+            protected = [k for k in changes if k in PROTECTED_PROPS]
+            if protected:
+                raise WriteRefused(f"{', '.join(protected)} can't be set by hand; the engine manages them.")
+            note = self._locked_note(ref, if_match)
+            lines, first = frontmatter.edit(note, {**changes, "updated": today})
+            return self._finish(note, "".join(lines), "set-props", "", first + 1, props=dict(changes))
+
+    # --- new notes ---------------------------------------------------------------------------------------------
+    def _folder_for(self, note_type: str, folder: str | None) -> str:
+        if folder is not None:
+            return folder.strip().replace("\\", "/").strip("/")
+        concrete = [f for f in self.schema.folders_for(note_type) if not f.endswith("/*")]
+        if len(concrete) == 1:
+            return concrete[0]
+        options = ", ".join(self.schema.folders_for(note_type)) or "any"
+        raise WriteRefused(f"Pass --folder for a '{note_type}' note (allowed: {options}).")
+
+    def _template(self, note_type: str) -> Note | None:
+        named = self.schema.template_for(note_type)
+        candidates = [named] if named else [f"Templates/{note_type}.md", f"Templates/{note_type.capitalize()}.md"]
+        for rel in candidates:
+            if rel and (self.vault / rel).is_file():
+                return parse_note(rel, read_text(self.vault / rel))
+        return None
+
+    def _render_new(self, note_type: str, title: str, props: dict[str, Value], body: str | None, today: str) -> str:
+        template = self._template(note_type)
+        fill = {"title": title, "date": today}
+        if template is not None:
+            head = parse_note("new.md", _fill(template.slice(0, template.body_start), fill))
+            template_body = _fill(template.slice(template.body_start, len(template.lines)), fill)
+        else:
+            head, template_body = parse_note("new.md", ""), ""
+        if body is None:
+            if template_body.strip():
+                body = template_body
+            else:
+                headings = "".join(f"\n## {h}\n" for h in self.schema.headings_for(note_type))
+                body = f"# {title}\n{headings}"
+        lines, _ = frontmatter.edit(head, props)
+        text = "".join(lines)
+        text = text if text.endswith("\n") else text + "\n"
+        return text + body.lstrip("\n") if body.strip() else text
+
+    def create(
+        self,
+        note_type: str,
+        title: str,
+        *,
+        props: dict[str, Value] | None = None,
+        body: str | None = None,
+        folder: str | None = None,
+        draft: bool = False,
+        today: str | None = None,
+    ) -> WriteResult:
+        """A new note from the type's template (`Templates/<Type>.md`) or its fixed headings, with a fresh `id`.
+
+        Drafts go to the schema's drafts folder with `status: draft`; everything else needs a summary.
+        """
+        today = today or date.today().isoformat()
+        op = "draft" if draft else "create"
+        props = dict(props or {})
+        with self._op(op, title):
+            if note_type not in self.schema.types:
+                raise WriteRefused(f"Unknown type '{note_type}'. Known types: {', '.join(sorted(self.schema.types))}.")
+            clean = title.strip()
+            bad = sorted(set(clean) & TITLE_FORBIDDEN)
+            if not clean or bad or clean.startswith("."):
+                shown = " ".join(bad or sorted(TITLE_FORBIDDEN))
+                raise WriteRefused(f"A title can't be empty, start with '.', or contain any of: {shown}.")
+            protected = [k for k in props if k in PROTECTED_PROPS]
+            if protected:
+                raise WriteRefused(f"{', '.join(protected)} can't be set by hand; the engine manages them.")
+            if not draft and not str(props.get("summary", "")).strip():
+                raise WriteRefused("A new note needs a summary (--prop summary=...); drafts may leave it out.")
+            where = self.schema.drafts_folder if draft else self._folder_for(note_type, folder)
+            path = f"{where}/{clean}.md" if where else f"{clean}.md"
+            self.index.refresh()
+            taken = {p.lower() for p in self.index.file_paths()}
+            if path.lower() in taken or (self.vault / path).exists():
+                raise WriteRefused(f"{path} already exists. Pick another title, or append to that note.")
+            ids = {m.id for m in self.index.meta.values() if m.id}
+            note_id = new_note_id()
+            while note_id in ids:
+                note_id = new_note_id()
+            fm: dict[str, Value] = {
+                "id": note_id,
+                "type": note_type,
+                "status": "draft" if draft else str(props.pop("status", "active")),
+                **props,
+                "created": today,
+                "updated": today,
+            }
+            text = self._render_new(note_type, clean, fm, body, today)
+            return self._finish(None, text, op, "", 1, path=path, drafts_ok=draft, id=note_id, type=note_type)
+
+    # --- whole-section writes ----------------------------------------------------------------------------------
+    def write_section(
+        self, ref: str, heading: str, body: str, if_match: str | None, today: str | None = None
+    ) -> WriteResult:
+        """Replace everything under one heading (its subsections included); the heading line stays.
+
+        Needs the hash from the caller's last read, so it never overwrites a change the caller hasn't seen.
+        From slice 2c it also needs a lease on the section.
+        """
+        today = today or date.today().isoformat()
+        with self._op("write", ref):
+            if not if_match:
+                raise WriteRefused("write needs --if-match HASH from your last read of the note.")
+            note = self._locked_note(ref, if_match)
+            sec = note.section(heading)
+            if sec is None:
+                have = ", ".join(s.heading for s in note.sections if s.level) or "none"
+                raise WriteRefused(f"{note.path} has no section '{heading}'. Its sections: {have}.")
+            nl = note.newline
+            new_lines = (
+                [line + nl for line in body.replace("\r\n", "\n").rstrip("\n").split("\n")] if body.strip() else []
+            )
+            inner = parse_note("body.md", "".join(new_lines))
+            too_high = [s.heading for s in inner.sections if s.level and s.level <= sec.level]
+            if too_high:
+                raise WriteRefused(
+                    f"The new text has headings at level {sec.level} or above ({', '.join(too_high)}); "
+                    f"it may only hold subsections of '{sec.heading}'."
+                )
+            lines = list(note.lines)
+            if sec.end < len(lines) and (not new_lines or new_lines[-1].strip()):
+                new_lines.append(nl)  # keep a blank line before the next heading
+            lines[sec.start + 1 : sec.end] = new_lines
+            _set_updated(note, lines, today)
+            shift = 1 if note.fm_close >= 0 and "updated" not in note.fm_keys else 0
+            return self._finish(note, "".join(lines), "write", sec.heading, sec.start + 2 + shift)
+
+    # --- rename ------------------------------------------------------------------------------------------------
+    def rename(self, ref: str, new_path: str) -> RenameResult:
+        """Move a note and rewrite every link to it, as Obsidian does (see rename.py)."""
+        with self._op("rename", ref):
+            self.index.refresh()
+            old = self.index.resolve(ref)
+            plan = plan_rename(self.index, old, new_path)
+            before = parse_note(old, read_text(self.vault / old))
+            moved = parse_note(plan.new, plan.moved_text)
+            self._check(before, moved)
+            target = self.vault / plan.new
+            target.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(self.vault / old, target)  # atomic, and changes letter case on case-insensitive disks too
+            if plan.moved_text != before.text:
+                atomic_write(target, plan.moved_text)
+            for src, text in plan.rewrites.items():
+                atomic_write(self.vault / src, text)
+            with suppress(OSError, sqlite3.Error), History(self.vault) as history:
+                history.record_move(old, plan.new)
+            review = REVIEW_POLICY["rename"]
+            self._version(plan.new, moved, before, "rename", review, renamed_from=old)
+            for src, text in plan.rewrites.items():
+                prior = parse_note(src, plan.originals[src])
+                self._version(src, parse_note(src, text), prior, "rename", review, links_to=plan.new)
+            with suppress(OSError, sqlite3.Error):
+                self.index.refresh()
+            events.record(
+                self.vault,
+                "rename",
+                plan.new,
+                None,
+                hash=moved.hash,
+                review=review,
+                renamed_from=old,
+                rewritten=sorted(plan.rewrites),
+                links=plan.link_count,
+            )
+            return RenameResult(old, plan.new, moved.hash, sorted(plan.rewrites), plan.link_count)
+
+
+def _fill(text: str, values: dict[str, str]) -> str:
+    """Obsidian's core template variables."""
+    for key, value in values.items():
+        text = text.replace("{{" + key + "}}", value)
+    return text

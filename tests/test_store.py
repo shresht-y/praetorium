@@ -1,11 +1,10 @@
-import json
 import multiprocessing
 import os
 import time
 
 import pytest
 
-from conftest import read
+from conftest import events, read
 from praetorium.schema import load_schema
 from praetorium.store import LockTimeout, Store, WriteRefused, vault_lock
 
@@ -64,7 +63,7 @@ def test_append_refusals(vault, section, bullet, message):
     with pytest.raises(WriteRefused, match=message):
         store(vault).append("SQLite", section, bullet)
     assert read(vault / "Knowledge" / "SQLite.md") == before
-    last = json.loads((vault / ".praetorium" / "events.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+    last = events(vault)[-1]
     assert last["kind"] == "refused" and last["detail"]["op"] == "append"
 
 
@@ -121,7 +120,7 @@ def test_events_carry_identity(vault, monkeypatch):
     monkeypatch.setenv("PRAETORIUM_ROLE", "vault")
     monkeypatch.setenv("PRAETORIUM_SESSION", "task-1/2")
     result = store(vault).append("SQLite", "Gotchas", "2026-11-24: x.", today=TODAY)
-    event = json.loads((vault / ".praetorium" / "events.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+    event = events(vault)[-1]
     assert (event["agent"], event["role"], event["session"], event["kind"]) == ("Finch", "vault", "task-1/2", "append")
     assert event["note"] == "Knowledge/SQLite.md" and event["detail"]["hash"] == result.hash
     assert event["detail"]["text"] == "2026-11-24: x."
@@ -129,7 +128,7 @@ def test_events_carry_identity(vault, monkeypatch):
 
 def test_supersede_events_carry_what_was_matched_and_written(vault):
     store(vault).supersede("SQLite", "busy timeout is 0", "set it in the connection factory.", today=TODAY)
-    event = json.loads((vault / ".praetorium" / "events.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+    event = events(vault)[-1]
     assert event["kind"] == "supersede"
     assert (event["detail"]["match"], event["detail"]["text"]) == (
         "busy timeout is 0",

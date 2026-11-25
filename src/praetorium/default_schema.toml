@@ -4,6 +4,7 @@
 [vault]
 skip_dirs = ["Templates", ".obsidian", ".praetorium", ".git", ".trash"]
 active_statuses = ["active"]
+drafts_folder = "Inbox/drafts"
 
 [bullets]
 start_pattern = '^(\d{4}-\d{2}-\d{2}|Task \d+):'
@@ -16,6 +17,7 @@ max_chars = 200
 [types.moc]
 folders = [""]
 headings = []
+dated_bullets = false  # a catalog: its bullets are links
 
 [types.project]
 folders = ["Projects"]

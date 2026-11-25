@@ -1,5 +1,6 @@
 import json
 
+from conftest import events
 from praetorium.cli import main
 
 
@@ -63,11 +64,51 @@ def test_neighbors_and_backlinks(vault, capsys, monkeypatch):
     data = json.loads(out)
     assert {x["note"] for x in data["linked"]} == {"Home.md", "Knowledge/SQLite.md"}
     assert [x["note"] for x in data["unlinked"]] == ["Home.md"]
-    events = (vault / ".praetorium" / "events.jsonl").read_text(encoding="utf-8").splitlines()
-    assert [json.loads(e)["kind"] for e in events[-2:]] == ["neighbors", "backlinks"]
+    assert [e["kind"] for e in events(vault)[-2:]] == ["neighbors", "backlinks"]
 
 
 def test_search_grammar_errors_are_usage_errors(vault, capsys, monkeypatch):
     monkeypatch.setenv("PRAETORIUM_VAULT", str(vault))
     code, _, err = run(capsys, "search", "(sqlite")
     assert code == 1 and "Missing ')'" in err
+
+
+def test_2b_commands(vault, capsys, monkeypatch):
+    monkeypatch.setenv("PRAETORIUM_VAULT", str(vault))
+    monkeypatch.setenv("PRAETORIUM_AGENT", "Finch")
+    code, out, _ = run(capsys, "set-props", "SQLite", "owner=Finch", "tags=[a, b]", "--unset", "applies_to")
+    assert code == 0 and out.startswith("Set properties on Knowledge/SQLite.md")
+    code, out, _ = run(
+        capsys,
+        "create",
+        "--type",
+        "knowledge",
+        "--title",
+        "New one",
+        "--prop",
+        "summary=Short.",
+        "--body",
+        "# New one\n\n## Gotchas\n",
+        "--json",
+    )
+    assert code == 0 and json.loads(out)["note"] == "Knowledge/New one.md"
+    code, out, _ = run(capsys, "draft", "--type", "knowledge", "--title", "Idea")
+    assert code == 0 and out.startswith("Drafted Inbox/drafts/Idea.md")
+    code, out, _ = run(capsys, "read", "demo-app", "--json")
+    h = json.loads(out)["hash"]
+    code, out, _ = run(capsys, "write", "demo-app#Summary", "--if-match", h, "--body", "Rewritten.")
+    assert code == 0 and out.startswith("Rewrote Projects/demo-app.md › Summary")
+    code, _, err = run(capsys, "write", "demo-app#Summary", "--if-match", h, "--body", "Again.")
+    assert code == 2 and "changed since you read it" in err
+    code, out, _ = run(capsys, "rename", "demo-app", "Projects/Web app")
+    assert code == 0 and "rewrote 3 links in 2 other notes" in out
+    code, out, _ = run(capsys, "versions", "Web app", "--json")
+    ops = [v["op"] for v in json.loads(out)["versions"]]
+    assert ops[:2] == ["rename", "write"]
+    first = json.loads(out)["versions"][-1]["hash"]
+    code, out, _ = run(capsys, "versions", "Web app", "--show", first)
+    assert "A small web app." in out
+    code, out, _ = run(capsys, "events", "--agent", "finch", "--kind", "rename")
+    assert code == 0 and "Projects/Web app.md" in out
+    code, out, _ = run(capsys, "search", "agent:Finch", "--json")
+    assert "Projects/Web app.md" in {r["note"] for r in json.loads(out)["results"]}

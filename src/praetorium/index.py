@@ -69,6 +69,8 @@ class LinkRow:
     block: str | None
     alias: str | None
     dest: str | None
+    start: int = 0  # column of the link's first character
+    end: int = 0  # exclusive column
 
 
 def _one(db: sqlite3.Connection, sql: str, args: tuple = ()) -> tuple | None:
@@ -360,9 +362,9 @@ class VaultIndex:
     # --- links -------------------------------------------------------------------------------------------------
     def _link_rows(self, where: str, args: tuple) -> list[LinkRow]:
         return [
-            LinkRow(src, line + 1, kind, bool(embed), target, heading, block, alias, dest)
-            for src, line, kind, embed, target, heading, block, alias, dest in self.db.execute(
-                "SELECT src, line, kind, embed, target, heading, block, alias, dest FROM links "
+            LinkRow(src, line + 1, kind, bool(embed), target, heading, block, alias, dest, start, end)
+            for src, line, kind, embed, target, heading, block, alias, dest, start, end in self.db.execute(
+                "SELECT src, line, kind, embed, target, heading, block, alias, dest, start, end_ FROM links "
                 f"WHERE {where} ORDER BY src, n",
                 args,
             )
@@ -377,6 +379,13 @@ class VaultIndex:
 
     def unresolved(self) -> list[LinkRow]:
         return self._link_rows("dest IS NULL", ())
+
+    def all_links(self) -> list[LinkRow]:
+        return self._link_rows("1", ())
+
+    def file_paths(self) -> list[str]:
+        """Every indexed vault file, notes and attachments."""
+        return [r[0] for r in self.db.execute("SELECT path FROM files").fetchall()]
 
     def unlinked_mentions(self, path: str, limit: int = 50) -> list[tuple[str, int, str]]:
         """(source path, 1-based line, block text) for blocks in other notes that name this note's title or one of

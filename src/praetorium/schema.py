@@ -33,8 +33,42 @@ class Schema:
     def superseded_marker(self) -> str:
         return str(self.raw.get("bullets", {}).get("superseded_marker", "**Superseded"))
 
+    @property
+    def summary_max_chars(self) -> int:
+        return int(self.raw.get("summary", {}).get("max_chars", 200))
+
+    @property
+    def types(self) -> dict[str, dict]:
+        return dict(self.raw.get("types", {}))
+
+    def _type(self, note_type: str | None) -> dict:
+        return dict(self.types.get(note_type or "", {}))
+
     def headings_for(self, note_type: str | None) -> list[str]:
-        return list(self.raw.get("types", {}).get(note_type or "", {}).get("headings", []))
+        return list(self._type(note_type).get("headings", []))
+
+    def folders_for(self, note_type: str | None) -> list[str]:
+        return list(self._type(note_type).get("folders", []))
+
+    def dated_bullets(self, note_type: str | None) -> bool:
+        """Whether this type's bullets must start with a date or task ID (catalog notes opt out)."""
+        return bool(self._type(note_type).get("dated_bullets", True))
+
+    def template_for(self, note_type: str) -> str | None:
+        value = self._type(note_type).get("template")
+        return str(value) if value else None
+
+    @property
+    def drafts_folder(self) -> str:
+        return str(self.raw.get("vault", {}).get("drafts_folder", "Inbox/drafts"))
+
+
+def folder_matches(folder: str, pattern: str) -> bool:
+    """`pattern` is a folder (`""` is the vault root) or `parent/*`, one folder directly inside `parent`."""
+    if pattern.endswith("/*"):
+        parent = pattern[:-2]
+        return folder.startswith(parent + "/") and "/" not in folder[len(parent) + 1 :]
+    return folder == pattern
 
 
 def load_schema(vault: Path) -> Schema:

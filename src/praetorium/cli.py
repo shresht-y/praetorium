@@ -10,8 +10,10 @@ import sys
 from pathlib import Path
 
 from praetorium import __version__, events
+from praetorium.frontmatter import Value
+from praetorium.history import History
 from praetorium.index import VaultIndex, open_index
-from praetorium.parse import Note, estimate_tokens
+from praetorium.parse import Note, estimate_tokens, parse_value
 from praetorium.query import parse_query
 from praetorium.schema import load_schema
 from praetorium.search import UNITS, Hit, search
@@ -285,6 +287,111 @@ def cmd_supersede(args) -> int:
     return _write_result(args, result, "Superseded a bullet in")
 
 
+def _props(pairs: list[str] | None) -> dict[str, Value]:
+    """`key=value` pairs; a value in brackets is a list: `tags=[a, b]`."""
+    props: dict[str, Value] = {}
+    for pair in pairs or []:
+        key, sep, raw = pair.partition("=")
+        if not sep or not key.strip():
+            raise UsageError(f"'{pair}' isn't key=value.")
+        props[key.strip()] = parse_value(raw)
+    return props
+
+
+def _body(args) -> str | None:
+    if getattr(args, "body", None) is not None:
+        return str(args.body)
+    if getattr(args, "stdin", False):
+        return sys.stdin.read()
+    return None
+
+
+def cmd_set_props(args) -> int:
+    changes: dict[str, Value | None] = dict(_props(args.pairs))
+    for key in args.unset or []:
+        changes[key] = None
+    result = _store(args).set_props(args.note, changes, args.if_match)
+    return _write_result(args, result, "Set properties on")
+
+
+def cmd_create(args) -> int:
+    result = _store(args).create(
+        args.type, args.title, props=_props(args.prop), body=_body(args), folder=args.folder, draft=args.draft
+    )
+    return _write_result(args, result, "Drafted" if args.draft else "Created")
+
+
+def cmd_write(args) -> int:
+    ref, heading, _ = split_ref(args.note)
+    if not heading:
+        raise UsageError("write needs a section: 'Note#Heading'.")
+    body = _body(args)
+    if body is None:
+        raise UsageError("Give the new section text with --body TEXT or --stdin.")
+    result = _store(args).write_section(ref, heading, body, args.if_match)
+    return _write_result(args, result, "Rewrote")
+
+
+def cmd_rename(args) -> int:
+    r = _store(args).rename(args.note, args.new_path)
+    text = f"Renamed {r.old} → {r.new}; rewrote {r.links} links in {len(r.rewritten)} other notes; hash {r.hash}"
+    _out(args, {"old": r.old, "new": r.new, "hash": r.hash, "rewritten": r.rewritten, "links": r.links}, text)
+    return EXIT_OK
+
+
+def cmd_versions(args) -> int:
+    index = _index(args)
+    path = index.resolve(split_ref(args.note)[0])
+    with History(index.vault) as history:
+        if args.show:
+            text = history.text(args.show)
+            if text is None:
+                raise UsageError(f"No stored version with hash {args.show}.")
+            _out(args, {"note": path, "hash": args.show, "text": text}, text.rstrip())
+            return EXIT_OK
+        rows = history.versions(path, index.meta[path].id, args.limit)
+    items = [
+        {
+            "seq": v.seq,
+            "ts": v.ts,
+            "op": v.op,
+            "hash": v.hash,
+            "parent": v.parent,
+            "agent": v.agent,
+            "session": v.session,
+            "review": v.review,
+            "path": v.path,
+        }
+        for v in rows
+    ]
+    lines = [f"{path}: {len(items)} versions, newest first"]
+    lines += [
+        f"  {v['ts']}  {v['op']:<10} {v['hash']}  {v['agent'] or '-'}"
+        + (f" ({v['session']})" if v["session"] else "")
+        + ("  [review]" if v["review"] else "")
+        for v in items
+    ]
+    _out(args, {"note": path, "versions": items}, "\n".join(lines))
+    return EXIT_OK
+
+
+def cmd_events(args) -> int:
+    vault = _vault(args)
+    note = None
+    if args.note:
+        index = _index(args)
+        note = index.resolve(split_ref(args.note)[0])
+    with History(vault) as history:
+        rows = history.events(agent=args.agent, note=note, kind=args.kind, since=args.since, limit=args.limit)
+    lines = [
+        f"{e['ts']}  {e['agent']:<10} {e['kind']:<10} {e['note'] or '-'}"
+        + (f" › {e['section']}" if e["section"] else "")
+        for e in rows
+    ]
+    _out(args, {"events": rows}, "\n".join(lines) if lines else "No events.")
+    return EXIT_OK
+
+
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--vault", help="vault folder (default: $PRAETORIUM_VAULT)")
@@ -332,6 +439,52 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("now_true", metavar="what-is-true-now")
     x.add_argument("--if-match", help="refuse if the note's hash differs")
     x.set_defaults(func=cmd_supersede)
+
+    sp = sub.add_parser("set-props", parents=[common], help="change frontmatter keys, editing only their lines")
+    sp.add_argument("note")
+    sp.add_argument("pairs", nargs="*", metavar="key=value", help="a value in brackets is a list: tags=[a, b]")
+    sp.add_argument("--unset", action="append", metavar="KEY", help="remove a key (repeatable)")
+    sp.add_argument("--if-match", help="refuse if the note's hash differs")
+    sp.set_defaults(func=cmd_set_props)
+
+    for name, is_draft, help_text in (
+        ("create", False, "a new note from its type's template, with an id"),
+        ("draft", True, "a new note in the drafts folder, promoted later by a person"),
+    ):
+        c = sub.add_parser(name, parents=[common], help=help_text)
+        c.add_argument("--type", required=True)
+        c.add_argument("--title", required=True)
+        c.add_argument("--folder", help="where it goes, when its type allows more than one folder")
+        c.add_argument("--prop", action="append", metavar="key=value", help="a frontmatter key (repeatable)")
+        c.add_argument("--body", help="the note's body; default: the template's")
+        c.add_argument("--stdin", action="store_true", help="read the body from standard input")
+        c.set_defaults(func=cmd_create, draft=is_draft)
+
+    w = sub.add_parser("write", parents=[common], help="replace one section's text (body on stdin or --body)")
+    w.add_argument("note", help="'Note#Heading'")
+    w.add_argument("--if-match", required=True, help="the note's hash from your last read")
+    w.add_argument("--body")
+    w.add_argument("--stdin", action="store_true")
+    w.set_defaults(func=cmd_write)
+
+    rn = sub.add_parser("rename", parents=[common], help="move a note and rewrite every link to it")
+    rn.add_argument("note")
+    rn.add_argument("new_path", metavar="new-path", help="vault path, e.g. Knowledge/New name (.md optional)")
+    rn.set_defaults(func=cmd_rename)
+
+    v = sub.add_parser("versions", parents=[common], help="a note's version history")
+    v.add_argument("note")
+    v.add_argument("--limit", type=int, default=20)
+    v.add_argument("--show", metavar="HASH", help="print the note's text at that version")
+    v.set_defaults(func=cmd_versions)
+
+    ev = sub.add_parser("events", parents=[common], help="recent reads and writes, newest first")
+    ev.add_argument("--agent")
+    ev.add_argument("--note")
+    ev.add_argument("--kind")
+    ev.add_argument("--since", help="ISO time, e.g. 2026-11-25T09:00")
+    ev.add_argument("--limit", type=int, default=50)
+    ev.set_defaults(func=cmd_events)
     return p
 
 

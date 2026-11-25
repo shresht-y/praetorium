@@ -39,7 +39,6 @@ def test_hyphenated_tokens_become_phrases():
         ("sqlite OR", "OR needs a term"),
         ("/unclosed", "Missing closing '/'"),
         ("/(/", "Bad regular expression"),
-        ("agent:Finch", "event store"),
         ('"open', "closing quote"),
         ("()", "Empty parentheses"),
     ],

@@ -13,12 +13,14 @@ first, and the others scan every unit of the matching notes in note order.
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Iterator
 from dataclasses import dataclass
 
+from praetorium.history import History
 from praetorium.index import NoteMeta, VaultIndex
 from praetorium.parse import Note, estimate_tokens
-from praetorium.query import Query, Term, Unit
+from praetorium.query import Query, Term, Unit, agent_filters
 
 UNITS = ("bullet", "section", "note")
 # BM25 column weights. Each table's columns: path, idx, superseded (unindexed), title, aliases, <third>, body.
@@ -62,6 +64,16 @@ def search(
 
     def note_ok(m: NoteMeta) -> bool:
         return status_free or (m.prop("status") or "active") in active
+
+    wanted = agent_filters(query)
+    if wanted:
+        try:
+            with History(index.vault) as history:
+                for f in wanted:
+                    f.paths = frozenset(history.notes_touched_by(f.value))
+        except (OSError, sqlite3.Error):
+            for f in wanted:
+                f.paths = frozenset()
 
     if query.is_note_level:
         notes = [m for m in index.meta.values() if note_ok(m) and query.accepts_note(m)]

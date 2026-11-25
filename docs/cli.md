@@ -73,12 +73,18 @@ each command, re-reading only files whose modification time or size changed. Del
 Every write:
 - takes the vault write lock (`.praetorium/write.lock`, 10 s timeout);
 - re-reads the note under the lock;
-- checks the result against the schema;
-- writes atomically and bumps `updated` in the frontmatter;
-- records an event.
+- checks the result against the schema, refusing only violations the write **adds** (a note that broke a rule
+  before the engine existed can still take new bullets; see [schema](schema.md));
+- writes atomically, and bumps `updated` in the frontmatter (all but `rename`);
+- stores a version in the history (`.praetorium/history.db`), flagged for review when the review policy says so;
+- refreshes the index and records an event.
 
 A refused write exits with code 2 and a message saying how to fix it. `--if-match HASH` refuses the write if the
 note changed since you read it: `read --json` and every write print the note's `hash`.
+
+**Review policy** (in code: `REVIEW_POLICY` in `store.py`): `write`, `create` and `rename` are flagged for a
+person to review; `append`, `supersede`, `set-props` and `draft` are not (promoting a draft is its review). The
+flag is stored on each version and event; Phase 4's review queue reads it.
 
 **P1** `append <note> --section <heading> "<bullet>" [--if-match HASH]`
 - Adds one bullet at the end of the section.
@@ -93,15 +99,50 @@ note changed since you read it: `read --json` and every write print the note's `
 - It fails if no bullet or more than one matches, or if the bullet is already superseded.
 - Bullets are never deleted or rewritten.
 
-Phase 2:
-- `set-props <note> key=value…`;
-- `create --type T --title "…"`;
-- `draft --title "…" --type T`;
-- `rename <note> <new path>`;
+**P2** `set-props <note> key=value… [--unset KEY]… [--if-match HASH]`
+- Changes frontmatter keys, editing only their lines; every other byte, comments included, stays as it was.
+- `key=[a, b]` is a list; a key written as a block list stays a block list. New keys go at the end.
+- `id` and `updated` are the engine's and can't be set. Schema checks apply: a `summary` over the limit, or a
+  `type` whose folders don't include the note's, is refused.
+
+**P2** `create --type T --title "…" [--folder F] [--prop key=value]… [--body TEXT | --stdin]`
+- Writes `<folder>/<title>.md`. The folder is the type's only folder, or `--folder` when the type allows several
+  (such as `Projects/*`).
+- Starts from the type's template (`template` in the schema, else `Templates/<type>.md`, with `{{title}}` and
+  `{{date}}` filled in), or from the type's fixed headings when there is none. `--body` replaces the template's body.
+- Sets a new `id` (`n-` and 8 hex digits), `type`, `status: active`, `created` and `updated`. Needs a `summary`.
+- Refused if the note exists, the title holds `\ / : * ? " < > | # ^ [ ]` or starts with `.`, or the schema fails.
+
+**P2** `draft --type T --title "…" [--prop key=value]… [--body TEXT | --stdin]`
+- Like `create`, but in the drafts folder (`Inbox/drafts` by default), with `status: draft`, no summary needed, and
+  no folder rule. A person promotes it.
+
+**P2** `write <note>#<heading> --if-match HASH (--body TEXT | --stdin)`
+- Replaces everything under the heading, subsections included; the heading line stays.
+- `--if-match` is required. The new text may hold only subsections of the heading (deeper `#` levels).
+- From slice 2c it also needs a lease: `--lease TOKEN`.
+
+**P2** `rename <note> <new path>`
+- Moves the note (`.md` optional) and rewrites every link that would otherwise change where it points: links to
+  the note, relative links inside it, and links elsewhere that the new name would capture. Only each link's target
+  changes; headings, block references, aliases, embeds and escaped `\|` stay as written.
+- Wikilinks get the shortest target that still resolves (the bare name when it is unique); markdown links get the
+  vault path, with spaces as `%20`. The note's history follows it.
+- Refused if the path exists, leaves the vault, is in a skipped folder, or breaks the type's folder rule.
+
+Phase 2, later:
 - `lease <note>[#heading] [--ttl 120]`;
-- `write <note> --lease TOKEN --if-match HASH` (body on stdin);
 - `release TOKEN`;
-- `events [--follow] [--agent A] [--note N]`.
+- `events --follow`.
+
+## History
+**P2** `versions <note> [--limit 20] [--show HASH]`
+- The note's versions, newest first: time, operation, hash, agent, session and the review flag. A `baseline`
+  version records the text the engine found before its first write, or after an edit made outside it.
+- `--show HASH` prints the note's text at that version.
+
+**P2** `events [--agent A] [--note N] [--kind K] [--since ISO-TIME] [--limit 50]`
+- Recent events, newest first ([events](events.md)).
 
 ## Exit codes
 | Code | Meaning |
