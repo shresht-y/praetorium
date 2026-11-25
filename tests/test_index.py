@@ -6,7 +6,9 @@ from contextlib import closing
 import pytest
 
 from praetorium.index import LAYOUT, VaultIndex, open_index
+from praetorium.query import parse_query
 from praetorium.schema import load_schema
+from praetorium.search import search
 from praetorium.vault import AmbiguousNote, NoteNotFound
 
 
@@ -34,7 +36,9 @@ def test_index_persists_and_refreshes_incrementally(vault):
         + "- 2026-11-25: brand new gotcha about zebrafish.\n",
     )
     assert again.refresh() == ["Knowledge/SQLite.md"]
-    rows = again.db.execute("SELECT path FROM bullet WHERE bullet MATCH 'zebrafish'").fetchall()
+    rows = again.db.execute(
+        "SELECT u.path FROM bullet b JOIN units u ON u.rowid = b.rowid WHERE bullet MATCH 'zebrafish'"
+    ).fetchall()
     assert rows == [("Knowledge/SQLite.md",)]
     (vault / "Knowledge" / "Old trick.md").unlink()
     assert again.refresh() == ["Knowledge/Old trick.md"] and "Knowledge/Old trick.md" not in again.meta
@@ -140,3 +144,138 @@ def test_memory_index(vault):
     index = VaultIndex(vault, load_schema(vault), ":memory:")
     index.refresh()
     assert index.stats()["notes"] == 4 and not (vault / ".praetorium" / "index.db").exists()
+
+
+# --- regressions from the Phase 2a audit (docs/reviews/2026-11-25-phase-2a-audit.md) ---------------------------
+def _trace(index):
+    statements: list[str] = []
+    index.db.set_trace_callback(statements.append)
+    return statements
+
+
+def test_h1_building_and_editing_never_scan_the_fts_tables(vault):
+    index = VaultIndex(vault, load_schema(vault))
+    statements = _trace(index)
+    index.refresh()  # first build: nothing to delete
+    assert not [s for s in statements if s.startswith("DELETE FROM bullet")]
+    statements.clear()
+    touch(vault / "Home.md", "# Home\n- one\n")
+    index.refresh()
+    deletes = [s for s in statements if s.startswith("DELETE FROM bullet")]
+    assert deletes and all("WHERE rowid =" in s for s in deletes)  # by rowid, never by an unindexed column
+    index.close()
+
+
+def test_h2_another_process_commit_is_seen_without_refreshing(vault):
+    a, b = ix(vault), ix(vault)
+    a.note("Knowledge/SQLite.md")  # cached in a
+    path = vault / "Knowledge" / "SQLite.md"
+    touch(
+        path,
+        path.read_text(encoding="utf-8").replace(
+            "## Gotchas\n", "## Gotchas\n- 2026-11-25: one.\n- 2026-11-25: two.\n- 2026-11-25: zebrafish three.\n"
+        ),
+    )
+    b.refresh()
+    hits = search(a, parse_query("zebrafish"))  # a never refreshed
+    assert [h.text for h in hits] == ["- 2026-11-25: zebrafish three."]
+    a.close()
+    b.close()
+
+
+def test_h3_rebuild_is_atomic_for_other_processes(vault):
+    a, b = ix(vault), ix(vault)
+    a.rebuild()
+    assert b.refresh() == [] and len(b.meta) == 4
+    fresh = ix(vault)
+    assert len(fresh.meta) == 4 and search(fresh, parse_query("sqlite"))
+    for index in (a, b, fresh):
+        index.close()
+
+
+def test_h4_a_busy_index_is_never_deleted(vault, monkeypatch):
+    ix(vault).close()
+    db_file = vault / ".praetorium" / "index.db"
+    size = db_file.stat().st_size
+
+    def busy(self, db):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(VaultIndex, "_setup", busy)
+    with pytest.raises(sqlite3.OperationalError):
+        VaultIndex(vault, load_schema(vault))
+    assert db_file.exists() and db_file.stat().st_size == size
+
+
+def test_m1_a_note_indexed_during_the_scan_survives(vault):
+    a, b = ix(vault), ix(vault)
+    real_scan = a.scan
+    calls = []
+
+    def racing_scan():
+        listing = real_scan()
+        if not calls:  # first scan: another process adds and indexes a note before a takes the lock
+            touch(vault / "New.md", "- quokkas\n")
+            b.refresh()
+        calls.append(1)
+        return listing
+
+    a.scan = racing_scan
+    a.refresh()
+    assert "New.md" in a.meta and search(a, parse_query("quokkas"))
+    a.close()
+    b.close()
+
+
+def test_m2_a_failed_read_is_retried(vault, monkeypatch):
+    index = ix(vault)
+    touch(vault / "Home.md", "# Home\n- edited\n")
+    import praetorium.index as index_module
+
+    real = index_module.read_text
+    monkeypatch.setattr(index_module, "read_text", lambda p: (_ for _ in ()).throw(PermissionError("in use")))
+    assert index.refresh() == []
+    monkeypatch.setattr(index_module, "read_text", real)
+    assert index.refresh() == ["Home.md"] and "edited" in index.note("Home.md").text
+    index.close()
+
+
+def test_m3_setup_is_safe_to_run_again(vault):
+    index = ix(vault)
+    index.db.execute("UPDATE meta SET value = 'old' WHERE key = 'layout'")
+    index._setup(index.db)
+    index._setup(index.db)  # a second process finishing the same upgrade finds nothing to do
+    assert index.db.execute("SELECT value FROM meta WHERE key = 'layout'").fetchall() == [(LAYOUT,)]
+    index.close()
+
+
+def test_e1_relinking_follows_path_style_targets(vault):
+    index = ix(vault)
+    touch(vault / "Refs.md", "[[Archive/Later]] and [[later]]\n")
+    index.refresh()
+    assert [ln.dest for ln in index.outlinks("Refs.md")] == [None, None]
+    touch(vault / "Archive" / "Later.md", "# later\n")
+    index.refresh()
+    assert [ln.dest for ln in index.outlinks("Refs.md")] == ["Archive/Later.md", "Archive/Later.md"]
+    (vault / "Archive" / "Later.md").unlink()
+    index.refresh()
+    assert [ln.dest for ln in index.outlinks("Refs.md")] == [None, None]
+    index.close()
+
+
+def test_e7_neighbors_limit_and_direction(vault):
+    index = ix(vault)
+    assert len(index.neighbors("Projects/demo-app.md", limit=1)) == 1
+    two = {n["path"]: n for n in index.neighbors("Knowledge/SQLite.md", hops=2, limit=None)}
+    assert two["Projects/demo-app.md"]["direction"] == "both"  # SQLite links to it and it links back
+    assert two["Home.md"]["hops"] == 1 and two["Home.md"]["direction"] == "both"  # its frontmatter links to Home
+    index.close()
+
+
+def test_e8_unlinked_mentions_respect_limit_and_word_boundaries(vault):
+    touch(vault / "Knowledge" / "M.md", "- the demo works\n- the demo again\n- demolition is unrelated\n")
+    index = ix(vault)
+    assert len(index.unlinked_mentions("Projects/demo-app.md", limit=2)) == 2
+    texts = [t for _, _, t in index.unlinked_mentions("Projects/demo-app.md")]
+    assert not any("demolition" in t for t in texts)
+    index.close()

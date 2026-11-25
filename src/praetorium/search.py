@@ -1,36 +1,39 @@
 """Ranked search over the index with SQLite FTS5 (BM25), at bullet, section or note granularity.
 
-1. Candidates come from FTS5: every unit containing at least one of the query's positive words or phrases, best
-   BM25 score first.
-2. Each candidate is checked against the rest of the query in order: note filters, the default status and
-   superseded rules, then words that must or mustn't appear (FTS5 membership, so stemming matches ranking), then
-   regexes and line/block/section scopes on the unit's text.
-3. Results stop at `limit`, then `budget` trims them by token cost.
+1. The query becomes a plan (`Query.plan`): an FTS5 expression that enforces every word-only part of it. Soft
+   words are OR-ed for ranking; words in groups, ORs and exclusions are AND-ed and NOT-ed in.
+2. Note filters and the default status rule decide which notes are allowed before any ranking, so a selective
+   filter never makes FTS5 score units it will throw away.
+3. Candidates come from FTS5, best BM25 score first, read in pages. Each is checked against what the expression
+   couldn't express (filters mixed with words, regexes, line/block/section scopes) until `limit` pass.
+4. `budget` then trims the results by token cost.
 
-A query without words (only filters, scopes or regexes) has no ranking: note-filter queries list notes newest
-first, and the others scan every unit of the matching notes in note order.
+A query without a positive word part has no ranking: note-filter queries list notes newest first, and the others
+scan the units of the allowed notes, newest note first, skipping notes whose text can't match a top-level regex
+or scope before parsing them. Everything is read from one snapshot of the index.
 """
 
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
 from praetorium.history import History
 from praetorium.index import NoteMeta, VaultIndex
 from praetorium.parse import Note, estimate_tokens
-from praetorium.query import Query, Term, Unit, agent_filters
+from praetorium.query import Plan, Query, Term, Unit, agent_filters
 
 UNITS = ("bullet", "section", "note")
-# BM25 column weights. Each table's columns: path, idx, superseded (unindexed), title, aliases, <third>, body.
-# The third column is the heading for bullets and sections, and the summary for notes. The note's own title and
-# aliases give every chunk its context (as in contextual retrieval), but the chunk's own words decide most.
+# BM25 column weights. Each FTS table's columns: title, aliases, <third>, body. The third column is the heading for
+# bullets and sections, and the summary for notes. The note's own title and aliases give every chunk its context
+# (as in contextual retrieval), but the chunk's own words decide most.
 WEIGHTS = {
-    "bullet": (0, 0, 0, 3.0, 2.0, 2.0, 1.0),
-    "section": (0, 0, 0, 3.0, 2.0, 3.0, 1.0),
-    "note": (0, 0, 0, 10.0, 6.0, 4.0, 1.0),
+    "bullet": (3.0, 2.0, 2.0, 1.0),
+    "section": (3.0, 2.0, 3.0, 1.0),
+    "note": (10.0, 6.0, 4.0, 1.0),
 }
+PAGE = 200  # candidate rows fetched at a time
 
 
 @dataclass
@@ -59,75 +62,106 @@ def search(
 ) -> list[Hit]:
     if unit not in UNITS:
         raise ValueError(f"unit must be one of {', '.join(UNITS)}")
-    active = index.schema.active_statuses
-    status_free = include_all or query.filters_status()
+    _bind_agents(index, query)
+    with index.snapshot():
+        allowed = _allowed(index, query, include_all)
+        if query.is_note_level:
+            notes = sorted(allowed, key=lambda m: (m.prop("updated") or "", m.path), reverse=True)
+            listed = [Hit("note", index.note(m.path), "", m.prop("summary") or "", 0.0, 1) for m in notes[:limit]]
+            return fit(listed, limit, budget)
+        plan = query.plan()
+        hits: list[Hit] = []
+        for rowid, path, idx, score in _candidates(index, query, plan, unit=unit, allowed=allowed, all_=include_all):
+            meta = index.meta[path]
 
-    def note_ok(m: NoteMeta) -> bool:
-        return status_free or (m.prop("status") or "active") in active
+            def unit_text(path: str = path, idx: int = idx) -> Unit:  # built only if a regex or scope needs it
+                return _unit(index.note(path), unit, idx)
 
+            if not query.accepts(meta, unit_text, _has_term(index, unit, rowid), plan):
+                continue
+            hits.append(_hit(index.note(path), unit, idx, score))
+            if len(hits) >= limit:
+                break
+        return fit(hits, limit, budget)
+
+
+def _bind_agents(index: VaultIndex, query: Query) -> None:
     wanted = agent_filters(query)
-    if wanted:
-        try:
-            with History(index.vault) as history:
-                for f in wanted:
-                    f.paths = frozenset(history.notes_touched_by(f.value))
-        except (OSError, sqlite3.Error):
-            for f in wanted:
-                f.paths = frozenset()
-
-    if query.is_note_level:
-        notes = [m for m in index.meta.values() if note_ok(m) and query.accepts_note(m)]
-        notes.sort(key=lambda m: (m.prop("updated") or "", m.path), reverse=True)
-        listed = [Hit("note", index.note(m.path), "", m.prop("summary") or "", 0.0, 1) for m in notes[:limit]]
-        return fit(listed, limit, budget)
-
-    members: dict[str, set[tuple[str, int]]] = {}
-
-    def has_term(path: str, idx: int):
-        def check(term: Term) -> bool:
-            if term.text not in members:
-                rows = index.db.execute(f"SELECT path, idx FROM {unit} WHERE {unit} MATCH ?", (term.fts(),))
-                members[term.text] = set(rows)
-            return (path, idx) in members[term.text]
-
-        return check
-
-    hits: list[Hit] = []
-    for path, idx, superseded, score in _candidates(index, query, unit):
-        meta = index.meta.get(path)
-        if meta is None or not note_ok(meta) or (superseded and not include_all):
-            continue
-
-        def unit_text(path: str = path, idx: int = idx) -> Unit:  # built only if a regex or scope needs it
-            return _unit(index.note(path), unit, idx)
-
-        if not query.accepts(meta, unit_text, has_term(path, idx)):
-            continue
-        hits.append(_hit(index.note(path), unit, idx, score))
-        if len(hits) >= limit:
-            break
-    return fit(hits, limit, budget)
-
-
-def _candidates(index: VaultIndex, query: Query, unit: str) -> Iterator[tuple[str, int, int, float]]:
-    expr = query.fts()
-    if expr is not None:
-        weights = ", ".join(str(w) for w in WEIGHTS[unit])
-        yield from (
-            (p, i, s, -score)
-            for p, i, s, score in index.db.execute(
-                f"SELECT path, idx, superseded, bm25({unit}, {weights}) AS score FROM {unit} WHERE {unit} MATCH ? "
-                "ORDER BY score",
-                (expr,),
-            )
-        )
+    if not wanted:
         return
-    order = sorted(index.meta.values(), key=lambda m: (m.prop("updated") or "", m.path), reverse=True)
-    for m in order:
-        yield from (
-            (m.path, i, s, 0.0)
-            for i, s in index.db.execute(f"SELECT idx, superseded FROM {unit} WHERE path = ? ORDER BY idx", (m.path,))
+    try:
+        with History(index.vault) as history:
+            for f in wanted:
+                f.paths = frozenset(history.notes_touched_by(f.value))
+    except (OSError, sqlite3.Error):
+        for f in wanted:
+            f.paths = frozenset()
+
+
+def _allowed(index: VaultIndex, query: Query, include_all: bool) -> list[NoteMeta]:
+    """Notes that pass the status rule and the query's top-level note filters."""
+    status_free = include_all or query.filters_status()
+    active = index.schema.active_statuses
+    filters = query.note_filters()
+    return [
+        m
+        for m in index.meta.values()
+        if (status_free or (m.prop("status") or "active") in active) and query.accepts_filters(m, filters)
+    ]
+
+
+def _restrict(index: VaultIndex, allowed: list[NoteMeta]) -> str:
+    """SQL that limits units to the allowed notes; empty when every note is allowed."""
+    if len(allowed) == len(index.meta):
+        return ""
+    index.db.execute("CREATE TEMP TABLE IF NOT EXISTS allowed(path TEXT PRIMARY KEY)")
+    index.db.execute("DELETE FROM temp.allowed")
+    index.db.executemany("INSERT INTO temp.allowed VALUES (?)", [(m.path,) for m in allowed])
+    return " AND u.path IN (SELECT path FROM temp.allowed)"
+
+
+def _candidates(
+    index: VaultIndex, query: Query, plan: Plan, *, unit: str, allowed: list[NoteMeta], all_: bool
+) -> Iterator[tuple[int, str, int, float]]:
+    """(rowid, path, idx, score), best first. The cursor is read in pages and always closed."""
+    skip_superseded = "" if all_ else " AND u.superseded = 0"
+    if plan.expr is not None:
+        weights = ", ".join(str(w) for w in WEIGHTS[unit])
+        sql = (
+            f"SELECT u.rowid, u.path, u.idx, bm25({unit}, {weights}) AS score FROM {unit} "
+            f"JOIN units u ON u.rowid = {unit}.rowid WHERE {unit} MATCH ?{_restrict(index, allowed)}"
+            f"{skip_superseded} ORDER BY score"
         )
+        yield from ((r, p, i, -s) for r, p, i, s in _paged(index.db.execute(sql, (plan.expr,))))
+        return
+    test = query.prefilter()
+    for m in sorted(allowed, key=lambda m: (m.prop("updated") or "", m.path), reverse=True):
+        if test is not None and not test(index.text(m.path) or ""):
+            continue
+        rows = index.db.execute(
+            f"SELECT rowid, idx FROM units u WHERE path = ? AND kind = ?{skip_superseded} ORDER BY idx", (m.path, unit)
+        ).fetchall()
+        yield from ((r, m.path, i, 0.0) for r, i in rows)
+
+
+def _paged(cursor: sqlite3.Cursor) -> Iterator[tuple]:
+    try:
+        while rows := cursor.fetchmany(PAGE):
+            yield from rows
+    finally:
+        cursor.close()  # a half-read statement would pin this connection's snapshot
+
+
+def _has_term(index: VaultIndex, unit: str, rowid: int) -> Callable[[Term], bool]:
+    """Whether one unit's own text contains a word or phrase, by FTS5's rules (so stemming matches ranking)."""
+
+    def check(term: Term) -> bool:
+        rows = index.db.execute(
+            f"SELECT 1 FROM {unit} WHERE {unit} MATCH ? AND rowid = ?", (f"body : {term.fts()}", rowid)
+        ).fetchall()
+        return bool(rows)
+
+    return check
 
 
 def _unit(note: Note, unit: str, idx: int) -> Unit:

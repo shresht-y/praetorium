@@ -12,8 +12,12 @@ def find(vault, q, **kw):
     return search(open_index(vault, load_schema(vault)), parse_query(q), **kw)
 
 
-def test_or_binds_tighter_than_and():
-    q = parse_query("sqlite wal OR journal")
+def test_and_binds_tighter_than_or_as_in_obsidian():
+    q = parse_query("meeting work OR meetup personal")
+    assert q.soft == [] and q.hard == [
+        Or([And([Term("meeting"), Term("work")]), And([Term("meetup"), Term("personal")])])
+    ]
+    q = parse_query("sqlite (wal OR journal)")
     assert q.soft == [Term("sqlite")] and q.hard == [Or([Term("wal"), Term("journal")])]
 
 
@@ -37,7 +41,6 @@ def test_hyphenated_tokens_become_phrases():
         ("sqlite)", "Unexpected ')'"),
         ("OR sqlite", "OR needs a term"),
         ("sqlite OR", "OR needs a term"),
-        ("/unclosed", "Missing closing '/'"),
         ("/(/", "Bad regular expression"),
         ('"open', "closing quote"),
         ("()", "Empty parentheses"),
@@ -94,3 +97,41 @@ def test_inline_tags_are_searchable(vault):
 def test_ranking_counts_terms_inside_groups(vault):
     best = find(vault, "database (locked OR busy)")[0]
     assert best.line == 18
+
+
+# --- regressions from the Phase 2a audit -----------------------------------------------------------------------
+def test_m4_top_level_or_is_strict_like_obsidian(vault):
+    texts = [h.text for h in find(vault, "wal checkpoint OR busy timeout", limit=20)]
+    assert texts and all(("WAL" in t and "checkpoint" in t) or ("busy" in t and "timeout" in t) for t in texts)
+
+
+def test_m5_a_single_word_in_parentheses_must_match(vault):
+    assert find(vault, "sqlite (zebrafish)") == []
+    assert find(vault, "sqlite (checkpoint)")[0].line == 19
+
+
+def test_m6_scopes_match_raw_substrings():
+    q = parse_query('line:("busy_timeout = 5000") line:(busy-timeout) line:(the)')
+    assert [s.node for s in q.hard] == [
+        And([Term("busy_timeout = 5000", True)]),
+        And([Term("busy-timeout")]),
+        And([Term("the")]),
+    ]
+
+
+def test_m6_scope_phrase_with_punctuation_finds_its_line(vault):
+    assert [h.line for h in find(vault, 'line:("busy_timeout = 5000")')] == [18]
+
+
+def test_l1_excluding_a_word_looks_at_the_unit_not_the_note_title(vault):
+    texts = [h.text for h in find(vault, "wal -sqlite", limit=20)]
+    assert any("WAL mode" in t for t in texts)
+
+
+def test_l2_a_leading_slash_without_a_closing_one_is_a_word():
+    assert parse_query("/etc/hosts").soft == [Term("etc hosts", True)]
+
+
+def test_l3_note_filters_inside_scopes_fail_at_parse_time():
+    with pytest.raises(QueryError, match="can't go inside"):
+        parse_query("line:(path:x)")

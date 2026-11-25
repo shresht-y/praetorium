@@ -1,23 +1,27 @@
 """The search query language: Obsidian's search grammar plus Praetorium's fleet filters (docs/cli.md).
 
-- Words and `"exact phrases"`. At the top level they only rank: a result needs at least one of them, and BM25
-  ranks results by how many match and how well. Inside parentheses or an `OR` they must match.
+- Words and `"exact phrases"`. In a plain top-level list they only rank: a result needs at least one of them, and
+  BM25 ranks results by how many match and how well. This is where Praetorium differs from Obsidian, which requires
+  every word. Inside parentheses or an `OR`, words must match, as in Obsidian.
 - `-x` excludes anything: a word, a phrase, a filter or a group.
-- `a OR b` (upper case) and parentheses. `OR` binds tighter than the implicit AND between terms, so
-  `sqlite wal OR journal` means sqlite, and wal or journal.
-- `/regex/` matches the unit's text (Python syntax, case-sensitive; add `(?i)` to ignore case).
+- `a b OR c d` (upper-case OR) means (a b) OR (c d): the implicit AND binds tighter, as in Obsidian. A query with an
+  `OR` at the top level is evaluated strictly.
+- `/regex/` matches the unit's text (Python syntax, case-sensitive; add `(?i)` to ignore case). A leading `/`
+  without a closing one (`/etc/hosts`) is an ordinary word.
 - Note filters: `path:` `file:` `type:` `status:` `tag:` `repo:` `agent:` `[property:value]` `[property]`.
   `agent:Finch` matches notes that agent read or wrote in the last 30 days (from the event log).
 - Content scopes: `line:(…)`, `block:(…)` and `section:(…)` match when one line, block or section of the result
-  satisfies the inner query. Inside a scope, words match as case-insensitive substrings, as in Obsidian.
+  satisfies the inner query. Inside a scope, words and quoted text match as case-insensitive substrings, punctuation
+  and all, as in Obsidian. Note filters can't go inside a scope.
 
+Words that must or mustn't match are checked against the unit's own text, not its note's title or aliases.
 Filter values may be quoted: `path:"Old trick"`.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
 from praetorium.parse import Props
@@ -91,7 +95,7 @@ class Filter:
 
     def matches(self, note: Props) -> bool:
         v = self.value.lower()
-        path = note.path.lower()  # type: ignore[attr-defined]
+        path = note.path.lower()
         if self.key == "path":
             return v in path
         if self.key == "file":
@@ -103,7 +107,7 @@ class Filter:
             v = v.lstrip("#")
             return any(t.lower().lstrip("#") == v or t.lower().lstrip("#").startswith(v + "/") for t in tags)
         if self.key == "agent":
-            return note.path in (self.paths or frozenset())  # type: ignore[attr-defined]
+            return note.path in (self.paths or frozenset())
         if self.key == "repo":
             return (
                 path == f"projects/{v}.md"
@@ -146,8 +150,13 @@ _ATOM_END = set(" \t\r\n()")
 
 
 class _Parser:
+    """Recursive descent over: expr := and_expr ("OR" and_expr)* ; and_expr := unary+ ;
+    unary := "-" unary | primary ; primary := "(" expr ")" | atom. As in Obsidian, the implicit AND binds tighter than
+    OR: `meeting work OR meetup personal` is (meeting work) OR (meetup personal)."""
+
     def __init__(self, text: str):
         self.s, self.i = text, 0
+        self.scope = 0  # > 0 inside line:/block:/section:, where words are raw substrings
 
     def peek(self) -> str:
         while self.i < len(self.s) and self.s[self.i].isspace():
@@ -161,36 +170,35 @@ class _Parser:
         return False
 
     def parse(self) -> And:
-        root = self.and_expr(top=True)
+        root = self.expr(top=True)
         if self.peek():
             raise QueryError(f"Unexpected '{self.s[self.i]}' at position {self.i + 1}.")
-        return root
+        return root if isinstance(root, And) else And([root])
 
-    def and_expr(self, top: bool = False) -> And:
-        nodes: list[Node] = []
-        while (c := self.peek()) and c != ")":
-            if self.at_or():
-                raise QueryError("OR needs a term on both sides.")
-            node = self.or_expr()
-            if node is not None:
-                nodes.append(node)
-        if not top and not nodes:
-            raise QueryError("Empty parentheses.")
-        return And(nodes)
-
-    def or_expr(self) -> Node | None:
-        first = self.unary()
-        alts = [first] if first is not None else []
+    def expr(self, top: bool = False) -> Node:
+        branches = [self.and_expr(top)]
         while self.at_or():
             self.i += 2
-            if not self.peek() or self.peek() == ")":
+            if not self.peek() or self.peek() == ")" or self.at_or():
                 raise QueryError("OR needs a term on both sides.")
-            nxt = self.unary()
-            if nxt is not None:
-                alts.append(nxt)
-        if not alts:
-            return None
-        return alts[0] if len(alts) == 1 else Or(alts)
+            branches.append(self.and_expr(False))
+        if len(branches) == 1:
+            return branches[0]
+        if any(not b.nodes for b in branches):
+            raise QueryError("OR needs a term on both sides.")
+        return Or([b.nodes[0] if len(b.nodes) == 1 else b for b in branches])
+
+    def and_expr(self, top: bool) -> And:
+        nodes: list[Node] = []
+        consumed = False
+        while (c := self.peek()) and c != ")" and not self.at_or():
+            consumed = True
+            node = self.unary()
+            if node is not None:
+                nodes.append(node)
+        if not consumed and self.at_or():
+            raise QueryError("OR needs a term on both sides.")
+        return And(nodes)
 
     def unary(self) -> Node | None:
         if self.peek() == "-" and self.i + 1 < len(self.s) and not self.s[self.i + 1].isspace():
@@ -199,13 +207,15 @@ class _Parser:
             return Not(node) if node is not None else None
         return self.primary()
 
-    def group(self) -> And:
+    def group(self) -> Node:
         self.i += 1  # "("
-        inner = self.and_expr()
+        if self.peek() == ")":
+            raise QueryError("Empty parentheses.")
+        inner = self.expr()
         if self.peek() != ")":
             raise QueryError("Missing ')'.")
         self.i += 1
-        return inner
+        return inner  # kept as a node, even with one term in it: a group is a constraint, never a ranking hint
 
     def quoted(self) -> str:
         end = self.s.find('"', self.i + 1)
@@ -221,22 +231,26 @@ class _Parser:
             self.i += 1
         return self.s[start : self.i]
 
+    def word(self, raw: str, phrase: bool = False) -> Term | None:
+        if self.scope:
+            return Term(raw.lower(), phrase) if raw.strip() else None
+        return _words(raw, phrase)
+
     def primary(self) -> Node | None:
         c = self.peek()
         if c == "(":
-            inner = self.group()
-            return inner.nodes[0] if len(inner.nodes) == 1 else inner
+            return self.group()
         if c == '"':
-            return _words(self.quoted(), phrase=True)
+            return self.word(self.quoted(), phrase=True)
         if c == "[":
             end = self.s.find("]", self.i)
             if end == -1:
                 raise QueryError("Missing ']'.")
             prop, _, value = self.s[self.i + 1 : end].partition(":")
             self.i = end + 1
-            return Filter("prop", value.strip().strip('"'), prop.strip())
-        if c == "/":
-            return self.regex()
+            return self.note_filter(Filter("prop", value.strip().strip('"'), prop.strip()))
+        if c == "/" and (rx := self.regex()) is not None:
+            return rx
         m = re.compile(r"([A-Za-z]+):").match(self.s, self.i)
         if m and m.group(1).lower() in NOTE_FILTERS + SCOPES + tuple(FUTURE):
             key = m.group(1).lower()
@@ -245,21 +259,34 @@ class _Parser:
             self.i = m.end()
             nxt = self.s[self.i : self.i + 1]
             if key in SCOPES:
-                if nxt == "(":
-                    return Scope(key, self.group())
-                if nxt == '"':
-                    return Scope(key, And([Term(self.quoted().lower(), True)]))
-                value = self.bare()
-                if not value:
-                    raise QueryError(f"{key}: needs a value, e.g. {key}:(word other).")
-                return Scope(key, And([Term(value.lower())]))
+                self.scope += 1
+                try:
+                    if nxt == "(":
+                        inner = self.group()
+                    elif nxt == '"':
+                        inner = Term(self.quoted().lower(), True)
+                    else:
+                        value = self.bare()
+                        if not value:
+                            raise QueryError(f"{key}: needs a value, e.g. {key}:(word other).")
+                        inner = Term(value.lower())
+                finally:
+                    self.scope -= 1
+                return Scope(key, inner if isinstance(inner, And) else And([inner]))
             value = self.quoted() if nxt == '"' else self.bare()
             if not value:
                 raise QueryError(f"{key}: needs a value.")
-            return Filter(key, value)
-        return _words(self.bare())
+            return self.note_filter(Filter(key, value))
+        return self.word(self.bare())
 
-    def regex(self) -> Regex:
+    def note_filter(self, f: Filter) -> Filter:
+        if self.scope:
+            raise QueryError("Note filters (path:, type:, [prop], …) can't go inside line:, block: or section:.")
+        return f
+
+    def regex(self) -> Regex | None:
+        """`/pattern/`, when a closing `/` is followed by a space, `)` or the end. Otherwise (`/etc/hosts`) it isn't
+        a regex, and None lets the caller read a plain word."""
         j = self.i + 1
         while j < len(self.s):
             if self.s[j] == "\\":
@@ -269,8 +296,10 @@ class _Parser:
                 break
             j += 1
         else:
-            raise QueryError("Missing closing '/' for the regular expression.")
+            return None
         source = self.s[self.i + 1 : j].replace("\\/", "/")
+        if not source:
+            return None
         self.i = j + 1
         try:
             return Regex(re.compile(source, re.MULTILINE))
@@ -298,11 +327,49 @@ class Unit:
     sections: list[str]
 
 
+@dataclass
+class Plan:
+    """How search runs a query: an FTS5 expression that enforces every word-only part of it, and which hard nodes
+    that expression already guarantees (so Python doesn't check them again)."""
+
+    expr: str | None
+    handled: set[int] = field(default_factory=set)  # id() of hard nodes the expression enforces
+    soft_handled: bool = False
+
+
+def _body(term: Term) -> str:
+    """A term that must match the unit's own text. Soft words also match the note's title and aliases (they give a
+    bullet its context for ranking), but a word that must or mustn't appear is about the unit itself."""
+    return f"body : {term.fts()}"
+
+
+def _fts(node: Node) -> str | None:
+    """Translate a word-only node to FTS5, or None when it holds anything FTS5 can't check."""
+    if isinstance(node, Term):
+        return _body(node)
+    if isinstance(node, Or):
+        parts = [_fts(c) for c in node.nodes]
+        if any(isinstance(c, Not) for c in node.nodes) or None in parts:
+            return None
+        return "(" + " OR ".join(p for p in parts if p) + ")"
+    if isinstance(node, And):
+        pos = [_fts(c) for c in node.nodes if not isinstance(c, Not)]
+        neg = [_fts(c.node) for c in node.nodes if isinstance(c, Not)]
+        if not pos or None in pos or None in neg:
+            return None
+        expr = "(" + " AND ".join(p for p in pos if p) + ")"
+        for n in neg:
+            expr = f"({expr} NOT {n})"
+        return expr
+    return None
+
+
 class Query:
     def __init__(self, root: And):
         self.root = root
-        # Top-level positive words and phrases rank: a result needs at least one of them, not all.
-        # Everything else (groups, OR, NOT, filters, scopes, regexes) is a constraint.
+        # A plain top-level conjunction ranks by its words: a result needs at least one of them, not all.
+        # Everything else (groups, OR, NOT, filters, scopes, regexes) is a constraint. A query whose top level is
+        # an OR is wrapped as one hard node, so it is evaluated strictly, as in Obsidian.
         self.soft = [n for n in root.nodes if isinstance(n, Term)]
         self.hard = [n for n in root.nodes if not isinstance(n, Term)]
 
@@ -315,48 +382,82 @@ class Query:
         """True when the query has only note filters: it lists notes rather than ranking content."""
         return not any(isinstance(n, (Term, Regex, Scope)) for n in _walk(self.root))
 
-    @property
-    def has_terms(self) -> bool:
-        """True when every result must contain one of `positive_terms()`, so BM25 can find and rank them."""
-        return bool(self.soft) or any(_has_term(c) for c in self.hard)
-
     def filters_status(self) -> bool:
         return any(isinstance(n, Filter) and n.key == "status" for n in _walk(self.root))
 
-    def positive_terms(self) -> list[Term]:
-        """Words and phrases not under a NOT or inside a scope: the ones BM25 ranks by."""
-        out: dict[str, Term] = {}
+    def plan(self) -> Plan:
+        """The FTS5 expression for candidates. Soft words are OR-ed (BM25 ranks by how many match); word-only hard
+        nodes are AND-ed and NOT-ed in. Without any positive word part there is no expression, and search scans."""
+        positive: list[str] = []
+        negative: list[str] = []
+        handled: set[int] = set()
+        if self.soft:
+            positive.append("(" + " OR ".join(t.fts() for t in self.soft) + ")")
+        for node in self.hard:
+            if isinstance(node, Not):
+                text = _fts(node.node)
+                if text is not None:
+                    negative.append(text)
+                    handled.add(id(node))
+            elif (text := _fts(node)) is not None:
+                positive.append(text)
+                handled.add(id(node))
+        if not positive:
+            return Plan(None)
+        expr = " AND ".join(positive)
+        for n in negative:
+            expr = f"({expr}) NOT {n}"
+        return Plan(expr, handled, soft_handled=True)
 
-        def visit(node: Node) -> None:
-            if isinstance(node, Term):
-                out.setdefault(node.text, node)
-            elif isinstance(node, (And, Or)):
-                for child in node.nodes:
-                    visit(child)
+    def prefilter(self) -> Callable[[str], bool] | None:
+        """A cheap test on a note's whole text that every result's note passes: the top-level regexes, and the
+        words of top-level scopes. Lets a scan skip parsing notes that can't match. None when there is nothing."""
+        patterns = [n.pattern for n in self.hard if isinstance(n, Regex)]
+        needles: list[str] = []
+        for n in self.hard:
+            if isinstance(n, Scope):
+                needles += [t.text for t in n.node.nodes if isinstance(t, Term)] if isinstance(n.node, And) else []
+        if not patterns and not needles:
+            return None
 
-        visit(self.root)
-        return list(out.values())
+        def test(text: str) -> bool:
+            low = text.lower()
+            return all(p.search(text) for p in patterns) and all(w in low for w in needles)
 
-    def fts(self) -> str | None:
-        """FTS5 expression that finds every candidate: the positive terms OR-ed."""
-        return " OR ".join(t.fts() for t in self.positive_terms()) if self.has_terms else None
+        return test
+
+    def note_filters(self) -> list[Node]:
+        """Top-level hard nodes that look only at the note (filters, and negated filters)."""
+        return [n for n in self.hard if _note_only(n)]
 
     def accepts_note(self, note: Props) -> bool:
         """Note filters only, for queries where `is_note_level` holds."""
         return all(_eval(c, note, None, lambda t: True) for c in self.hard)
 
-    def accepts(self, note: Props, unit: Callable[[], Unit] | None, has_term: Callable[[Term], bool]) -> bool:
-        """`has_term(term)` says whether the result contains a word or phrase (by the search index's rules)."""
-        if self.soft and not any(has_term(t) for t in self.soft):
+    @staticmethod
+    def accepts_filters(note: Props, filters: list[Node]) -> bool:
+        return all(_eval(f, note, None, lambda t: True) for f in filters)
+
+    def accepts(
+        self,
+        note: Props,
+        unit: Callable[[], Unit] | None,
+        has_term: Callable[[Term], bool],
+        plan: Plan | None = None,
+    ) -> bool:
+        """`has_term(term)` says whether the unit's text contains a word or phrase (by the search index's rules).
+        Nodes the plan's FTS expression already enforced are skipped."""
+        handled = plan.handled if plan else set()
+        if self.soft and not (plan and plan.soft_handled) and not any(has_term(t) for t in self.soft):
             return False
-        return all(_eval(c, note, unit, has_term) for c in self.hard)
+        return all(_eval(c, note, unit, has_term) for c in self.hard if id(c) not in handled)
 
 
 def agent_filters(query: Query) -> list[Filter]:
     return [n for n in _walk(query.root) if isinstance(n, Filter) and n.key == "agent"]
 
 
-def _walk(node: Node):
+def _walk(node: Node) -> Iterator[Node]:
     yield node
     if isinstance(node, (And, Or)):
         for child in node.nodes:
@@ -365,14 +466,8 @@ def _walk(node: Node):
         yield from _walk(node.node)
 
 
-def _has_term(node: Node) -> bool:
-    if isinstance(node, Term):
-        return True
-    if isinstance(node, And):
-        return any(_has_term(c) for c in node.nodes)
-    if isinstance(node, Or):
-        return all(_has_term(c) for c in node.nodes)
-    return False
+def _note_only(node: Node) -> bool:
+    return all(isinstance(n, (Filter, And, Or, Not)) for n in _walk(node))
 
 
 def _eval(node: Node, note: Props, unit: Callable[[], Unit] | None, has_term: Callable[[Term], bool]) -> bool:
@@ -404,10 +499,10 @@ def _eval_text(node: Node, text: str, low: str) -> bool:
     if isinstance(node, Not):
         return not _eval_text(node.node, text, low)
     if isinstance(node, Term):
-        return node.text.lower() in low
+        return node.text in low
     if isinstance(node, Regex):
         return bool(node.pattern.search(text))
-    raise QueryError("Note filters (path:, type:, …) can't go inside line:, block: or section:.")
+    raise QueryError("Note filters can't go inside line:, block: or section:.")  # refused at parse time
 
 
 def parse_query(text: str) -> Query:

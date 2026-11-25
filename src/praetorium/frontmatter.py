@@ -11,7 +11,7 @@ import re
 from collections.abc import Mapping
 
 from praetorium.errors import WriteRefused
-from praetorium.parse import FM_BLOCK_ITEM, FM_KEY, Note, parse_value
+from praetorium.parse import BOM, FM_BLOCK_ITEM, FM_KEY, Note, parse_value
 
 Value = str | list[str]
 KEY = re.compile(r"^[A-Za-z0-9_][\w\-]*$")
@@ -90,7 +90,10 @@ def edit(note: Note, changes: Mapping[str, Value | None]) -> tuple[list[str], in
         added = [line for k, v in changes.items() if v is not None for line in _render(k, v, nl, None)]
         if not added:
             return lines, 0
-        return ["---" + nl, *added, "---" + nl, *lines], 1
+        bom = BOM if lines and lines[0].startswith(BOM) else ""  # the byte-order mark must stay first in the file
+        if bom:
+            lines[0] = lines[0][len(BOM) :]
+        return [bom + "---" + nl, *added, "---" + nl, *lines], 1
     edits: list[tuple[int, int, list[str]]] = []
     appended: list[str] = []
     for key, value in changes.items():

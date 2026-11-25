@@ -49,7 +49,7 @@ class Resolver:
         folder = _folder(source)
         for key in keys:
             rel = posixpath.normpath(posixpath.join(folder.lower(), key)) if folder else posixpath.normpath(key)
-            if not rel.startswith("..") and rel in self.exact:
+            if rel != ".." and not rel.startswith("../") and rel in self.exact:  # "..notes.md" is a name
                 return self.exact[rel]
         if target.startswith(("./", "../")):
             return None

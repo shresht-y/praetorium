@@ -15,6 +15,7 @@ are fixed now so agents and the legion can be written against them.
 
 ## Addressing notes
 `<note>` is any of these, case-insensitive:
+- a note `id` from its frontmatter, such as `n-7f3a09c2` (checked first);
 - a vault path, with or without `.md`, such as `Knowledge/Vault recall`;
 - a note title (the file name), such as `Vault recall`;
 - an alias from the note's frontmatter.
@@ -24,24 +25,32 @@ If more than one note matches, the command fails and lists the candidates. Add `
 ## Reading
 **P1** `search "<query>" [--unit bullet|section|note] [--limit 8] [--budget TOKENS] [--all] [--json]`
 - Ranked BM25 search. The default unit is `bullet`: each list item, with its nested children, or paragraph.
+  Code in fenced blocks belongs to no bullet; it is found at `--unit section` or `--unit note`.
 - Each result shows `note › section`, its score, its token cost and its full text.
 - `--budget` stops adding results once their tokens would pass the budget; the first result is always shown.
 - By default, only notes whose `status` is active are searched, and superseded bullets are skipped. `--all`
   includes both.
 - Query syntax (Obsidian's grammar plus fleet filters; `src/praetorium/query.py`):
-  - `word` and `"exact phrase"`. Top-level words **rank**: a result needs at least one of them, and BM25 orders
-    results by how many match and how well. Inside parentheses or an `OR`, words must match.
+  - `word` and `"exact phrase"`. In a plain list of words, the words **rank**: a result needs at least one of
+    them, and BM25 orders results by how many match and how well. **This differs from Obsidian**, which requires
+    every word; it suits agents, who ask in many words. Words in parentheses or in an `OR` must match, as in
+    Obsidian, even a single word: `sqlite (wal)` requires "wal".
   - `-x` excludes anything: a word, a phrase, a filter or a parenthesized group.
-  - `a OR b` (upper case) and `( … )`. `OR` binds tighter than the implicit AND, so `sqlite wal OR journal` means
-    sqlite, and wal or journal.
-  - `/regex/` matches the result's text (Python syntax, case-sensitive; `(?i)` ignores case).
+  - `a b OR c d` (upper-case `OR`) means (a b) OR (c d): the implicit AND binds tighter, as in Obsidian. A query
+    with an `OR` at its top level is evaluated strictly, every word of the chosen branch required.
+  - Words that must or mustn't match are checked against the result's own text. Words that only rank also match
+    the note's title and aliases, which give a bullet its context.
+  - `/regex/` matches the result's text (Python syntax, case-sensitive; `(?i)` ignores case). A leading `/`
+    with no closing `/` before a space or the end, such as `/etc/hosts`, is an ordinary word.
   - Note filters: `path:<text>`, `file:<text>`, `type:<type>`, `status:<status>`, `tag:<tag>` (frontmatter and
     inline `#tags`; `tag:area` also matches `area/storage`), `repo:<name>` (`Projects/<name>.md`, anything under
     `Projects/<name>/`, or a `repo` property), `[property:value]` and `[property]`. Quote values with spaces:
     `path:"Old trick"`.
+  - `agent:<name>`: notes that agent read or wrote in the last 30 days, from the event log.
   - Content scopes: `line:(…)`, `block:(…)` and `section:(…)` match when one line, block or section of the result
-    satisfies the inner query. Inside a scope, words match as case-insensitive substrings, as in Obsidian.
-  - `agent:` is reserved; it arrives with the engine's event store.
+    satisfies the inner query. Inside a scope, words and quoted text match as case-insensitive substrings,
+    punctuation and stopwords included (`line:("busy_timeout = 5000")`), as in Obsidian. Note filters can't go
+    inside a scope.
 
   A query with only note filters lists the matching notes, newest first. A query with regexes or scopes but no
   words checks every unit of the matching notes, newest note first. Bad syntax exits with code 1 and says what to
@@ -55,9 +64,10 @@ If more than one note matches, the command fails and lists the candidates. Add `
 - `<note>#^<id>` (or `<note>^<id>`) reads one block by its block ID.
 - Phase 2 (engine) adds `--wait SECONDS`, which waits for a write lease to clear.
 
-**P2** `neighbors <note> [--hops 1] [--in] [--out] [--json]`
-- Notes within `--hops` links, nearest first, with direction (`→` out, `←` in, `↔` both), type, status, token
-  cost and summary. Unresolved link targets are listed too. Without `--in` or `--out`, both directions.
+**P2** `neighbors <note> [--hops 1] [--in] [--out] [--limit 50] [--json]`
+- Notes within `--hops` links, nearest first, with how each was first reached (`→` out, `←` in; `↔` for notes one
+  hop away in both directions), type, status, token cost and summary. Unresolved link targets of the note itself
+  are listed too. Without `--in` or `--out`, both directions. At most `--limit` notes (a hub can have thousands).
 
 **P2** `backlinks <note> [--unlinked] [--json]`
 - Every link to the note from another note (frontmatter links included), with the block around it.
@@ -67,11 +77,15 @@ Phase 2, later:
 - `inbox [--answered]`.
 
 **Index:** commands keep a disposable index at `<vault>/.praetorium/index.db` and refresh it from the files before
-each command, re-reading only files whose modification time or size changed. Deleting it is always safe.
+each command, re-reading only files whose modification time or size changed. Deleting it is always safe. Several
+processes may use it at once (`src/praetorium/index.py` says how). A same-size edit within the file system's
+timestamp resolution (FAT, some network shares) can be missed until the next change; the engine's file watcher
+(slice 2d) closes that gap.
 
 ## Writing
 Every write:
-- takes the vault write lock (`.praetorium/write.lock`, 10 s timeout);
+- takes the vault write lock (an OS lock on `.praetorium/write.lock`, 10 s timeout). The OS releases it when
+  its holder exits, so a crashed writer never blocks the next one, and a slow one is never pushed aside;
 - re-reads the note under the lock;
 - checks the result against the schema, refusing only violations the write **adds** (a note that broke a rule
   before the engine existed can still take new bullets; see [schema](schema.md));
@@ -150,4 +164,4 @@ Phase 2, later:
 | `0` | ok |
 | `1` | usage error or note not found |
 | `2` | write refused (schema, mismatch, ambiguity) |
-| `3` | lock timeout |
+| `3` | lock timeout: the vault write lock, or the index or history database, stayed busy |

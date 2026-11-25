@@ -136,16 +136,49 @@ def test_supersede_events_carry_what_was_matched_and_written(vault):
     )
 
 
-def test_lock_timeout_and_stale_lock(vault):
-    with vault_lock(vault), pytest.raises(LockTimeout), vault_lock(vault, timeout=0.1):
+def test_lock_times_out_while_held(vault, monkeypatch):
+    monkeypatch.setenv("PRAETORIUM_AGENT", "Finch")
+    with vault_lock(vault), pytest.raises(LockTimeout, match="by Finch"), vault_lock(vault, timeout=0.1):
         pass
-    lock = vault / ".praetorium" / "write.lock"
-    lock.write_text("{}", encoding="utf-8")
-    old = time.time() - 120
-    os.utime(lock, (old, old))
-    with vault_lock(vault, timeout=0.5):  # a lock older than the stale limit is broken
+    with vault_lock(vault, timeout=0.1):  # released on exit
         pass
-    assert not lock.exists()
+
+
+def _hold_lock(vault_str: str, seconds: float, crash: bool, ready) -> None:
+    from pathlib import Path
+
+    with vault_lock(Path(vault_str)):
+        ready.set()
+        time.sleep(seconds)
+        if crash:
+            os._exit(1)  # dies holding the lock, without running any cleanup
+
+
+def _spawn_holder(vault, seconds: float, crash: bool):
+    ctx = multiprocessing.get_context("spawn")
+    ready = ctx.Event()
+    proc = ctx.Process(target=_hold_lock, args=(str(vault), seconds, crash, ready))
+    proc.start()
+    assert ready.wait(30)
+    return proc
+
+
+def test_a_dead_holder_never_blocks_the_next_writer(vault):
+    proc = _spawn_holder(vault, 0, crash=True)
+    proc.join(30)
+    with vault_lock(vault, timeout=2):  # the OS released the dead process's lock
+        pass
+
+
+def test_a_slow_holder_is_waited_for_never_broken(vault):
+    proc = _spawn_holder(vault, 1.5, crash=False)
+    with pytest.raises(LockTimeout), vault_lock(vault, timeout=0.2):
+        pass
+    started = time.monotonic()
+    with vault_lock(vault, timeout=30):  # waits for the holder to finish, however long it takes
+        assert time.monotonic() - started > 0.5  # it got the lock only once the holder let go
+    proc.join(30)
+    assert proc.exitcode == 0
 
 
 def _append_many(vault_str: str, worker: int, count: int) -> None:
@@ -169,4 +202,24 @@ def test_parallel_writers_lose_nothing(vault):
     for w in range(workers):
         for i in range(count):
             assert text.count(f"worker {w} bullet {i}.") == 1
-    assert not (vault / ".praetorium" / "write.lock").exists()
+
+
+def test_m7_supersede_keeps_the_block_id_last(vault):
+    store(vault).supersede("SQLite", "smaller is better", "use rank instead.", today=TODAY)
+    line = next(ln for ln in read(vault / "Knowledge" / "SQLite.md").split("\n") if "smaller is better" in ln)
+    assert line.endswith("**Superseded 2026-11-24:** use rank instead. ^b-bm25")
+    from praetorium.parse import parse_note
+
+    assert parse_note("x.md", read(vault / "Knowledge" / "SQLite.md")).block("b-bm25") is not None
+
+
+def test_m8_notes_with_a_byte_order_mark(vault):
+    path = vault / "Knowledge" / "Bom.md"
+    path.write_bytes("\ufeff---\ntype: knowledge\nstatus: archived\nupdated: 2026-01-01\n---\n## Gotchas\n".encode())
+    from praetorium.parse import parse_note
+
+    note = parse_note("Knowledge/Bom.md", read(path))
+    assert note.prop("status") == "archived" and note.fm_close == 4
+    store(vault).append("Bom", "Gotchas", "2026-11-24: kept.", today=TODAY)
+    assert path.read_bytes().startswith("\ufeff---\ntype: knowledge".encode())
+    assert "updated: 2026-11-24" in read(path)

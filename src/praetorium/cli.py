@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -218,7 +219,9 @@ def cmd_neighbors(args) -> int:
     index = _index(args)
     path = index.resolve(split_ref(args.note)[0])
     both = not (args.inbound or args.outbound)
-    items = index.neighbors(path, args.hops, inbound=both or args.inbound, outbound=both or args.outbound)
+    items = index.neighbors(
+        path, args.hops, inbound=both or args.inbound, outbound=both or args.outbound, limit=args.limit
+    )
     events.record(index.vault, "neighbors", path, None, hops=args.hops, results=[i["path"] for i in items if i["path"]])
     text = f"{path}: {len(items)} neighbors" + ("\n" + "\n".join(_note_line(i) for i in items) if items else "")
     _out(args, {"note": path, "neighbors": items}, text)
@@ -419,6 +422,7 @@ def build_parser() -> argparse.ArgumentParser:
     nb.add_argument("--hops", type=int, default=1)
     nb.add_argument("--in", dest="inbound", action="store_true", help="only notes linking here")
     nb.add_argument("--out", dest="outbound", action="store_true", help="only notes this one links to")
+    nb.add_argument("--limit", type=int, default=50, help="at most this many notes (default 50)")
     nb.set_defaults(func=cmd_neighbors)
 
     bl = sub.add_parser("backlinks", parents=[common], help="links to a note, with their context")
@@ -502,6 +506,9 @@ def main(argv: list[str] | None = None) -> int:
     except WriteRefused as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return EXIT_REFUSED
+    except sqlite3.OperationalError as exc:  # the index or history stayed locked past its busy timeout
+        print(f"busy: the vault's database is busy ({exc}). Try again shortly.", file=sys.stderr)
+        return EXIT_LOCK
     except LockTimeout as exc:
         print(f"busy: {exc}", file=sys.stderr)
         return EXIT_LOCK

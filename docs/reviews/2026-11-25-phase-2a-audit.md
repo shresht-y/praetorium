@@ -1,22 +1,43 @@
 # Phase 2a audit: parser, index, links, query and search
 
-Date: 2026-11-25. Scope: the uncommitted Phase 2a work (`git diff` plus the untracked `index.py`, `links.py`
-and their tests), focused on `src/praetorium/{parse,links,index,query,search,store,cli,vault}.py`.
-Line numbers refer to the files as they stood when the audit started; another session was editing the same
-checkout, so some may have moved.
+Date: 2026-11-25. Scope: the Phase 2a commit `4752ebf` on `phase-2-engine`, focused on
+`src/praetorium/{parse,links,index,query,search,store,cli,vault}.py` and their tests. Every `file:line` refers to
+`4752ebf`.
+
+Slice 2b (`ba3fe1f`, the branch tip) landed while the audit ran, and changed `store.py`, `search.py`, `query.py`
+and `events.py`. Each finding in code that 2b touched ends with a **Branch tip** line. None of the findings is
+fixed at the tip. 2b adds three more `self.index.refresh()` calls inside the write lock (`store.py:402`, `462` and
+`483` at the tip), which widens H5.
 
 **Method.** Read every focus file and test. Ran the quality gate without writing to the repo (pytest with
 `--basetemp` outside the repo and `-p no:cacheprovider`, ruff `--no-cache`, mypy with an outside cache dir):
-**93 passed, ruff clean, mypy clean.** Reproduced each CONFIRMED finding with a script against a fresh copy of
-`tests/fixtures/vault` in a temp folder (scripts: `repro.py`, `repro2.py`, `bench.py`, kept outside the repo).
+**93 passed, ruff clean, mypy clean.**
+
+Each CONFIRMED finding was reproduced with a script against a fresh copy of `tests/fixtures/vault` in a temp
+folder. The scripts (`repro.py`, `repro2.py`, `bench.py`) are kept outside the repo. The reproductions were run on
+detached worktrees of both `4752ebf` and `ba3fe1f`, outside the repo, and gave identical results on both.
 Scale numbers come from a synthetic vault of 20,001 notes (10 bullets, 5 to 6 links and frontmatter each) on
 this Windows 11 machine. Obsidian's search rules were checked against its help page (obsidian.md/help/Plugins/Search).
 
-**Summary.** 5 high, 9 medium, 9 low. The most important: the index's first build is **quadratic**, because
-`_delete` runs `DELETE … WHERE path = ?` on three FTS5 tables for every note, including notes that were never
-indexed, and `path` is an UNINDEXED column (a full scan each time). 1k notes take 5 s, 4k take 48 s, and 20k did
-not finish in 10 minutes. It combines badly with finding H5: the build runs inside the vault write lock, which other
-writers break after 60 s.
+**Summary.** 31 findings: **6 high, 12 medium, 13 low**. The efficiency findings E1-E8 each carry their own
+severity. 25 are CONFIRMED by a reproduction or a measurement, and 6 are SUSPECTED.
+
+The most important is a single root cause. Rows in the FTS5 tables can only be found by note through
+`WHERE path = ?`, and `path` is an UNINDEXED column, so every such statement scans the whole table: about 45 ms at
+20k notes. That makes:
+- the first build **quadratic** (H1): 1k notes take 5 s, 4k take 48 s, and 20k did not finish in 10 minutes;
+- every edited note cost about 100 ms to refresh;
+- a regex-only search take about **15 minutes** at 20k notes (E5).
+
+It also combines badly with H5: the build runs inside the vault write lock, which other writers break after 60 s.
+
+Fix first, in this order:
+1. H1 and E5: make FTS rows addressable by note. This is one change and removes the worst costs.
+2. H5: refresh outside the lock, and only ever release your own lock.
+3. H4: never delete the database on `OperationalError`.
+4. H2 and H3: check `PRAGMA data_version` on every read, and make `rebuild()` atomic.
+
+All four should land before 2d's server is built on the index.
 
 Severity: **High** = wrong results, lost data or unusable at the target scale; **Medium** = wrong results in
 plausible cases, or a large avoidable cost; **Low** = edge cases, maintainability, rule breaches.
@@ -55,7 +76,9 @@ plausible cases, or a large avoidable cost; **Low** = edge cases, maintainabilit
 - Add a test that times or counts statements for building N notes, so this cannot come back.
 
 ### H2. A long-lived index serves stale `meta` and parse caches after another process commits. CONFIRMED
-`index.py:325-341` (`note`), `search.py:84-99`, and the `meta` dict generally; only `refresh()` checks the generation.
+`index.py:325-341` (`note`), `search.py:84-97`, and the `meta` dict generally; only `refresh()` checks the generation.
+
+**Branch tip (`ba3fe1f`):** still applies, reproduced (`IndexError` from the same search). The loop is now at `search.py:96`.
 
 - **What goes wrong.** FTS rows are read live from SQLite, but `meta` and the parse cache only update in
   `refresh()`. When another process commits between refreshes (the engine refreshes on a timer; the HTTP server in
@@ -105,6 +128,8 @@ plausible cases, or a large avoidable cost; **Low** = edge cases, maintainabilit
 
 ### H5. The write lock can be held by two writers at once. CONFIRMED (the mechanism; triggering needs a hold over 60 s)
 `store.py:44-76` (`vault_lock`), with `store.py:148-151` refreshing the index inside the lock.
+
+**Branch tip (`ba3fe1f`):** still applies, reproduced. The lock is at `store.py:45-76`, and `_locked_note` refreshes inside it at `store.py:167-168`, with more refreshes under the lock at `402`, `462` and `483`.
 
 - **What goes wrong.**
   1. A lock older than `LOCK_STALE_S` (60 s) is broken by renaming it away, judged by file mtime only, even if
@@ -167,6 +192,8 @@ plausible cases, or a large avoidable cost; **Low** = edge cases, maintainabilit
 ### M4. `OR` binds the opposite way from Obsidian. CONFIRMED against Obsidian's help page
 `query.py:6-7`, `query.py:164-188`; `docs/cli.md:35-36`.
 
+**Branch tip (`ba3fe1f`):** still applies, reproduced. The new `agent:` filter doesn't change the parser.
+
 - **What goes wrong.** Obsidian's search help gives `meeting work OR meetup personal` as returning "work meetings
   and personal meetups", i.e. `(meeting work) OR (meetup personal)`: implicit AND binds tighter than `OR`.
   Praetorium parses it as `meeting, personal, (work OR meetup)`
@@ -180,6 +207,8 @@ plausible cases, or a large avoidable cost; **Low** = edge cases, maintainabilit
 ### M5. A single word in parentheses stays soft. CONFIRMED
 `query.py:221-223`, `query.py:301`.
 
+**Branch tip (`ba3fe1f`):** still applies, reproduced (`query.py:228`).
+
 - **What goes wrong.** `primary()` unwraps a one-element group into the bare `Term`, so at the top level it
   becomes a soft (ranking-only) word. The docs say "Inside parentheses or an `OR`, words must match".
 - **Evidence.** `parse_query("sqlite (zebrafish)")` gives `soft: [sqlite, zebrafish]`, `hard: []`. The search
@@ -189,6 +218,8 @@ plausible cases, or a large avoidable cost; **Low** = edge cases, maintainabilit
 
 ### M6. Scope groups strip punctuation from phrases, so many literal searches can't match. CONFIRMED
 `query.py:224-225` and `query.py:276-282`, used inside `line:/block:/section:` groups; `_eval_text` at `query.py:397-398`.
+
+**Branch tip (`ba3fe1f`):** still applies, reproduced (`_words` at `query.py:281`).
 
 - **What goes wrong.** Inside a scope, words are matched as substrings of the raw text. But inside a scope
   *group*, quoted phrases and hyphenated words still go through `_words`, which keeps only `\w+` runs and joins
@@ -204,6 +235,8 @@ plausible cases, or a large avoidable cost; **Low** = edge cases, maintainabilit
 ### M7. `supersede` appends the marker after a block ID, which destroys the ID. CONFIRMED
 `store.py:247-250`.
 
+**Branch tip (`ba3fe1f`):** still applies, reproduced (`store.py:309`).
+
 - **What goes wrong.** The marker is appended at the end of the bullet's first line. When that line ends with
   `^block-id`, the ID is no longer at the end of the block, so Obsidian and `Note.block()` stop finding it, and
   every `[[Note#^id]]` link to the bullet breaks.
@@ -213,7 +246,7 @@ plausible cases, or a large avoidable cost; **Low** = edge cases, maintainabilit
   before the match. Add the fixture case to `test_store.py`.
 
 ### M8. A UTF-8 byte-order mark hides the whole frontmatter. CONFIRMED
-`parse.py:206-210`; `vault.py:379-381` reads with `utf-8`, not `utf-8-sig`.
+`parse.py:206-210`; `vault.py:27-29` reads with `utf-8`, not `utf-8-sig`.
 
 - **What goes wrong.** A file starting with `﻿---` has no frontmatter as far as the parser is concerned
   (`fm: {}`, `fm_close: -1`).
@@ -226,7 +259,7 @@ plausible cases, or a large avoidable cost; **Low** = edge cases, maintainabilit
   byte-exact. Add a fixture note with a BOM.
 
 ### M9. Link-resolution expectations have not been checked in Obsidian. SUSPECTED
-`links.py:15-62`; `tests/test_links.py:69-91`.
+`links.py:25-62`; `tests/test_links.py:69-91`.
 
 - **What goes wrong.** The test comment cites "Obsidian 1.13's resolution rules (docs/research and PLAN.md)", but
   `docs/research/` has nothing on resolution, and PLAN.md's "fixture set … resolved by hand in Obsidian" doesn't
@@ -239,7 +272,7 @@ plausible cases, or a large avoidable cost; **Low** = edge cases, maintainabilit
     not only `./` and `../`. Obsidian resolves non-dotted paths from the vault root and then by suffix match, as
     far as I know. The fixture can't tell the two apart (both give the same answer); add a case where they differ,
     e.g. both `Projects/app/sub/Deep.md` and `X/sub/Deep.md`.
-  - Minor: `rel.startswith("..")` (`links.py:44`) also rejects a real file named `..notes.md`.
+  - Minor: `rel.startswith("..")` (`links.py:52`) also rejects a real file named `..notes.md`.
 - **Fix.** Open a vault holding the resolver fixture's files in Obsidian, run
   `app.metadataCache.getFirstLinkpathDest("SQLite", "Home.md")?.path` (and so on) in the developer console for
   each case, and commit the outputs as the expected values. That is the compatibility fixture PLAN.md's risk
@@ -249,15 +282,35 @@ plausible cases, or a large avoidable cost; **Low** = edge cases, maintainabilit
 
 ## Efficiency at scale
 
-Measured on the 20,001-note synthetic vault (about 200k bullets and 110k links), with H1's quick fix applied so the
-build could finish:
+Measured on the 20,001-note synthetic vault (220,202 bullet rows, 106,668 links), with H1's quick fix applied so
+the build could finish. The synthetic text draws on a 30-word vocabulary, so any one word appears in about a
+third of all bullets. Search timings are therefore pessimistic. The structural costs (scans, relinks, start-up)
+are not affected by this.
 
-SCALE_TABLE
+| Operation | Time |
+|---|---:|
+| First build (with H1's quick fix; without it, about 20 min) | 67.0 s |
+| CLI start: `VaultIndex()` (connect + `_load_meta`) | 96 ms |
+| `scan()` (`os.walk` + `os.stat`) / the same with `os.scandir` + `DirEntry.stat()` | 267 ms / 139 ms |
+| No-op `refresh()` | 279 ms |
+| `refresh()` after editing 1 note | 373 ms |
+| `refresh()` after adding 1 note (full `_relink`) | 617 ms |
+| `refresh()` after editing 200 notes (a `git pull`) | 20.3 s (about 100 ms per note) |
+| One `… FROM bullet WHERE path = ?` (UNINDEXED column) | 41-51 ms |
+| `resolve("Topic 777")` | 7.7 ms |
+| search `sqlite wal` | 274 ms |
+| search `2026 wal` (word in every bullet) | 529 ms |
+| search `sqlite (wal OR busy)` | 433 ms |
+| search `sqlite type:nope` (no result passes) | 352 ms |
+| search `/quokka/` (regex only) | stopped after 15 min; about 20k × 45 ms |
+| `neighbors("Hub.md")`, linked from 6,667 notes | 21 ms, 6,667 items |
+| `unlinked_mentions("Hub.md")` | 895 ms, 0 results |
 
-### E1. `_relink` re-resolves every link in the vault whenever any path is added, removed or renamed. CONFIRMED (cost measured above)
+### E1 (Medium). `_relink` re-resolves every link in the vault whenever any path is added, removed or renamed. CONFIRMED
 `index.py:310-313`, triggered at `index.py:237-238`.
 
-- **Cost.** Every link row is loaded and resolved in Python. Agents creating notes (2b's `create`, `draft`,
+- **Cost.** Every link row is loaded and resolved in Python: about 250 ms per added note at 107k links (617 ms
+  versus 373 ms for an edit). Agents creating notes (2b's `create`, `draft`,
   `rename`) pay this on every write.
 - **Fix.**
   - Add a `name` column to `links`: the lower-cased last path segment of the target, normalised to end in `.md`
@@ -268,19 +321,21 @@ SCALE_TABLE
 - `Resolver(on_disk)` (a sort of all paths) is rebuilt on every changed refresh too. It is cheap next to `_relink`,
   but in the engine it should be kept and updated incrementally.
 
-### E2. Every CLI command pays O(N) start-up: load all `meta`, walk and stat every file, load the `files` table. CONFIRMED (measured above)
+### E2 (Low). Every CLI command pays O(N) start-up: load all `meta`, walk and stat every file, load the `files` table. CONFIRMED
 `index.py:150-154`, `index.py:171-188`, `index.py:207`.
 
-- **What it costs.** This is inherent to stat-based direct mode, and the engine's file watcher will replace it.
-  Until then:
+- **What it costs.** About 0.4 s per command at 20k notes (96 ms to load `meta`, then a 279 ms no-op refresh).
+  This is inherent to stat-based direct mode, and the engine's file watcher will replace it. Until then:
 - **Fixes.**
   - Use `os.scandir` recursively with `DirEntry.stat()`. On Windows the directory listing already carries mtime and
     size, so it saves one syscall per file; measured about 2× faster.
   - Load `meta` lazily, or keep only the columns filters need.
   - Store `fm` as JSON already parsed per key in a side table if filters move to SQL (E4).
 
-### E3. Term checks materialise each term's full posting list. CONFIRMED (measured above)
-`search.py:73-81`, `query.py:343-347`.
+### E3 (Medium). Term checks materialise each term's full posting list. CONFIRMED (about 255 ms added: `2026 wal` takes 529 ms versus 274 ms for `sqlite wal`)
+`search.py:74-81`, `query.py:343-347`.
+
+**Branch tip (`ba3fe1f`):** still applies (`has_term` at `search.py:86`).
 
 - **What goes wrong.** `has_term` runs `SELECT path, idx FROM <unit> WHERE <unit> MATCH term` once per term per
   query and builds a Python set of every matching unit. The soft check calls it even when there are no hard terms,
@@ -293,8 +348,10 @@ SCALE_TABLE
   - Short of that, skip the soft check when `hard` contains no terms, and check membership only for the
     candidate's rowid (`… MATCH ? AND rowid = ?`).
 
-### E4. Note filters run in Python after BM25 has ranked every match. CONFIRMED (measured above)
-`search.py:84-99`, `search.py:100-112`.
+### E4 (Medium). Note filters run in Python after BM25 has ranked every match. CONFIRMED (352 ms to return nothing)
+`search.py:84-97`, `search.py:100-112`.
+
+**Branch tip (`ba3fe1f`):** still applies (`search.py:96`). The new `agent:` filter is also checked only after ranking.
 
 - **What goes wrong.** A selective filter with a common word (`sqlite type:nope`, `wal path:Projects/x`) makes
   FTS5 score and sort every match. Python then rejects them one by one; when nothing passes, that is the whole
@@ -303,29 +360,39 @@ SCALE_TABLE
   `AND path IN (SELECT path FROM allowed)` using a temp table, or stop after the first `limit` accepted hits, as
   today. For the default status rule this matters too: most of a mature vault may be archived.
 
-### E5. Queries with only a regex or scope parse every note. CONFIRMED (measured above)
-`search.py:117-122`.
+### E5 (High). A query with only a regex or scope takes about 15 minutes at 20k notes. CONFIRMED
+`search.py:113-118`.
 
-- **What goes wrong.** One SQL query per note, then `index.note()` parses each candidate note. The parse cache
-  holds 256 entries, so a full scan thrashes it. A regex that matches nothing scans and parses the whole vault.
-- **Fix.** Pre-filter on `notes.text`: run the regex (or the scope's literal substrings) over the stored text
+**Branch tip (`ba3fe1f`):** still applies (the per-note query is at `search.py:129`).
+
+- **What goes wrong.** `_candidates` runs `SELECT idx, superseded FROM <unit> WHERE path = ?` once per note.
+  That is H1's full-table scan, about 45 ms each, so about 15 minutes for 20k notes. The run was stopped after
+  15 minutes without finishing. On top of that, `index.note()` parses each candidate note, and the parse cache
+  holds only 256 entries, so a full scan thrashes it. Any `/regex/`, `line:(…)` or `-word`-only query pays this
+  whenever few units match, and a regex that matches nothing scans and parses the whole vault.
+- **Fix.**
+  - H1's addressing fix (rowid ranges or a regular table indexed by `path`) removes the per-note scan.
+  - Better, read all candidate units in one pass: `SELECT path, idx, superseded FROM <unit>`, ordered in Python. Pre-filter on `notes.text`: run the regex (or the scope's literal substrings) over the stored text
   column, through a Python loop over `SELECT path, text` or a registered `REGEXP` function. Parse only the notes
   that pass.
 
-### E6. `VaultIndex.resolve` scans all metadata four times, eagerly. CONFIRMED (measured above)
+### E6 (Low). `VaultIndex.resolve` scans all metadata four times, eagerly. CONFIRMED
 `index.py:343-358`.
 
-- **What goes wrong.** All four tiers are built as full lists before the first one is checked, and `m.title` and
+- **What goes wrong.** It takes 7.7 ms per call at 20k notes: fine for the CLI, wasteful for a server. All four tiers are built as full lists before the first one is checked, and `m.title` and
   `prop_list("aliases")` are recomputed for each note. The `notes_id` SQL index exists but is unused.
 - **Fix.** Build dictionaries (id, path, title and alias, each lower-cased, mapping to a list of paths) when
   loading `meta`, and evaluate the tiers lazily. This makes resolve O(1), which matters for the server.
 
-### E7. `neighbors` is quadratic on hubs and unbounded. CONFIRMED (measured above)
+### E7 (Low). `neighbors` has no cap and a quadratic corner. Unbounded output CONFIRMED; the quadratic case is SUSPECTED
 `index.py:403-447`.
 
-- **What goes wrong.** Each repeated edge at the same depth scans the whole `out` list to upgrade the direction to
-  "both": O(edges × results). There is one SQL query per frontier node and no cap on results, so `--hops 2` from a
-  hub returns most of the vault.
+- **What goes wrong.**
+  - At 20k notes it is fast (21 ms), but it returned **6,667 items** for a hub at `--hops 1`, which is far too
+    much for an agent's context.
+  - Each repeated edge at the same depth scans the whole `out` list to upgrade the direction to "both":
+    O(repeated edges × results). The synthetic vault had few repeats, so this didn't show.
+  - There is one SQL query per frontier node, so `--hops 2` from a hub runs thousands of queries.
 - **Fix.**
   - Keep a `dict` from path to item.
   - Batch the frontier: `WHERE src IN (…)` and `WHERE dest IN (…)`.
@@ -333,12 +400,13 @@ SCALE_TABLE
   - Note that "both" at hop 2 currently means "reached outbound from one frontier note and inbound to another",
     which is not a meaningful relation. Define direction relative to the parent edge, or drop it beyond hop 1.
 
-### E8. `unlinked_mentions` parses every candidate note and overshoots its limit. CONFIRMED
+### E8 (Low). `unlinked_mentions` parses every candidate note and overshoots its limit. CONFIRMED
 `index.py:381-401`.
 
 - **What goes wrong.**
   - For each FTS hit it calls `self.note(src)`, a full parse, only to read one block. Common titles or aliases
-    produce thousands of hits.
+    produce thousands of hits, and so do *linked* mentions, which FTS can't tell apart. `Hub.md` took 895 ms to
+    return 0 results, after parsing the 6,667 notes that link to it.
   - `break` leaves only the inner loop, so the result can exceed `limit`: with `limit=2` it returned 3.
 - **Fix.**
   - The `bullet` table's `body` column already holds the block text (marker and ID stripped). Select it with the
@@ -355,6 +423,8 @@ SCALE_TABLE
 ### L1. Negating a word removes every bullet of a note whose title or aliases contain it. CONFIRMED
 `index.py:270-276` (title, aliases and heading are columns of every unit) with `query.py:374-379`.
 
+**Branch tip (`ba3fe1f`):** still applies, reproduced.
+
 - **What goes wrong.** `wal` finds the WAL bullet in `Knowledge/SQLite.md`; `wal -sqlite` finds nothing, although
   the bullet doesn't say "sqlite". The note's title counts as part of every bullet. That helps ranking but is
   surprising for exclusion.
@@ -363,6 +433,8 @@ SCALE_TABLE
 ### L2. A query starting with a path fails as an unclosed regex. CONFIRMED
 `query.py:233-234`, `query.py:257-273`.
 
+**Branch tip (`ba3fe1f`):** still applies, reproduced (`query.py:262`).
+
 - **What goes wrong.** `prae search "/etc/hosts"` raises `Missing closing '/' for the regular expression`.
 - **Fix.** Treat a leading `/` as a regex only when a closing `/` is followed by whitespace, `)` or the end;
   otherwise read a bare word.
@@ -370,12 +442,16 @@ SCALE_TABLE
 ### L3. Note filters inside a scope fail late, or not at all. SUSPECTED (read)
 `query.py:401`.
 
+**Branch tip (`ba3fe1f`):** still applies (`query.py:410`).
+
 - **What goes wrong.** `line:(path:x)` raises only when a candidate is evaluated. With no candidates the query
   silently returns nothing.
 - **Fix.** Validate scope contents at parse time.
 
 ### L4. A half-read cursor breaks the repo's fetch-everything rule. SUSPECTED (read)
 `search.py:100-112`.
+
+**Branch tip (`ba3fe1f`):** still applies (`_candidates` at `search.py:112`).
 
 - **What goes wrong.** `_candidates` streams a cursor, and `search` stops reading at `limit`. CLAUDE.md says to
   read every row because a half-read statement pins the WAL snapshot. CPython's reference counting releases the
@@ -391,7 +467,7 @@ SCALE_TABLE
 - **Fix.** In direct mode, consider comparing `st_ctime_ns` too, and running a periodic hash sweep.
 
 ### L6. The CLI shows a traceback when SQLite stays busy. SUSPECTED (read)
-`cli.py:342-357`.
+`cli.py:338-357`.
 
 - **What goes wrong.** After the 30 s busy timeout, `sqlite3.OperationalError` ("database is locked") is not
   caught, so the user gets a traceback and an exit code outside the documented ones.

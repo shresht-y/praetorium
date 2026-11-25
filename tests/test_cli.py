@@ -112,3 +112,16 @@ def test_2b_commands(vault, capsys, monkeypatch):
     assert code == 0 and "Projects/Web app.md" in out
     code, out, _ = run(capsys, "search", "agent:Finch", "--json")
     assert "Projects/Web app.md" in {r["note"] for r in json.loads(out)["results"]}
+
+
+def test_l6_a_busy_database_is_exit_code_3(vault, capsys, monkeypatch):
+    import sqlite3
+
+    from praetorium import cli
+
+    def busy(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(cli, "search", busy)
+    code, _, err = run(capsys, "search", "x", "--vault", str(vault))
+    assert code == 3 and err.startswith("busy:")

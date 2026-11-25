@@ -22,6 +22,8 @@ LIST_ITEM = re.compile(r"^([-*+]|\d+[.)])\s+")
 FM_KEY = re.compile(r"^([A-Za-z0-9_][\w\-]*):(?:\s+(.*?))?\s*$")
 FM_BLOCK_ITEM = re.compile(r"^\s*-\s+(.*?)\s*$")
 BLOCK_ID = re.compile(r"\s\^([A-Za-z0-9-]+)\s*$")
+OWN_LINE_ID = re.compile(r"^\^([A-Za-z0-9-]+)\s*$")  # an ID on its own line names the block before it
+BOM = "﻿"
 WIKILINK = re.compile(r"(!?)\[\[([^\[\]\n]*?)\]\]")
 MDLINK = re.compile(r"(!?)\[([^\[\]\n]*)\]\(\s*(<[^>\n]+>|[^)\s]+)(?:\s+\"[^\"\n]*\")?\s*\)")
 URL_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*:")
@@ -88,6 +90,7 @@ class Fence:
 class Props:
     """Frontmatter accessors shared by parsed notes and the index's lightweight note records."""
 
+    path: str
     fm: dict
 
     def prop(self, key: str) -> str | None:
@@ -205,7 +208,7 @@ def parse_value(raw: str) -> str | list[str]:
 
 def _parse_frontmatter(note: Note) -> None:
     lines = note.lines
-    if not lines or lines[0].rstrip("\r\n") != "---":
+    if not lines or lines[0].rstrip("\r\n").lstrip(BOM) != "---":
         return
     close = next((i for i in range(1, len(lines)) if lines[i].rstrip("\r\n") in ("---", "...")), -1)
     if close == -1:
@@ -304,7 +307,8 @@ def parse_note(path: str, text: str) -> Note:
             current = None
 
     for i in range(note.body_start, n):
-        line = lines[i].rstrip("\r\n")
+        raw = lines[i].rstrip("\r\n")
+        line = raw.lstrip(BOM) if i == 0 else raw  # a byte-order mark stays in `lines`, so writes keep it
         if fence:
             stripped = line.strip()
             if stripped.startswith(fence) and not stripped.strip(fence[0]):
@@ -316,7 +320,7 @@ def parse_note(path: str, text: str) -> Note:
             fence, fence_start = m.group(1), i
             fence_lang = (line.strip()[len(fence) :].strip().split() or [""])[0]
             continue
-        visible = mask_code(line)
+        visible = mask_code(raw)  # link columns count from the line as stored
         links += find_links(visible, i)
         tags += TAG.findall(mask_links(visible))
         if m := CALLOUT.match(line):
@@ -327,6 +331,11 @@ def parse_note(path: str, text: str) -> Note:
             continue
         if not line.strip():
             close()
+            continue
+        if m := OWN_LINE_ID.match(line):
+            close()
+            if blocks and blocks[-1].block_id is None and blocks[-1].start >= sections[-1].start:
+                blocks[-1].block_id = m.group(1)
             continue
         heading = sections[-1].heading
         if LIST_ITEM.match(line):

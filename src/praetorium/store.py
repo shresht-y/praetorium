@@ -11,6 +11,7 @@ import os
 import sqlite3
 import time
 import uuid
+from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import date
@@ -22,7 +23,8 @@ from praetorium.errors import LockTimeout, WriteRefused
 from praetorium.frontmatter import Value
 from praetorium.history import History
 from praetorium.index import VaultIndex, open_index
-from praetorium.parse import Note, parse_note
+from praetorium.locks import file_lock
+from praetorium.parse import BLOCK_ID, Note, parse_note
 from praetorium.rename import RenameResult, plan_rename
 from praetorium.schema import Schema
 from praetorium.vault import read_text
@@ -30,7 +32,6 @@ from praetorium.vault import read_text
 __all__ = ["REVIEW_POLICY", "LockTimeout", "RenameResult", "Store", "WriteRefused", "WriteResult", "vault_lock"]
 
 LOCK_TIMEOUT_S = 10.0
-LOCK_STALE_S = 60.0  # a lock older than this belongs to a crashed writer and is broken
 
 
 @dataclass
@@ -42,44 +43,23 @@ class WriteResult:
 
 
 @contextmanager
-def vault_lock(vault: Path, timeout: float = LOCK_TIMEOUT_S, stale: float = LOCK_STALE_S):
+def vault_lock(vault: Path, timeout: float = LOCK_TIMEOUT_S) -> Iterator[None]:
+    """The vault-wide write lock: an OS lock on `.praetorium/write.lock` (see locks.py), released when the holder
+    exits, however it exits. `.praetorium/write.holder` says who holds it, for the timeout message."""
     state = vault / ".praetorium"
     state.mkdir(exist_ok=True)
-    lock = state / "write.lock"
-    deadline = time.monotonic() + timeout
-    while True:
-        try:
-            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        except FileExistsError:
-            try:
-                age = time.time() - lock.stat().st_mtime
-            except FileNotFoundError:
-                continue
-            if age > stale:
-                # rename first, so two writers can't both break the same stale lock and delete a fresh one
-                with suppress(FileNotFoundError):
-                    os.replace(lock, state / f"write.lock.stale-{uuid.uuid4().hex}")
-                continue
-            if time.monotonic() > deadline:
-                raise LockTimeout(f"The vault write lock is held ({_holder(lock)}). Try again shortly.") from None
-            time.sleep(0.02)
-            continue
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump({**events.identity(), "pid": os.getpid(), "since": time.time()}, f)
-        break
-    try:
+    holder = state / "write.holder"
+    with file_lock(state / "write.lock", timeout, f"The vault write lock is held ({_holder(holder)}). Try again."):
+        with suppress(OSError):
+            holder.write_text(
+                json.dumps({**events.identity(), "pid": os.getpid(), "since": time.time()}), encoding="utf-8"
+            )
         yield
-    finally:
-        with suppress(FileNotFoundError):
-            lock.unlink()
-        for old in state.glob("write.lock.stale-*"):
-            with suppress(OSError):
-                old.unlink()
 
 
-def _holder(lock: Path) -> str:
+def _holder(holder: Path) -> str:
     try:
-        info = json.loads(lock.read_text(encoding="utf-8"))
+        info = json.loads(holder.read_text(encoding="utf-8"))
         return f"by {info.get('agent', '?')}, pid {info.get('pid', '?')}"
     except (OSError, ValueError):
         return "holder unknown"
@@ -165,7 +145,7 @@ class Store:
 
     # --- shared write path -------------------------------------------------------------------------------------
     def _locked_note(self, ref: str, if_match: str | None) -> Note:
-        self.index.refresh()
+        self.index.sync()  # cheap: _op refreshed before taking the lock; this picks up commits since then
         path = self.index.resolve(ref)
         fresh = parse_note(path, read_text(self.vault / path))
         if if_match and fresh.hash != if_match:
@@ -223,8 +203,15 @@ class Store:
         events.record(self.vault, "refused", ref, None, op=op, reason=str(exc))
 
     @contextmanager
-    def _op(self, op: str, ref: str):
-        """Run one operation under the vault lock, logging a refusal before re-raising it."""
+    def _op(self, op: str, ref: str) -> Iterator[None]:
+        """Run one operation under the vault lock, logging a refusal before re-raising it.
+
+        The index is refreshed *before* the lock is taken: a refresh after a large change (a git pull, a first
+        build) can take long, and writers shouldn't queue behind it. Inside the lock, operations re-read the files
+        they change, so they never act on a stale index row.
+        """
+        with suppress(OSError, sqlite3.Error):
+            self.index.refresh()
         try:
             with vault_lock(self.vault):
                 yield
@@ -306,7 +293,12 @@ class Store:
             lines = list(note.lines)
             head = lines[block.start]
             body = head.rstrip("\r\n")
-            lines[block.start] = f"{body} {marker} {today}:** {now_true}{head[len(body) :] or note.newline}"
+            ending = head[len(body) :] or note.newline
+            added = f" {marker} {today}:** {now_true}"
+            if m := BLOCK_ID.search(body):  # the block ID must stay last on the line, or links to it break
+                lines[block.start] = f"{body[: m.start()]}{added}{body[m.start() :]}{ending}"
+            else:
+                lines[block.start] = f"{body}{added}{ending}"
             _set_updated(note, lines, today)
             shift = 1 if note.fm_close >= 0 and "updated" not in note.fm_keys else 0
             return self._finish(

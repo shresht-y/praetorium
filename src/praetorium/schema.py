@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import tomllib
 from dataclasses import dataclass
+from functools import cached_property
 from importlib import resources
 from pathlib import Path
 
@@ -21,7 +22,7 @@ class Schema:
     def active_statuses(self) -> set[str]:
         return set(self.raw.get("vault", {}).get("active_statuses", ["active"]))
 
-    @property
+    @cached_property  # compiled once; the frozen dataclass still has an instance __dict__ for the cache
     def bullet_pattern(self) -> re.Pattern[str]:
         return re.compile(self.raw.get("bullets", {}).get("start_pattern", r"^\S"))
 
