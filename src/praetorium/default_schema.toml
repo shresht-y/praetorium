@@ -1,0 +1,38 @@
+# Default vault schema. A vault overrides any top-level table with .praetorium/schema.toml.
+# Format: docs/schema.md
+
+[vault]
+skip_dirs = ["Templates", ".obsidian", ".praetorium", ".git", ".trash"]
+active_statuses = ["active"]
+
+[bullets]
+start_pattern = '^(\d{4}-\d{2}-\d{2}|Task \d+):'
+max_words = 60
+superseded_marker = "**Superseded"
+
+[summary]
+max_chars = 200
+
+[types.moc]
+folders = [""]
+headings = []
+
+[types.project]
+folders = ["Projects"]
+headings = ["Summary", "Stack", "Where things live", "Decisions", "Gotchas", "Related"]
+
+[types.digest]
+folders = ["Projects/*"]
+headings = []
+
+[types.knowledge]
+folders = ["Knowledge"]
+headings = ["Gotchas", "How-to", "Reference"]
+
+[types.agent]
+folders = ["Agents"]
+headings = ["Summary", "Responsibilities", "Notes"]
+
+[types.report]
+folders = ["Inbox"]
+headings = ["Report", "Reply"]

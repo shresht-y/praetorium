@@ -1,0 +1,356 @@
+# Plan: Praetorium, the legion's knowledge hub (rev 1, 2026-11-24)
+
+Status: **adopted 2026-11-24**; Phase 1 (contract) has started. The name was chosen from a shortlist checked against
+PyPI, npm and GitHub: a praetorium is the commander's headquarters in a legion camp. The CLI is `praetorium`, with
+`prae` as a short alias.
+
+The owner's goal: a version of Obsidian built for an agent fleet. One hub where you see your agents and what they
+are doing, and a knowledge vault that agents read and write cheaply and safely. It should be Obsidian with what the
+legion needs added, not a clone.
+
+## In one paragraph
+Praetorium is a **local engine** plus a **web UI** over a plain markdown vault. The engine (`praetoriumd`) is the only
+thing that writes the vault and the only way agents read it. It keeps a metadata cache and search index in SQLite,
+hands out write leases, checks every write against the vault schema, keeps a version history, and streams an event
+for every read and write. Agents use it through the `praetorium` CLI (or a thin MCP server). The UI is served by the
+engine: a live graph showing which agent is on which note, agent profiles, logs, the foreman's inbox, a review queue
+and, last, an editor. The files stay plain Obsidian-compatible markdown, so Obsidian keeps working on the same
+vault throughout.
+
+```
+ agents (legion roles)        owner
+   │ praetorium CLI / MCP           │ browser (tailnet)
+   ▼                            ▼
+ ┌─────────────────── praetoriumd (hub host) ───────────────────┐
+ │ metadata cache + index (SQLite: FTS5, links, props)       │
+ │ leases + wait queues · schema checks · version history    │
+ │ event log ──► live stream (SSE) ──► web UI                │
+ └──────────────┬────────────────────────────────────────────┘
+                ▼ atomic writes, file watcher
+         vault (markdown, git repo)  ◄──  Obsidian (optional, same files)
+```
+
+## Where it fits in the legion (plan rev 9)
+| Legion piece | Praetorium piece |
+|---|---|
+| The hub (laptop, WSL): coordinator, foreman, timers | `praetoriumd` runs here, next to the vault clone the `vault` loop already uses |
+| Platform workers (Linux, Windows) | Their agents reach `praetoriumd` over the tailnet with a URL and token, through remote MCP or the CLI. No worker keeps a vault copy or its own Praetorium |
+| Legion state lives in git, so `legion resume --takeover` can move the fleet | The engine pushes the vault to GitHub. A takeover host clones it and starts its own `praetoriumd` |
+| Agent graph: nodes are roles (`plan`, `test`, `build`, `verify`, `live`, `research`, `vault`, `retro`), each run as a fresh agent per task | **A profile per role**, not per run. "Finch" is the `vault` role; each run of it is a session under that profile |
+| The foreman, the only manager agent | The **manager screen** is the foreman's inbox: escalations, reports, your answers |
+| Run records, Grafana, OTel | Praetorium logs vault activity only and links out to run records and Grafana; it doesn't duplicate them |
+| `vault` loop, the only vault writer today | Keeps its job, but writes through `praetorium append` / `supersede` instead of editing files |
+| Guardrail hooks | A new hook stops agents reading or editing vault files directly, so every access shows up and respects leases |
+
+## Principles
+1. **Markdown files are the source of truth.** The index can be deleted and rebuilt from them at any time.
+2. **One engine.** All agent reads and writes go through `praetoriumd`. That is what makes the graph, locks and logs real.
+3. **Limits live in code.** Lease caps, schema rules, review policy: enforced by the engine and covered by tests,
+   never left to prompts (the legion's own rule).
+4. **Obsidian-compatible syntax.** Same wikilinks, block IDs, callouts, embeds and frontmatter, resolved the same
+   way, so the vault opens in Obsidian unchanged.
+5. **Agents read bullets, not notes.** Search returns the smallest unit that answers (bullet or section, 20–110
+   tokens), with its token cost, before anyone reads a whole note (~1,900 tokens on average today).
+6. **Minimal diffs.** A write changes only the bytes it means to. Untouched lines, YAML formatting and comments stay
+   byte-identical, so git diffs and reviews stay readable.
+7. **The engine is standard-library Python 3.11+**, like the legion: `sqlite3` (FTS5), `http.server`, `tomllib`,
+   `hashlib`. It runs wherever the legion runs, with nothing to install but the package. The UI is the only part
+   with a JavaScript toolchain.
+
+## What we take from Obsidian
+Based on a static read of how Obsidian 1.13.7 implements these features. Obsidian's core idea is one
+**metadata cache** (frontmatter, headings, sections, blocks, resolved links) that every view reads. In Praetorium that
+cache lives in the engine, so agents and the UI share it.
+
+| Obsidian feature | How Obsidian does it | What Praetorium does | Phase |
+|---|---|---|---|
+| Wikilink autocomplete | Triggers on an open `[[`; the query after it picks the mode: file, `#` heading, `^` block, `\|` alias. Candidates come from the link cache plus frontmatter aliases; fuzzy matching, recent files first when empty. Picking a block with no ID writes a new ID into the target note | Same trigger and modes, candidates from the engine. Adding a block ID to another note is an engine write that takes a lease, like any other | 5 |
+| Backlinks | Built from **resolved** links, not text matches; unlinked mentions are a separate text search for the title and aliases outside existing links | Same split. A `links` table holds every resolved reference with its position; backlinks are a query. Also shows which agents read or cited the note recently | 2 (engine), 3 (UI) |
+| Live Preview | Still plain markdown in CodeMirror 6. Decorations from the syntax tree replace markup with rendered widgets, except where the cursor or selection overlaps | Same approach on CodeMirror 6. Built last; Obsidian stays the editor until then | 5 |
+| Properties panel | Typed widgets (text, list, number, checkbox, date, tags, aliases) over frontmatter; types stored vault-wide in a config file; saving re-serializes the YAML | Widgets and types come from the vault's machine-readable schema, so the panel also validates. Saves edit only the changed lines instead of re-serializing | 5 |
+| Quick switcher, command palette | Suggestion modals over two registries: files and aliases, and commands. Each command reports whether it's available right now; the last 100 used are remembered | Same, with fleet commands ("show leases", "promote draft", "open agent") | 3 |
+| Search with filters | A real query grammar: words, quotes, regex, `OR`, `-`, parentheses, `path:` `file:` `tag:` `line:` `block:` `section:` `content:` `task:`, `[property:value]`. Results are matches with no ranking | **The same grammar for people and agents**, plus `type:` `repo:` `status:` `agent:`, and **ranked** by BM25 over bullets, sections and notes | 2 |
+| Local graph, color groups | Built from the link cache. Local graph walks N hops with toggles for outgoing, incoming and cross links. Color groups are ordered queries; the first match colors a node | Same model, drawn with sigma.js. Adds **live presence**: nodes glow in an agent's color while read or edited, and edges pulse when an agent walks them | 3 |
+| Hover preview | Reuses the embed system to show the linked note in a popover | Shows the target's summary and the linked section first, the same slices agents get | 3 |
+| Outline | Headings from the cache, nested by level; follows the cursor; headings can be dragged to move sections | Same, with each section's token cost next to its heading | 3 |
+| Rename with link updates | Snapshots how every link resolves **before** the move, then rewrites each reference in place, keeping its syntax, alias and `#`/`^` suffix, frontmatter links included | Same algorithm as an engine operation. It needs leases on every note it touches, and queues if any is held | 2 (engine), 5 (UI) |
+| Callouts, embeds | `> [!type]` with `+`/`-` folding; `![[note#section]]` embeds with a depth limit of 5 | Same syntax and depth limit | 3 (render) |
+| Split panes and tabs | A tree of directional splits holding tab groups; layout saved per workspace | A docking-layout library (dockview) with saved layouts, e.g. graph left and note right | 3 |
+| File recovery, version history | Local snapshots every 5 minutes, kept 7 days, with a diff view; Sync history is a separate paid server feature | **Every write is a version**, attributed to the agent, session and operation, with diff and revert. Per-bullet "who wrote this". No time limit while the vault is small | 2 (engine), 4 (UI) |
+
+Not taken: the plugin marketplace, Sync, Publish, mobile, Canvas (maybe later as the foreman's planning board),
+themes beyond light and dark, Vim mode.
+
+## What Praetorium adds
+- **Leases and wait queues** so agents never overwrite each other or you (details under Engine).
+- **Live presence**: who is reading, editing or waiting on which note, in the graph and the agents list.
+- **Agent profiles** per legion role: name, avatar, color, what it does, who it reports to.
+- **Foreman inbox**: escalations and reports you answer from the hub.
+- **Review queue**: agent edits that need your OK, with diff, accept and revert.
+- **Schema enforcement**: writes that break the vault's rules are refused with a message saying how to fix them.
+- **Token-aware retrieval**: results carry token costs, fit a token budget, and skip what this session has
+  already seen.
+- **Recall inspector**: type a message and see which bullets the per-message recall hook would attach, and why.
+- **Freshness**: superseded bullets dimmed, old notes tinted on the graph, size warnings past ~250 lines.
+
+## Engine design
+
+### Parsing and the metadata cache
+For each markdown file the parser extracts:
+- **frontmatter**: a restricted YAML subset (scalars, inline lists `[a, b]`, block lists, quoted strings), with
+  the line span of every key, so edits can be line-level;
+- **headings** with levels and line ranges, giving **sections**;
+- **blocks**: list items and paragraphs, with block IDs (`^b-7f3a`) when present;
+- **links**: `[[target#heading^block|alias]]`, `![[…]]` embeds, markdown links, and links inside frontmatter
+  values, each with its exact position;
+- **tags**, **callouts**, and **code fences** with their language.
+
+Unknown YAML constructs are kept as text and never rewritten. The parser has golden-file tests, and a round-trip
+test checks that every byte outside an edited range is unchanged.
+
+**Link resolution** matches Obsidian's: a path from the vault root (with or without `.md`), then relative to the
+source note's folder, then a unique basename match, with the shortest path winning ties. Unresolved links are kept
+as their own graph nodes. A fixture set checks Praetorium against cases resolved by hand in Obsidian.
+
+**Note identity:** each note gets a stable `id` in its frontmatter (added when a note is created; existing notes
+get it in a one-time migration). Leases, history and graph keys use the `id`, so a rename breaks nothing.
+
+### Storage (one SQLite file, WAL mode, in `.praetorium/` inside the vault, git-ignored)
+- `notes` (id, path, title, type, status, summary, updated, hash, tokens), `sections`, `blocks`, `links`, `tags`,
+  `props`;
+- FTS5 tables for notes, sections and blocks, with field weights (title and aliases highest, then summary, then body);
+- `versions` (note id, content hash, blob, agent, session, op, time), `leases`, `waits`, `events`;
+- the whole index rebuilds from files in well under a second at today's size.
+
+A file watcher (polling modification times, about once a second) picks up edits made outside the engine, such as
+Obsidian or a git pull. It reindexes the file and records an `external_change` event.
+
+### Search and reads
+```
+praetorium search "<query>" [--unit bullet|section|note] [--limit 8] [--budget 1500] [--json]
+praetorium read <id-or-path>[#section|^block] [--tier summary|section|full] [--wait 30s]
+praetorium neighbors <id> [--hops 1] [--in] [--out]
+praetorium backlinks <id> [--unlinked]
+```
+- The query uses the Obsidian grammar above, plus `type:` `repo:` `status:` `agent:`.
+- Results are bullets by default, each with its breadcrumb (`note › section`), block ID, score and token cost.
+- `--budget` packs results up to a token budget.
+- The session (`PRAETORIUM_SESSION`) remembers what it has been given, and doesn't repeat it unless asked.
+- `--tier summary` returns the frontmatter summary, aliases and the outline with a token cost per section (~60–150
+  tokens), which is enough to decide what to open.
+- Embeddings are out of scope for v1. They come later behind a flag once word-mismatch misses show up in the eval.
+
+### Writes
+Every write is one engine operation:
+
+| Operation | What it does | Lease | Review |
+|---|---|---|---|
+| `append` | Adds a dated bullet under a section and gives it a block ID | taken and released automatically | no |
+| `supersede` | Appends ` **Superseded YYYY-MM-DD:** …` to a bullet; never deletes | automatic | no |
+| `set-props` | Changes frontmatter keys, editing only those lines; bumps `updated` | automatic | no |
+| `replace-section` | Rewrites one section | must already hold one, plus `--if-match <hash>` | yes |
+| `create` | New note from a template, schema-checked, with an `id` | none | yes, unless it's a draft |
+| `rename` | Moves a note and rewrites every link to it (Obsidian's algorithm) | on every affected note | yes |
+| `draft` | New note in `Inbox/drafts/`, promoted by you | none | promotion is the review |
+
+Every operation:
+1. checks the result against the vault schema (folder matches `type`, summary ≤ 200 characters, fixed headings,
+   bullets start with a date or task ID) and refuses it with a fix-it message if it fails;
+2. writes atomically (temp file, then `os.replace`, retried briefly because Windows refuses while another program
+   holds the file);
+3. stores a version, records an event and reindexes the file.
+
+The review policy is a table in code with tests, not a prompt.
+
+**Git:** the engine is the only thing that commits the vault.
+- It commits in batches: every few minutes, with a message listing the notes and agents.
+- It pushes to the vault's GitHub remote, which serves as the backup and the way a takeover host gets the vault.
+- It pulls on a timer.
+- A merge conflict stops auto-commit and shows up in the UI.
+
+This replaces the `vault` loop's own commits. Agents never push the vault themselves: a push by each agent would
+bypass the locks, presence and schema checks and turn every concurrent edit into a merge conflict.
+
+### Leases
+- **Write leases only.** Reads never take one and never wait unless asked.
+- **Scope:** a note, a section or a block. A note lease conflicts with any lease inside that note.
+- **Expiry:** 120 seconds by default (600 at most), renewed while working, so a crashed agent frees its notes.
+- **Queue:** writers wait first-in, first-out per target. This is the "1 waiting" in the UI.
+- **Caps** (in code, tested): at most 3 leases per session, and a wait gives up after its timeout. Together these
+  rule out deadlocks.
+- **Reads during an edit** return the last saved version with a notice ("being edited by Finch since 14:02").
+  `--wait` blocks until the lease is released, and shows the agent as "Waiting for access".
+- **You win.** Your edits in the hub take an owner lease, which can break an agent's lease. The agent's next write
+  then fails its hash check, and it re-reads.
+- **Edits in Obsidian or arriving by git pull** aren't leased. They change the hash, so any agent write based on
+  the old version is refused.
+
+### Events and presence
+- Event kinds: `search`, `read`, `neighbors`, `lease`, `wait`, `release`, `expire`, `write`, `external_change`,
+  `rename`, `conflict`.
+- Each event carries the agent, role, session, note, section or block, and details.
+- `GET /events` streams them (server-sent events). The UI derives presence from them: an agent's latest event
+  within ~20 seconds decides its state (reading, editing or waiting) and its node.
+- Events are kept 30 days.
+
+### Identity, hosts and access
+- Legion sets these when it launches an agent:
+  - `PRAETORIUM_URL` and `PRAETORIUM_TOKEN`;
+  - `PRAETORIUM_AGENT`: the profile name, e.g. `Finch`;
+  - `PRAETORIUM_ROLE`: e.g. `vault`;
+  - `PRAETORIUM_SESSION`: the run, i.e. task and iteration.
+- Anything without them, such as your own Claude sessions, shows up as `guest:<session>`.
+- `praetoriumd` listens on localhost and the tailnet address only, and requires the token. The browser UI asks for it
+  once and keeps it in a cookie.
+- **When the engine is down:**
+  - the CLI falls back to **direct mode**: the same library, reading files in-process, read-only;
+  - writes fail with a clear message rather than bypassing the engine;
+  - direct mode also gives tests and first-time setup a way to run without a daemon.
+
+### Interfaces
+- **HTTP JSON API**, which the CLI, the MCP server and the UI all use:
+  - reading: `/search`, `/notes/{id}`, `/notes/{id}/neighbors`, `/backlinks`, `/graph`, `/agents`;
+  - writing: `/ops/*`, `/leases`;
+  - live and history: `/events`, `/versions`.
+- **CLI** `praetorium`: the primary agent interface. It needs no tool schemas in context and prints compact text or
+  `--json`.
+- **Remote MCP** at `/mcp` on the engine (MCP's streamable HTTP transport, standard library):
+  - this is the default way agents on other machines connect: legion adds the URL and token to each agent's MCP
+    config, and nothing gets installed on the worker;
+  - its tools mirror the CLI one to one;
+  - `praetorium mcp` also runs a local stdio bridge to the same tools, for clients that can't reach HTTP MCP.
+- **Recall hook:** the existing per-message recall script calls `/search` with the bullet unit, so recall and
+  agent search share one index and one tuning.
+
+## UI design
+- **Stack:**
+  - Vite, React and TypeScript;
+  - CodeMirror 6 for the editor, with nested-language highlighting so code blocks work while editing;
+  - sigma.js with graphology for the graph (WebGL, with the force layout in a worker);
+  - dockview for tabs and splits;
+  - markdown-it with wikilink, callout and embed plugins, and Shiki for code in the reading view.
+- The engine serves the built UI.
+- A desktop wrapper (Tauri) can come later and adds nothing the browser lacks.
+- **Screens**, matching the concept art's left rail:
+
+| Screen | Contents |
+|---|---|
+| **Live graph** | The vault graph with filters, color groups and local-graph mode. Live presence on nodes and edges. Side panel: each agent with its state and note, and the selected note's lease and queue |
+| **Search** | The query box with the grammar, results as bullets with breadcrumbs and token costs, and the "what an agent would get" toggle. The recall inspector lives here |
+| **Notes** | Reading view first (rendered markdown, backlinks, outline, hover preview, properties shown read-only); the editor in Phase 4 |
+| **Agents** | Profiles (avatar, color, role, what it does, who it reports to), the current activity and lease for each, its recent sessions and edits. The role graph with handoff edges, drawn from legion's graph definition |
+| **Inbox** (manager) | The foreman's reports and escalations, your replies, drafts waiting for promotion, and edits waiting for review, with diffs |
+| **Logs** | Vault events, filterable by agent, note and kind, with links out to legion run records and Grafana |
+
+## Profiles and the foreman inbox (vault conventions)
+- **`Agents/<Name>.md`**, one per legion role:
+  - frontmatter: `type: agent`, `role: vault`, `reports_to: "[[<Foreman name>]]"`, `color`,
+    `avatar: Agents/avatars/<name>.png`, `summary`;
+  - body: what the role does, and a link to its loop template;
+  - agents can read their own profile, and `reports_to` appears as a graph edge.
+- **`Inbox/<date>-<slug>.md`** for the foreman's reports and escalations:
+  - frontmatter: `type: report`, `from: "[[<Foreman name>]]"`, `status: open | answered | closed`, `asks`, and
+    `options` when there's a decision to make;
+  - your reply is appended under `## Reply` and recorded as an event;
+  - legion's waiting-for-decision state reads answered reports through `praetorium inbox --answered`;
+  - Telegram and Remote Control stay as the notification channels.
+- Both new `type`s and folders are added to the vault's `Schema.md` and its machine-readable twin
+  (`.praetorium/schema.toml`).
+
+## Changes on the legion side (wire-legion)
+1. Launch sets the `PRAETORIUM_*` variables for every legionnaire.
+2. A guardrail hook (standard library, reads hook JSON on stdin, like the others) denies Read, Edit, Write, Grep
+   and shell access to the vault path, with a message pointing at `praetorium search` and `praetorium read`.
+3. The `vault` loop template switches to `praetorium append` and `praetorium supersede`, and stops committing.
+4. The foreman writes reports and escalations with `praetorium create --type report`, and reads answers back.
+5. `legion doctor` checks that `praetoriumd` is reachable and that the token works.
+6. Legion exports its agent graph definition (roles and handoffs) as JSON for the Agents screen.
+
+## Repo layout
+```
+praetorium/
+  src/praetorium/        parse, frontmatter, links, index, query (grammar), search, store (ops), leases,
+                     events, history, schema, gitsync, server, client, cli, mcp
+  src/praetorium/ui_dist/  built UI, packaged so `uv tool install` ships everything
+  ui/                Vite + React + TypeScript source
+  tests/             unit, round-trip, concurrency, Obsidian-compatibility fixtures
+  eval/              retrieval queries with expected bullets; CI fails on regressions
+  docs/
+```
+
+## Phases
+Each phase ends with a check on the real legion, not just tests.
+
+1. **Contract.**
+   - Create the repo and move this plan into it.
+   - Write the HTTP and CLI specs, the event schema, and `schema.toml` for the current vault.
+   - Ship `praetorium` in direct mode with `search`, `read`, `append` and `supersede`, writes guarded by a file lock.
+     Once the engine exists (Phase 2), direct mode becomes the read-only fallback described under Engine.
+   - Legion: `PRAETORIUM_*` at launch; the `vault` loop uses the CLI.
+   - **Done when** a real `vault` loop run writes its bullets through `praetorium`.
+2. **Engine.**
+   - Build the parser, cache, index, link resolution, query grammar and ranked search, read tiers, every write
+     operation with schema checks and history, leases, events, git sync, HTTP server, MCP server, and the recall
+     hook on `/search`.
+   - Migrations add note `id`s and block IDs, each run only after you approve it.
+   - Legion: the guardrail hook goes live.
+   - **Done when:**
+     - the retrieval eval matches or beats today's recall tests (18 of 18 intended hits, 0 of 5 false attaches),
+       with the median answer under 200 tokens;
+     - 8 processes making 50 appends each lose nothing and leave no invalid note;
+     - lease expiry and queue order pass under test;
+     - the Obsidian fixtures resolve and rename identically.
+3. **Hub UI, watch mode.**
+   - Build the app shell, live graph with presence, search, the reading view (backlinks, outline, hover preview,
+     callouts, embeds), quick switcher, command palette, split panes, the Agents list (read-only), and Logs.
+   - **Done when** you can watch a real legion run move through the vault, live.
+4. **Fleet screens.**
+   - Profile editing (avatar, color, reports-to), the foreman inbox wired to legion's decision state, the review
+     queue with diff, accept and revert, per-bullet history, and saved views (drafts, stale notes, superseded
+     bullets).
+   - **Done when** you answer a real escalation and revert a real agent edit from the hub.
+5. **Editor.**
+   - CodeMirror 6 source mode, then Live Preview; wikilink autocomplete; the properties panel; code blocks; rename
+     with link updates from the UI; owner leases.
+   - **Done when** you go a week without opening Obsidian.
+6. **Later.** Hybrid search with embeddings (when the eval shows word-mismatch misses), the Tauri wrapper, Canvas,
+   OTel export to legion's Grafana, more than one vault.
+
+## Testing
+- **Engine:** pytest, standard library only, like the legion. Golden files for the parser; round-trip byte checks;
+  multi-process concurrency tests; lease timing with an injectable clock.
+- **Obsidian compatibility:** a fixture vault with link, rename, callout and embed cases whose expected results
+  were checked by hand in Obsidian.
+- **Retrieval eval:** queries, each with the bullet that should come first, plus queries that should return nothing.
+  It runs in CI and reports hit@1 and tokens per answer.
+- **UI:** Playwright smoke tests driven by a recorded event stream, so the graph and presence can be tested without
+  live agents.
+
+## Risks
+| Risk | Mitigation |
+|---|---|
+| Live Preview is a large job | It's the last phase; Obsidian stays the editor until it's done |
+| Link resolution drifts from Obsidian's | Compatibility fixtures in CI; the vault must keep opening cleanly in Obsidian |
+| YAML edge cases | A restricted subset; anything unknown is kept as text and never rewritten |
+| The engine as a single point of failure | Read-only direct mode when it's down; it runs as a user service with restart; the index rebuilds from files |
+| You edit in Obsidian on the desktop while agents write on the hub | Git sync with hash checks catches it; the hub UI becomes the main editor over time |
+| Scope creep in the UI | The phase exit checks; the fleet relies on the engine only, never on the UI |
+
+## Owner decisions
+Settled 2026-11-24:
+- **Name:** Praetorium. Open-sourcing comes later, so the repo stays free of personal details from the start, like
+  the legion.
+- **One engine on the manager's host, reached remotely:** agents on every machine call it through remote MCP (or
+  the CLI). Only the engine commits, and it pushes the vault to GitHub. The rejected alternative was each agent
+  pushing to the vault repo itself.
+
+Defaults in use until the owner says otherwise:
+- **Engine host:** the hub (laptop, WSL), next to the `vault` loop's clone.
+- **UI stack:** React.
+
+Still open:
+1. **Who writes:** do roles other than `vault` get `append` and `supersede` directly, or only drafts?
+2. **Migrations:** add a stable `id` to every note and block IDs to every bullet. Each is a one-time write across
+   the whole vault.
+3. **Editing on the desktop:** keep using Obsidian through git sync until Phase 5, or move to the hub UI as soon as
+   Phase 3 lands?
