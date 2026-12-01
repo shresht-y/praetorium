@@ -1,0 +1,1077 @@
+"""`praetoriumd`: the engine, serving the HTTP JSON API in docs/http-api.md. Standard library only.
+
+- **Threads.** Each listener accepts connections and hands them to one shared pool of worker threads, at most
+  `MAX_CONNECTIONS` at a time; a connection beyond that gets `503` at once (`Refuser`). Each worker thread keeps
+  its own `Api` (one index connection), reused across requests. Writes are serialized by the vault's OS write
+  lock, as they are between processes, so threads need no lock of their own.
+- **Identity.** Each request runs as the agent named by its `X-Praetorium-*` headers (`identity.acting_as`);
+  without them it is a guest.
+- **Access.** Every request needs `Authorization: Bearer <token>`, checked against the token file (`tokens.py`)
+  before its body is read. The engine listens on loopback and Tailscale addresses only (`check_listen`).
+- **Holding a worker.** A request's line and headers must arrive within `IDLE_TIMEOUT_S`, and its body within a
+  deadline scaled to its size, however slowly the bytes trickle in (`_Deadline`); one tailnet address holds at
+  most `MAX_PER_PEER` workers at once. So nobody can keep the pool busy without a token.
+"""
+
+from __future__ import annotations
+
+import argparse
+import io
+import ipaddress
+import json
+import queue
+import select
+import selectors
+import signal
+import sqlite3
+import sys
+import threading
+import time
+import traceback
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from socket import AF_INET, AF_INET6, MSG_PEEK, SHUT_WR, socket
+from typing import Any
+from urllib.parse import parse_qs, unquote, urlsplit
+
+from praetorium import __version__
+from praetorium.api import TIERS, Api
+from praetorium.errors import LeaseHeld, LockTimeout, UsageError, WaitCancelled, WriteRefused
+from praetorium.history import History
+from praetorium.identity import acting_as, checked, make
+from praetorium.leases import DEFAULT_TTL_S, MAX_WAIT_S, cancellable, lease_ref
+from praetorium.schema import schema_stamp
+from praetorium.search import UNITS
+from praetorium.stream import MAX_STREAMS, PAGE, Broadcaster, StreamsFull, Subscription
+from praetorium.tokens import TokenStore, default_path
+from praetorium.vault import AmbiguousNote, split_ref
+from praetorium.watcher import INTERVAL_S, Watcher
+
+DEFAULT_PORT = 7341
+MAX_CONNECTIONS = 64  # worker threads, and so connections served at once; beyond it a connection gets 503
+MAX_BODY = 1_000_000  # bytes in a request body
+DRAIN_LIMIT = 8 * MAX_BODY  # a larger body is not read at all: the connection is closed on it
+IDLE_TIMEOUT_S = 15.0  # a request's line and headers must have arrived this long after the worker began waiting
+BODY_FLOOR_S = 10.0  # a body gets at least this long to arrive once its headers have
+BODY_RATE = 16_384  # bytes a second: a larger body gets longer, at this rate
+MAX_PER_PEER = 16  # connections served at once for one tailnet address; loopback shares the whole pool
+UNAUTH_DRAIN = 65_536  # bytes of a body read out (and discarded) to answer 401; a larger one closes the connection
+MAX_ID_LEN = 128  # characters in an identity header
+LINGER_S = 2.0  # a refused connection is kept open this long at most, to read out the client's request
+MAX_LINGERING = 256  # refused connections kept open at once; beyond it they are closed straight after the 503
+HEARTBEAT_S = 10.0  # an idle event stream sends a comment this often, so proxies and clients keep it open
+# Where the engine may listen: this machine, and the tailnet (Tailscale's CGNAT range and its IPv6 prefix).
+ALLOWED_NETS = (
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("100.64.0.0/10"),
+    ipaddress.ip_network("fd7a:115c:a1e0::/48"),
+)
+
+
+class HttpError(Exception):
+    def __init__(self, status: int, code: str, message: str, **extra: Any):
+        super().__init__(message)
+        self.status, self.code, self.extra = status, code, extra
+
+
+def check_listen(host: str) -> str:
+    """The address to bind for `host`, which must be a loopback or Tailscale address. Wildcards and LAN or
+    public addresses are refused: the engine must never be reachable from outside this machine and the tailnet."""
+    name = host.strip().strip("[]")
+    if name.lower() == "localhost":
+        return "127.0.0.1"
+    try:
+        addr = ipaddress.ip_address(name)
+    except ValueError:
+        raise UsageError(f"--listen takes an IP address or localhost, not '{host}'.") from None
+    if addr.is_unspecified or not any(addr in net for net in ALLOWED_NETS):
+        raise UsageError(
+            f"Refusing to listen on {addr}: praetoriumd listens only on loopback (127.0.0.1, ::1) and Tailscale "
+            "addresses (100.64.0.0/10, fd7a:115c:a1e0::/48). Find this machine's with `tailscale ip`."
+        )
+    return str(addr)
+
+
+def parse_listen(spec: str, port: int) -> tuple[str, int]:
+    """`HOST`, `HOST:PORT` or `[V6]:PORT` -> (checked host, port)."""
+    spec = spec.strip()
+    if spec.startswith("["):
+        host, _, rest = spec[1:].partition("]")
+        rest = rest.removeprefix(":")
+    elif spec.count(":") == 1:
+        host, _, rest = spec.partition(":")
+    else:  # an IPv4 address or localhost without a port, or a bare IPv6 address
+        host, rest = spec, ""
+    if rest:
+        try:
+            port = int(rest)
+        except ValueError:
+            raise UsageError(f"Bad port in --listen {spec}.") from None
+    return check_listen(host), port
+
+
+# --- error mapping ---------------------------------------------------------------------------------------------
+def error_for(exc: BaseException) -> HttpError:
+    """The HTTP error for an exception from an operation (docs/http-api.md, "Errors")."""
+    if isinstance(exc, HttpError):
+        return exc
+    if isinstance(exc, LeaseHeld):
+        status, code = (504, "timeout") if exc.waited > 0 else (423, "lease_held")
+        return HttpError(status, code, str(exc), holders=exc.holders, queued=exc.queued, waited=round(exc.waited, 1))
+    if isinstance(exc, LockTimeout):
+        return HttpError(503, "busy", str(exc))
+    if isinstance(exc, WaitCancelled):
+        return HttpError(503, "cancelled", str(exc))
+    if isinstance(exc, WriteRefused):
+        return HttpError(409, "refused", str(exc))
+    if isinstance(exc, AmbiguousNote):
+        return HttpError(400, "ambiguous", str(exc), candidates=exc.candidates)
+    if isinstance(exc, LookupError):
+        return HttpError(404, "not_found", str(exc.args[0]) if exc.args else "Not found.")
+    if isinstance(exc, (UsageError, ValueError)):
+        return HttpError(400, "usage", str(exc))
+    if isinstance(exc, sqlite3.OperationalError):
+        return HttpError(503, "busy", f"The vault's database is busy ({exc}). Try again shortly.")
+    return HttpError(500, "internal", "The engine hit an unexpected error; its log has the details.")
+
+
+# --- request parameters ----------------------------------------------------------------------------------------
+@dataclass
+class Request:
+    method: str
+    parts: list[str]  # decoded path segments
+    query: dict[str, str]
+    body: dict[str, Any]
+
+    def q(self, name: str, default: str | None = None) -> str | None:
+        return self.query.get(name, default)
+
+    def flag(self, name: str) -> bool:
+        raw = self.query.get(name)
+        if raw is None:
+            return False
+        if raw.lower() in ("", "1", "true", "yes"):
+            return True
+        if raw.lower() in ("0", "false", "no"):
+            return False
+        raise UsageError(f"'{name}' is a flag: 1 or 0.")
+
+    def num(self, name: str, default: float, lo: float, hi: float, *, src: str = "query") -> float:
+        raw = self.body.get(name) if src == "body" else self.query.get(name)
+        if raw is None or raw == "":
+            return default
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            raise UsageError(f"'{name}' must be a number.") from None
+        if not lo <= value <= hi:
+            raise UsageError(f"'{name}' must be between {lo:g} and {hi:g}.")
+        return value
+
+    def int(self, name: str, default: int, lo: int, hi: int) -> int:
+        value = self.num(name, default, lo, hi)
+        if value != int(value):
+            raise UsageError(f"'{name}' must be a whole number.")
+        return int(value)
+
+    def text(self, name: str, *, required: bool = True) -> str | None:
+        value = self.body.get(name)
+        if value is None:
+            if required:
+                raise UsageError(f"The body needs '{name}'.")
+            return None
+        if not isinstance(value, str):
+            raise UsageError(f"'{name}' must be a string.")
+        return value
+
+    def wait(self, src: str = "query") -> float:
+        return self.num("wait", 0.0, 0.0, MAX_WAIT_S, src=src)
+
+    def note(self) -> str:
+        """The note a `/notes/{note}…` or `/versions/{note}…` request addresses: `path=` wins over the segment."""
+        ref = self.query.get("path") or (self.parts[1] if len(self.parts) > 1 else "")
+        if not ref:
+            raise UsageError("Name the note: /notes/{id} or ?path=Folder/Note.md.")
+        return ref
+
+
+def _props(value: Any, name: str = "props") -> dict:
+    if value is None:
+        return {}
+    if not isinstance(value, dict) or not all(
+        v is None or isinstance(v, str) or (isinstance(v, list) and all(isinstance(x, str) for x in v))
+        for v in value.values()
+    ):
+        raise UsageError(f"'{name}' must be an object of strings, string lists or null.")
+    return value
+
+
+# --- routes ----------------------------------------------------------------------------------------------------
+def r_search(api: Api, r: Request) -> dict:
+    unit = r.q("unit", "bullet") or "bullet"
+    if unit not in UNITS:
+        raise UsageError(f"unit must be one of {', '.join(UNITS)}.")
+    budget = r.q("budget")
+    return api.search(
+        r.q("q") or "",
+        unit=unit,
+        limit=r.int("limit", 8, 1, 200),
+        budget=int(r.num("budget", 0, 1, 1_000_000)) if budget else None,
+        include_all=r.flag("all"),
+    )
+
+
+def r_note(api: Api, r: Request) -> dict:
+    ref = r.note()
+    tier = r.q("tier")
+    if tier is not None and tier not in TIERS:
+        raise UsageError(f"tier must be one of {', '.join(TIERS)}.")
+    if block := r.q("block"):
+        ref = f"{ref}#^{block.lstrip('^')}"
+    elif section := r.q("section"):
+        ref = f"{ref}#{section}"
+    return api.read(ref, tier=tier, wait=r.wait())
+
+
+def r_neighbors(api: Api, r: Request) -> dict:
+    return api.neighbors(
+        r.note(),
+        hops=r.int("hops", 1, 1, 5),
+        inbound=r.flag("in"),
+        outbound=r.flag("out"),
+        limit=r.int("limit", 50, 1, 5000),
+    )
+
+
+def r_backlinks(api: Api, r: Request) -> dict:
+    return api.backlinks(r.note(), unlinked=r.flag("unlinked"))
+
+
+def r_graph(api: Api, r: Request) -> dict:
+    return api.graph(local=r.q("local") or None, hops=r.int("hops", 1, 1, 5))
+
+
+def r_agents(api: Api, r: Request) -> dict:
+    return api.agents()
+
+
+def r_versions(api: Api, r: Request) -> dict:
+    if len(r.parts) == 3:
+        return api.version_text(r.note(), r.parts[2])
+    return api.versions(r.note(), limit=r.int("limit", 20, 1, 1000))
+
+
+def r_events(api: Api, r: Request) -> dict:
+    return api.events(
+        agent=r.q("agent"), note=r.q("note"), kind=r.q("kind"), since=r.q("since"), limit=r.int("limit", 50, 1, 5000)
+    )
+
+
+def r_leases(api: Api, r: Request) -> dict:
+    return api.leases(r.q("note"))
+
+
+def r_append(api: Api, r: Request) -> dict:
+    return api.append(
+        r.text("note") or "",
+        r.text("section") or "",
+        r.text("text") or "",
+        if_match=r.text("if_match", required=False),
+        wait=r.wait("body"),
+    )
+
+
+def r_supersede(api: Api, r: Request) -> dict:
+    if r.body.get("block") is not None:
+        raise UsageError("supersede by 'block' is not supported yet; give 'match', text from the one bullet.")
+    return api.supersede(
+        r.text("note") or "",
+        r.text("match") or "",
+        r.text("text") or "",
+        if_match=r.text("if_match", required=False),
+        wait=r.wait("body"),
+    )
+
+
+def r_set_props(api: Api, r: Request) -> dict:
+    props = _props(r.body.get("props"))
+    if not props:
+        raise UsageError("The body needs 'props': the keys to set (null removes one).")
+    return api.set_props(r.text("note") or "", props, if_match=r.text("if_match", required=False), wait=r.wait("body"))
+
+
+def r_replace_section(api: Api, r: Request) -> dict:
+    note, section = r.text("note") or "", r.text("section") or ""
+    if_match = r.text("if_match", required=False)
+    if not if_match:
+        raise UsageError("replace-section needs 'if_match': the section_hash from your last read of the section.")
+    return api.write_section(
+        f"{note}#{section}", r.text("body") or "", if_match=if_match, lease=r.text("lease", required=False)
+    )
+
+
+def _create(api: Api, r: Request, draft: bool) -> dict:
+    props = {k: v for k, v in _props(r.body.get("props")).items() if v is not None}
+    return api.create(
+        r.text("type") or "",
+        r.text("title") or "",
+        props=props,
+        body=r.text("body", required=False),
+        folder=r.text("folder", required=False),
+        draft=draft,
+    )
+
+
+def r_create(api: Api, r: Request) -> dict:
+    return _create(api, r, draft=False)
+
+
+def r_draft(api: Api, r: Request) -> dict:
+    return _create(api, r, draft=True)
+
+
+def r_rename(api: Api, r: Request) -> dict:
+    return api.rename(r.text("note") or "", r.text("path") or "", wait=r.wait("body"))
+
+
+def r_lease(api: Api, r: Request) -> dict:
+    ref = r.text("note") or ""
+    if block := r.text("block", required=False):
+        ref = f"{ref}#^{block.lstrip('^')}"
+    elif section := r.text("section", required=False):
+        ref = f"{ref}#{section}"
+    return api.lease(ref, ttl=r.num("ttl", DEFAULT_TTL_S, 0, 1e9, src="body"), wait=r.wait("body"))
+
+
+def r_renew(api: Api, r: Request) -> dict:
+    return api.renew(r.parts[1], ttl=r.num("ttl", DEFAULT_TTL_S, 0, 1e9, src="body"))
+
+
+def r_release(api: Api, r: Request) -> dict:
+    return api.release(r.parts[1])
+
+
+Route = Callable[[Api, Request], dict]
+# (method, path pattern, handler, status on success). `*` matches one segment.
+ROUTES: list[tuple[str, tuple[str, ...], Route, int]] = [
+    ("GET", ("search",), r_search, 200),
+    ("GET", ("notes",), r_note, 200),
+    ("GET", ("notes", "*"), r_note, 200),
+    ("GET", ("notes", "*", "neighbors"), r_neighbors, 200),
+    ("GET", ("notes", "*", "backlinks"), r_backlinks, 200),
+    ("GET", ("graph",), r_graph, 200),
+    ("GET", ("agents",), r_agents, 200),
+    ("GET", ("versions", "*"), r_versions, 200),
+    ("GET", ("versions", "*", "*"), r_versions, 200),
+    ("GET", ("events",), r_events, 200),
+    ("GET", ("leases",), r_leases, 200),
+    ("POST", ("ops", "append"), r_append, 200),
+    ("POST", ("ops", "supersede"), r_supersede, 200),
+    ("POST", ("ops", "set-props"), r_set_props, 200),
+    ("POST", ("ops", "replace-section"), r_replace_section, 200),
+    ("POST", ("ops", "create"), r_create, 201),
+    ("POST", ("ops", "draft"), r_draft, 201),
+    ("POST", ("ops", "rename"), r_rename, 200),
+    ("POST", ("leases",), r_lease, 201),
+    ("POST", ("leases", "*", "renew"), r_renew, 200),
+    ("DELETE", ("leases", "*"), r_release, 200),
+]
+
+
+def match(method: str, parts: list[str]) -> tuple[Route, int]:
+    shape_found = False
+    for m, pattern, handler, status in ROUTES:
+        if len(pattern) == len(parts) and all(p in ("*", s) for p, s in zip(pattern, parts, strict=True)):
+            if m == method:
+                return handler, status
+            shape_found = True
+    if shape_found:
+        raise HttpError(405, "method_not_allowed", f"{method} isn't allowed on /{'/'.join(parts)}.")
+    raise HttpError(404, "not_found", f"No such endpoint: /{'/'.join(parts)}. See docs/http-api.md.")
+
+
+# --- the engine ------------------------------------------------------------------------------------------------
+class Engine:
+    """What every listener shares: the vault, the tokens, the worker pool and its connection slots."""
+
+    def __init__(
+        self,
+        vault: Path,
+        tokens: TokenStore,
+        *,
+        max_connections: int = MAX_CONNECTIONS,
+        max_streams: int = MAX_STREAMS,
+        max_per_peer: int = MAX_PER_PEER,
+        watch_interval: float = INTERVAL_S,
+        quiet: bool = False,
+    ):
+        self.vault = vault
+        self.tokens = tokens
+        self.quiet = quiet
+        self.stopping = threading.Event()  # ends event streams and cancels waits
+        self.events = Broadcaster(vault, max_streams=max_streams)
+        self.watcher = Watcher(vault, interval=watch_interval, log=self.log)
+        self.slots = threading.BoundedSemaphore(max_connections)
+        self.max_per_peer = max_per_peer
+        self._peers: dict[str, int] = {}  # tailnet address -> connections it holds now
+        self._peers_lock = threading.Lock()
+        self.pool = ThreadPoolExecutor(max_workers=max_connections, thread_name_prefix="praetoriumd")
+        self.refuser = Refuser(log=self.log)
+        self._local = threading.local()
+        self._apis: list[Api] = []
+        self._apis_lock = threading.Lock()
+
+    def api(self) -> Api:
+        """This worker thread's `Api`, opened on its first request and kept for the next, until the vault's schema
+        file changes: then it is opened again, so the engine enforces the schema a direct-mode command would."""
+        api: Api | None = getattr(self._local, "api", None)
+        stamp = schema_stamp(self.vault)
+        if api is not None and self._local.stamp != stamp:
+            with self._apis_lock:
+                self._apis.remove(api)
+            api.close()
+            api = None
+        if api is None:
+            api = Api(self.vault)
+            self._local.api, self._local.stamp = api, stamp
+            with self._apis_lock:
+                self._apis.append(api)
+        return api
+
+    def take_peer(self, host: str) -> bool:
+        """Count a connection from `host` against its cap: False, and nothing counted, if it is at the cap."""
+        if not peer_capped(host):
+            return True
+        with self._peers_lock:
+            if self._peers.get(host, 0) >= self.max_per_peer:
+                return False
+            self._peers[host] = self._peers.get(host, 0) + 1
+            return True
+
+    def drop_peer(self, host: str) -> None:
+        if not peer_capped(host):
+            return
+        with self._peers_lock:
+            left = self._peers.get(host, 0) - 1
+            if left > 0:
+                self._peers[host] = left
+            else:
+                self._peers.pop(host, None)
+
+    def close(self) -> None:
+        self.stopping.set()
+        self.watcher.stop()
+        self.events.stop()
+        self.pool.shutdown(wait=True, cancel_futures=True)
+        self.refuser.stop()
+        with self._apis_lock:
+            for api in self._apis:
+                api.close()
+            self._apis.clear()
+
+    def log(self, line: str) -> None:
+        if not self.quiet:
+            ts = datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+            print(f"{ts} {line}", file=sys.stderr, flush=True)
+
+
+class _Deadline(io.RawIOBase):
+    """The reading end of a connection, with a deadline. Each read waits only for the time left until `until`, so a
+    client trickling a byte at a time can't keep a request open past it (a socket timeout alone applies per read,
+    and every byte restarts it)."""
+
+    def __init__(self, sock: socket, timeout: float):
+        self.sock, self.timeout = sock, timeout  # `timeout`: the socket's own, put back after each read (for writes)
+        self.until = time.monotonic() + timeout
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: Any) -> int:
+        left = self.until - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("the request took too long to arrive")
+        self.sock.settimeout(left)
+        try:
+            return self.sock.recv_into(buffer)
+        finally:
+            with suppress(OSError):
+                self.sock.settimeout(self.timeout)
+
+
+def peer_capped(host: str) -> bool:
+    """Whether `MAX_PER_PEER` applies to a client address: to all but loopback, where a local fleet shares one
+    address (and a local process could stop the engine anyway)."""
+    try:
+        return not ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return True
+
+
+def _busy_response() -> bytes:
+    body = json.dumps({"error": "busy", "message": "The engine is serving its maximum of connections. Retry shortly."})
+    head = (
+        "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nRetry-After: 1\r\n"
+        f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n"
+    )
+    return (head + body).encode()
+
+
+class Refuser:
+    """Answers connections over the cap with `503 busy`, then keeps each one open until the client closes it.
+
+    The 503 goes out as soon as the connection is accepted, usually before the request arrives. Closing the socket
+    then would make the OS answer the late request with a reset, and on Windows a reset destroys the 503 the client
+    already holds (WinError 10053) instead of letting it read it. So the engine half-closes (the client sees the
+    end of the answer) and reads and discards what arrives until the client closes, at most `LINGER_S`. One thread
+    watches every such socket, so a silent client delays no other refusal. It outlives any error: on one it closes
+    what it holds (those clients may see a reset) and carries on.
+    """
+
+    def __init__(
+        self, *, linger: float = LINGER_S, limit: int = MAX_LINGERING, log: Callable[[str], None] | None = None
+    ):
+        self.linger, self.limit = linger, limit
+        self.log = log or (lambda line: None)
+        self._new: queue.SimpleQueue[socket] = queue.SimpleQueue()
+        self._open: dict[socket, float] = {}  # socket -> when to give up on it; the refuser thread's own
+        self._count = 0  # sockets handed over and not yet closed
+        self._lock = threading.Lock()
+        self._stopping = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def refuse(self, sock: socket) -> None:
+        """On a listener thread: answer now, and hand the socket to the refuser thread to close."""
+        try:
+            sock.sendall(_busy_response())
+            sock.shutdown(SHUT_WR)
+        except OSError:
+            sock.close()
+            return
+        with self._lock:
+            if self._stopping.is_set() or self._count >= self.limit:
+                sock.close()  # overwhelmed or stopping: the client may see a reset instead of the 503
+                return
+            self._count += 1
+            if self._thread is None:
+                self._thread = threading.Thread(target=self._run, name="praetoriumd-refuser", daemon=True)
+                self._thread.start()
+        self._new.put(sock)
+
+    def stop(self) -> None:
+        with self._lock:
+            self._stopping.set()
+            thread = self._thread
+        if thread is not None:
+            thread.join()
+
+    def _run(self) -> None:
+        with selectors.DefaultSelector() as watch:  # not select.select: no FD_SETSIZE limit on POSIX (audit L8)
+            while not self._stopping.is_set():
+                try:
+                    self._take(watch, wait=not self._open)
+                    if self._open:
+                        self._serve(watch)
+                except Exception as exc:  # the refuser must outlive any one failure (audit M2)
+                    self.log(f"refuser: {exc!r}; closing the refused connections it held")
+                    for sock in list(self._open):
+                        self._close(watch, sock)
+            self._take(watch, wait=False)
+            for sock in list(self._open):
+                self._close(watch, sock)
+
+    def _serve(self, watch: selectors.BaseSelector) -> None:
+        """Read out what the refused clients sent, and close those that have closed or overstayed."""
+        timeout = min(0.1, max(0.0, min(self._open.values()) - time.monotonic()))
+        for key, _ in watch.select(timeout):
+            if not self._read(key.fileobj):  # type: ignore[arg-type]  # only sockets are registered
+                self._close(watch, key.fileobj)  # type: ignore[arg-type]
+        now = time.monotonic()
+        for sock in [s for s, give_up in self._open.items() if give_up <= now]:
+            self._close(watch, sock)
+
+    def _take(self, watch: selectors.BaseSelector, *, wait: bool) -> None:
+        """Start watching the sockets handed over since the last look (waiting a moment for one when idle)."""
+        try:
+            sock = self._new.get(timeout=0.2) if wait else self._new.get_nowait()
+            while True:
+                self._open[sock] = time.monotonic() + self.linger
+                sock.setblocking(False)
+                watch.register(sock, selectors.EVENT_READ)
+                sock = self._new.get_nowait()
+        except queue.Empty:
+            pass
+
+    @staticmethod
+    def _read(sock: socket) -> bool:
+        """Read and discard what is waiting (1 MB at most per look); False once the client has closed or failed."""
+        try:
+            return all(sock.recv(65536) for _ in range(16))
+        except BlockingIOError:
+            return True
+        except OSError:
+            return False
+
+    def _close(self, watch: selectors.BaseSelector, sock: socket) -> None:
+        if self._open.pop(sock, None) is None:
+            return
+        with suppress(KeyError, ValueError, OSError):
+            watch.unregister(sock)
+        self._read(sock)  # whatever arrived since the last look, so closing doesn't reset the connection
+        sock.close()
+        with self._lock:
+            self._count -= 1
+
+
+class Listener(HTTPServer):
+    """One listening socket. Connections go to the engine's shared worker pool, not a thread each."""
+
+    allow_reuse_address = sys.platform != "win32"  # on Windows it would let a second engine bind the same port
+
+    def __init__(self, address: tuple[str, int], engine: Engine):
+        self.address_family = AF_INET6 if ":" in address[0] else AF_INET
+        self.engine = engine
+        super().__init__(address, Handler)
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        engine, host = self.engine, str(client_address[0])
+        if not engine.take_peer(host):
+            engine.refuser.refuse(request)
+            return
+        if not engine.slots.acquire(blocking=False):
+            engine.drop_peer(host)
+            engine.refuser.refuse(request)
+            return
+        try:
+            engine.pool.submit(self._work, request, client_address)
+        except RuntimeError:  # the pool is shutting down
+            engine.slots.release()
+            engine.drop_peer(host)
+            self.shutdown_request(request)
+
+    def _work(self, request: socket, client_address: Any) -> None:
+        try:
+            self.finish_request(request, client_address)
+        except Exception:
+            self.handle_error(request, client_address)
+        finally:
+            self.shutdown_request(request)
+            self.engine.slots.release()
+            self.engine.drop_peer(str(client_address[0]))
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        self.engine.log(f"connection error from {client_address}: {traceback.format_exc(limit=3)}")
+
+
+def _log_path(path: str, parts: list[str]) -> str:
+    """The request path as the log shows it: a lease token in it becomes its digest (`lease_ref`), as in events and
+    listings, so the log never holds a token that could renew or release someone's lease (audit 2d L6)."""
+    if len(parts) >= 2 and parts[0] == "leases":
+        return "/" + "/".join(["leases", lease_ref(parts[1]), *parts[2:]])
+    return path
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = f"praetoriumd/{__version__}"
+    timeout = IDLE_TIMEOUT_S
+    server: Listener
+
+    def do_GET(self) -> None:
+        self._dispatch("GET")
+
+    def do_POST(self) -> None:
+        self._dispatch("POST")
+
+    def do_DELETE(self) -> None:
+        self._dispatch("DELETE")
+
+    def log_message(self, format: str, *args: Any) -> None:
+        pass  # requests are logged by _dispatch, without query strings or headers
+
+    def setup(self) -> None:
+        super().setup()
+        self.rfile.close()  # the plain reader `setup` made; reads go through the deadline instead
+        self._reader = _Deadline(self.connection, self.timeout)
+        self.rfile = io.BufferedReader(self._reader)
+
+    def handle_one_request(self) -> None:
+        self._reader.until = time.monotonic() + self.timeout  # for the request line and headers, idle time included
+        super().handle_one_request()  # a deadline passed while reading them closes the connection
+
+    def _length(self) -> int | None:
+        """The body's declared size: 0 without one, None if it can't be known (chunked, or a bad Content-Length)."""
+        if self.headers.get("Transfer-Encoding"):
+            return None
+        try:
+            size = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return None
+        return size if size >= 0 else None
+
+    def _skip_body(self, limit: int) -> None:
+        """Read out and discard the body, so the client receives the error answer rather than a reset while it is
+        still sending. A body over `limit` (or of unknown size) isn't read at all: the connection is closed."""
+        size = self._length()
+        if size == 0:
+            return
+        self.close_connection = True
+        if size is None or size > limit:
+            return
+        self._reader.until = time.monotonic() + max(BODY_FLOOR_S, size / BODY_RATE)
+        left = size
+        with suppress(OSError):  # a timeout included: the connection is closed either way
+            while left > 0 and (chunk := self.rfile.read(min(65536, left))):
+                left -= len(chunk)
+
+    def _body(self) -> dict[str, Any]:
+        if self.headers.get("Transfer-Encoding"):
+            self.close_connection = True
+            raise HttpError(411, "length_required", "Send the body with a Content-Length, not chunked.")
+        size = self._length()
+        if size is None:
+            self.close_connection = True
+            raise HttpError(400, "usage", "Bad Content-Length.")
+        if not size:
+            return {}
+        if size > MAX_BODY:
+            self._skip_body(DRAIN_LIMIT)
+            raise HttpError(413, "too_large", f"The body is over {MAX_BODY} bytes.")
+        self._reader.until = time.monotonic() + max(BODY_FLOOR_S, size / BODY_RATE)
+        try:
+            raw = self.rfile.read(size)
+        except TimeoutError:
+            self.close_connection = True
+            raise HttpError(408, "request_timeout", "The request body took too long to arrive.") from None
+        if len(raw) < size:
+            self.close_connection = True
+            raise HttpError(400, "usage", "The body ended before its Content-Length.")
+        if not raw.strip():
+            return {}
+        try:
+            body = json.loads(raw)
+        except (ValueError, RecursionError):  # not UTF-8, not JSON, or nested too deep to parse
+            raise HttpError(400, "usage", "The body must be JSON.") from None
+        if not isinstance(body, dict):
+            raise HttpError(400, "usage", "The body must be a JSON object.")
+        return body
+
+    def _identity(self) -> dict[str, str]:
+        values = {}
+        for key in ("agent", "role", "session"):
+            value = self.headers.get(f"X-Praetorium-{key.capitalize()}", "")
+            with suppress(UnicodeError):  # sent as UTF-8 (the CLI does; so does curl), read as Latin-1 by http.server
+                value = value.encode("latin-1").decode("utf-8")
+            if len(value) > MAX_ID_LEN or not value.isprintable():
+                raise HttpError(
+                    400, "usage", f"X-Praetorium-{key.capitalize()} must be printable, at most {MAX_ID_LEN} characters."
+                )
+            values[key] = value
+        return checked(make(values["agent"], values["role"], values["session"]))
+
+    def _authorize(self) -> None:
+        scheme, _, token = (self.headers.get("Authorization") or "").partition(" ")
+        if scheme.lower() != "bearer" or self.server.engine.tokens.check(token.strip()) is None:
+            self._skip_body(UNAUTH_DRAIN)
+            raise HttpError(401, "unauthorized", "Send Authorization: Bearer <token> (PRAETORIUM_TOKEN).")
+
+    def _dispatch(self, method: str) -> None:
+        engine = self.server.engine
+        url = urlsplit(self.path)
+        parts = [unquote(s) for s in url.path.strip("/").split("/") if s]
+        shown = _log_path(url.path, parts)
+        who = {"agent": "-"}
+        status = 500
+        try:
+            self._authorize()  # before the body: without a token nothing is parsed, and little is read (audit 2d L1)
+            body = self._body() if method in ("POST", "DELETE") else {}
+            who = self._identity()
+            handler, status = match(method, parts)
+            query = {k: v[-1] for k, v in parse_qs(url.query, keep_blank_values=True).items()}
+            request = Request(method, parts, query, body)
+            if handler is r_events and "text/event-stream" in (self.headers.get("Accept") or ""):
+                with acting_as(who):
+                    sent = self._stream(request)
+                engine.log(f"{method} {shown} 200 {who['agent']} (stream, {sent} events)")
+                return
+            with acting_as(who), cancellable(self._client_gone):
+                payload = handler(engine.api(), request)
+        except Exception as exc:  # every failure becomes a JSON error with its status
+            err = error_for(exc)
+            if err.status == 500:
+                engine.log(f"error in {method} {shown}: {traceback.format_exc()}")
+            status, payload = err.status, {"error": err.code, "message": str(err), **err.extra}
+        self._send(status, payload)
+        engine.log(f"{method} {shown} {status} {who['agent']}")
+
+    def _send(self, status: int, payload: dict) -> None:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            if status == 503:
+                self.send_header("Retry-After", "1")
+            if self.close_connection:
+                self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(data)
+        except OSError:
+            self.close_connection = True  # the client went away; nothing more to tell it
+
+    def _client_gone(self) -> bool:
+        """Whether the client has closed its connection (or the engine is stopping): a wait checks this each poll."""
+        if self.server.engine.stopping.is_set():
+            return True
+        try:
+            if sys.platform != "win32":  # POSIX: select() fails for descriptors past FD_SETSIZE (1024)
+                watch = select.poll()
+                watch.register(self.connection, select.POLLIN)
+                readable = bool(watch.poll(0))
+            else:  # Windows: no poll(), and select() takes any socket up to its 512 at once
+                readable = bool(select.select([self.connection], [], [], 0)[0])
+            return readable and self.connection.recv(1, MSG_PEEK) == b""
+        except (OSError, ValueError):
+            return True
+
+    # --- the event stream ------------------------------------------------------------------------------------
+    def _stream(self, r: Request) -> int:
+        """Serve `GET /events` as server-sent events until the client leaves or the engine stops. Returns how many
+        events were sent. With `Last-Event-ID` (or `since`), stored events are replayed first, then live ones,
+        with no gap and no repeat: the subscription marks where the replay must stop."""
+        engine = self.server.engine
+        resume = self.headers.get("Last-Event-ID") or r.q("last_id")
+        try:
+            after = int(resume) if resume else None
+        except ValueError:
+            raise UsageError("Last-Event-ID must be an event id (a whole number).") from None
+        since, agent = r.q("since"), r.q("agent")
+        note = engine.api().index.resolve(split_ref(n)[0]) if (n := r.q("note")) else None
+        try:
+            sub = engine.events.subscribe(agent, note)
+        except StreamsFull as exc:
+            raise HttpError(503, "busy", str(exc)) from None
+        sent = 0
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            self._emit(b"retry: 2000\n\n")
+            if after is not None or since:
+                sent, cursor = self._replay(sub, agent, note, None if after is not None else since, after or 0)
+            else:  # a fresh stream starts now, however far the broadcaster has got
+                with History(engine.vault) as history:
+                    cursor = history.last_seq()
+            sent += self._live(sub, cursor)
+        except OSError:
+            pass  # the client went away
+        finally:
+            engine.events.unsubscribe(sub)
+        return sent
+
+    def _replay(
+        self, sub: Subscription, agent: str | None, note: str | None, since: str | None, cursor: int
+    ) -> tuple[int, int]:
+        """Send stored events after `cursor` up to where the subscription took over. Returns how many were sent and
+        the last seq the client now has."""
+        sent = 0
+        with History(self.server.engine.vault) as history:
+            while True:
+                page = history.events(agent=agent, note=note, since=since, after=cursor, limit=PAGE)
+                page = [e for e in page if e["seq"] <= sub.start]  # later ones come through the subscription
+                for event in page:
+                    self._event(event)
+                sent += len(page)
+                if page:
+                    cursor = page[-1]["seq"]
+                if len(page) < PAGE:
+                    return sent, cursor
+
+    def _live(self, sub: Subscription, cursor: int) -> int:
+        """Send queued events after `cursor` (the broadcaster may be behind the database: anything the client already
+        has, from the replay or from before it connected, is skipped)."""
+        engine, sent, beat = self.server.engine, 0, time.monotonic()
+        while not (sub.overflowed or sub.closed or engine.stopping.is_set()):
+            try:
+                event = sub.events.get(timeout=1.0)
+            except queue.Empty:
+                if self._client_gone():
+                    break
+                if time.monotonic() - beat >= HEARTBEAT_S:
+                    self._emit(b": keep-alive\n\n")
+                    beat = time.monotonic()
+                continue
+            if event["seq"] <= cursor:
+                continue
+            self._event(event)
+            sent += 1
+            beat = time.monotonic()
+        return sent
+
+    def _event(self, event: dict) -> None:
+        data = json.dumps(event, ensure_ascii=False)
+        self._emit(f"id: {event['seq']}\ndata: {data}\n\n".encode())
+
+    def _emit(self, data: bytes) -> None:
+        self.wfile.write(data)
+        self.wfile.flush()
+
+
+class Daemon:
+    """The engine and its listeners; `start()` serves in background threads, `stop()` shuts everything down."""
+
+    def __init__(self, vault: Path, tokens: TokenStore, listen: list[tuple[str, int]], **engine_options: Any):
+        self.engine = Engine(vault, tokens, **engine_options)
+        self.listeners = [Listener(addr, self.engine) for addr in listen]
+        self._threads: list[threading.Thread] = []
+
+    @property
+    def urls(self) -> list[str]:
+        urls = []
+        for listener in self.listeners:
+            address = listener.server_address
+            host, port = str(address[0]), int(address[1])
+            host = f"[{host}]" if ":" in host else host
+            urls.append(f"http://{host}:{port}")
+        return urls
+
+    def start(self) -> None:
+        self.engine.events.start()
+        self.engine.watcher.start()
+        for listener in self.listeners:
+            t = threading.Thread(target=listener.serve_forever, kwargs={"poll_interval": 0.2}, daemon=True)
+            t.start()
+            self._threads.append(t)
+
+    def stop(self) -> None:
+        for listener in self.listeners:
+            listener.shutdown()
+            listener.server_close()
+        for t in self._threads:
+            t.join()
+        self.engine.close()
+
+    def __enter__(self) -> Daemon:
+        self.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.stop()
+
+
+# --- the praetoriumd command -----------------------------------------------------------------------------------
+# Ctrl+C, a service manager's stop (SIGTERM), and Ctrl+Break on Windows: each stops the engine cleanly (audit 2d M5)
+STOP_SIGNALS = [getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGBREAK") if hasattr(signal, name)]
+
+
+def _serve(args: argparse.Namespace) -> int:
+    import os
+
+    raw = args.vault or os.environ.get("PRAETORIUM_VAULT")
+    if not raw:
+        raise UsageError("No vault given. Set PRAETORIUM_VAULT or pass --vault PATH.")
+    vault = Path(raw).expanduser()
+    if not vault.is_dir():
+        raise UsageError(f"Vault folder not found: {vault}")
+    tokens = TokenStore(args.token_file)
+    if not tokens.entries():
+        raise UsageError(f"No tokens in {args.token_file}. Make one first: praetoriumd token new --label NAME")
+    listen = [parse_listen(spec, args.port) for spec in (args.listen or ["127.0.0.1"])]
+    daemon = Daemon(vault, tokens, listen, quiet=args.quiet)
+    stop = threading.Event()
+    previous = {sig: signal.signal(sig, lambda signum, frame: stop.set()) for sig in STOP_SIGNALS}
+    try:
+        daemon.start()
+        print(f"praetoriumd {__version__}: serving {vault} on {', '.join(daemon.urls)}", file=sys.stderr, flush=True)
+        while not stop.wait(0.5):  # timed: a wait without a timeout ignores Ctrl+C on Windows
+            pass
+        print("praetoriumd: stopping", file=sys.stderr, flush=True)
+    finally:
+        daemon.stop()  # waits are answered 503 cancelled, streams end, connections close
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+    return 0
+
+
+def _token(args: argparse.Namespace) -> int:
+    store = TokenStore(args.token_file)
+    if args.action == "new":
+        token, entry = store.new(args.label or "")
+        print(token)
+        print(
+            f"Stored token {entry.id} in {store.path}. It is shown only now: give it to clients as PRAETORIUM_TOKEN.",
+            file=sys.stderr,
+        )
+    elif args.action == "list":
+        entries = store.entries()
+        for e in entries:
+            print(f"{e.id}  {e.created}  {e.label}")
+        if not entries:
+            print(f"No tokens in {store.path}.", file=sys.stderr)
+    else:
+        if not args.which:
+            raise UsageError("Name the token to revoke: its id (from `praetoriumd token list`) or its label.")
+        gone = store.revoke(args.which)
+        if not gone:
+            raise UsageError(f"No token with id or label '{args.which}'.")
+        print("Revoked " + ", ".join(e.id for e in gone) + ". The engine stops accepting it at once.")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="praetoriumd", description="Praetorium's engine: the vault's HTTP API.")
+    p.add_argument("--version", action="version", version=f"praetoriumd {__version__}")
+    p.add_argument(
+        "--token-file",
+        type=Path,
+        default=None,
+        help="the token file (default: $PRAETORIUM_TOKEN_FILE or the user's config folder)",
+    )
+    sub = p.add_subparsers(dest="command", required=True)
+    s = sub.add_parser("serve", help="serve a vault")
+    s.add_argument("--vault", help="vault folder (default: $PRAETORIUM_VAULT)")
+    s.add_argument(
+        "--listen",
+        action="append",
+        metavar="HOST[:PORT]",
+        help="loopback or Tailscale address (repeatable; default 127.0.0.1)",
+    )
+    s.add_argument(
+        "--port",
+        type=int,
+        default=DEFAULT_PORT,
+        help=f"port for --listen addresses without one (default {DEFAULT_PORT})",
+    )
+    s.add_argument("--quiet", action="store_true", help="don't log requests")
+    s.set_defaults(func=_serve)
+    t = sub.add_parser("token", help="manage access tokens")
+    t.add_argument("action", choices=("new", "list", "revoke"))
+    t.add_argument("which", nargs="?", help="for revoke: the token's id or label")
+    t.add_argument("--label", help="for new: who or what the token is for")
+    t.set_defaults(func=_token)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    args.token_file = args.token_file or default_path()
+    try:
+        code: int = args.func(args)
+        return code
+    except UsageError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    except OSError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1

@@ -1,5 +1,14 @@
-"""The `praetorium` / `prae` command line (docs/cli.md). Direct mode: the library runs in-process on the vault's
-files, with the index cached at `<vault>/.praetorium/index.db`."""
+"""The `praetorium` / `prae` command line (docs/cli.md).
+
+Each command calls one operation and prints its payload: as JSON with `--json`, else as compact text rendered from
+the payload alone, so the output is the same in both modes:
+
+- **Direct mode** (no `PRAETORIUM_URL`): `api.Api` runs in-process on the vault's files, with the index cached at
+  `<vault>/.praetorium/index.db`.
+- **Client mode** (`PRAETORIUM_URL` and `PRAETORIUM_TOKEN` set): `client.Client` sends each operation to the
+  engine. If the engine doesn't answer, reads fall back to direct mode (they need `PRAETORIUM_VAULT` or `--vault`)
+  and writes fail with exit code 4, rather than going around the engine.
+"""
 
 from __future__ import annotations
 
@@ -9,24 +18,23 @@ import os
 import sqlite3
 import sys
 from pathlib import Path
+from typing import Any
 
-from praetorium import __version__, events
+from praetorium import __version__
+from praetorium.api import TIERS, Api
+from praetorium.client import Client, EngineDown, EngineError
+from praetorium.errors import LockTimeout, UsageError, WriteRefused
 from praetorium.frontmatter import Value
-from praetorium.history import History, identity
-from praetorium.index import VaultIndex, open_index
-from praetorium.leases import DEFAULT_TTL_S, MAX_HOLD_S, Lease, Leases, Scope, is_holder, scope_for
-from praetorium.parse import Note, estimate_tokens, parse_value
-from praetorium.query import parse_query
-from praetorium.schema import load_schema
-from praetorium.search import UNITS, Hit, search
-from praetorium.store import LockTimeout, Store, WriteRefused
-from praetorium.vault import split_ref
+from praetorium.identity import checked, identity
+from praetorium.leases import DEFAULT_TTL_S, MAX_HOLD_S
+from praetorium.parse import parse_value
+from praetorium.search import UNITS
 
-EXIT_OK, EXIT_USAGE, EXIT_REFUSED, EXIT_LOCK = 0, 1, 2, 3
+__all__ = ["UsageError", "build_parser", "main"]
 
-
-class UsageError(Exception):
-    pass
+EXIT_OK, EXIT_USAGE, EXIT_REFUSED, EXIT_LOCK, EXIT_ENGINE = 0, 1, 2, 3, 4
+# Operations that only read: in client mode they fall back to the vault's files when the engine is down.
+READS = frozenset({"search", "read", "neighbors", "backlinks", "leases", "versions", "version_text", "events"})
 
 
 def _vault(args) -> Path:
@@ -39,211 +47,126 @@ def _vault(args) -> Path:
     return path
 
 
-def _index(args) -> VaultIndex:
-    """The vault's index, opened once per command; main() closes it."""
-    if getattr(args, "opened_index", None) is None:
-        vault = _vault(args)
-        args.opened_index = open_index(vault, load_schema(vault))
-    index: VaultIndex = args.opened_index
-    return index
+class Remote:
+    """Client mode: every operation goes to the engine; a read falls back to the vault's files when it is down."""
+
+    def __init__(self, client: Client, args: argparse.Namespace):
+        self.client = client
+        self.args = args
+        self.direct: Api | None = None
+
+    def __getattr__(self, name: str) -> Any:
+        remote = getattr(self.client, name)
+        if name not in READS:
+            return remote
+
+        def call(*a: Any, **kw: Any) -> Any:
+            try:
+                return remote(*a, **kw)
+            except EngineDown as exc:
+                return getattr(self._fallback(exc), name)(*a, **kw)
+
+        return call
+
+    def _fallback(self, exc: EngineDown) -> Api:
+        if self.direct is None:
+            try:
+                vault = _vault(self.args)
+            except UsageError:
+                raise EngineDown(f"{exc}, and no PRAETORIUM_VAULT is set to read from directly", sent=False) from None
+            print(f"note: {exc}; reading {vault} directly (read-only).", file=sys.stderr)
+            self.direct = Api(vault)
+        return self.direct
+
+    def close(self) -> None:
+        if self.direct is not None:
+            self.direct.close()
+
+
+def _api(args) -> Api | Remote:
+    """The operations, opened once per command (main() closes them): the engine's when `PRAETORIUM_URL` is set,
+    else the vault's, in-process."""
+    if getattr(args, "opened_api", None) is None:
+        url = os.environ.get("PRAETORIUM_URL", "").strip()
+        if url:
+            token = os.environ.get("PRAETORIUM_TOKEN", "").strip()
+            if not token:
+                raise UsageError("PRAETORIUM_URL is set but PRAETORIUM_TOKEN isn't: the engine needs its token.")
+            args.opened_api = Remote(Client(url, token), args)
+        else:
+            args.opened_api = Api(_vault(args))
+    api: Api | Remote = args.opened_api
+    return api
 
 
 def _out(args, payload: dict, text: str) -> None:
     print(json.dumps(payload, ensure_ascii=False, indent=1) if args.json else text)
 
 
-def _hit_json(h: Hit) -> dict:
-    return {
-        "unit": h.unit,
-        "note": h.note.path,
-        "section": h.section,
-        "line": h.line,
-        "block": h.block_id,
-        "score": round(h.score, 2),
-        "tokens": h.tokens,
-        "text": h.text,
-    }
-
-
-def cmd_search(args) -> int:
-    query = parse_query(args.query)
-    if query.is_empty:
-        raise UsageError("The query has no words or filters.")
-    index = _index(args)
-    hits = search(index, query, unit=args.unit, limit=args.limit, budget=args.budget, include_all=args.all)
-    events.record(
-        index.vault,
-        "search",
-        None,
-        None,
-        query=args.query,
-        unit=args.unit,
-        results=list(dict.fromkeys(h.note.path for h in hits)),
-        hits=[[h.note.path, h.line, h.block_id] for h in hits],
-    )
-    if not hits:
-        _out(args, {"results": []}, "No results.")
-        return EXIT_OK
-    blocks = []
-    for n, h in enumerate(hits, 1):
-        where = h.note.path.removesuffix(".md") + (f" › {h.section}" if h.section else "")
-        score = f"score {h.score:.1f}, " if h.score else ""
-        blocks.append(f"{n}. {where}  ({score}~{h.tokens} tok, line {h.line})\n" + _indent(h.text))
-    total = sum(h.tokens for h in hits)
-    _out(
-        args,
-        {"results": [_hit_json(h) for h in hits], "tokens": total},
-        "\n".join(blocks) + f"\n-- {len(hits)} results, ~{total} tokens",
-    )
-    return EXIT_OK
-
-
 def _indent(text: str) -> str:
     return "\n".join("   " + line for line in text.rstrip().split("\n"))
 
 
-def _summary(note: Note) -> tuple[dict, str]:
-    sections = [s for s in note.sections if s.level]
-    outline = [
-        {
-            "heading": s.heading,
-            "level": s.level,
-            "line": s.start + 1,
-            "tokens": estimate_tokens(note.slice(s.start, s.end)),
-        }
-        for s in sections
-    ]
-    meta = {k: note.prop(k) for k in ("type", "status", "updated", "summary")}
-    aliases = note.prop_list("aliases")
-    payload = {
-        "note": note.path,
-        "hash": note.hash,
-        "tokens": note.tokens,
-        **meta,
-        "aliases": aliases,
-        "links": note.links,
-        "outline": outline,
-    }
+# --- reading ---------------------------------------------------------------------------------------------------
+def render_search(payload: dict) -> str:
+    hits = payload["results"]
+    if not hits:
+        return "No results."
+    blocks = []
+    for n, h in enumerate(hits, 1):
+        where = h["note"].removesuffix(".md") + (f" › {h['section']}" if h["section"] else "")
+        score = f"score {h['score']:.1f}, " if h["score"] else ""
+        blocks.append(f"{n}. {where}  ({score}~{h['tokens']} tok, line {h['line']})\n" + _indent(h["text"]))
+    return "\n".join(blocks) + f"\n-- {len(hits)} results, ~{payload['tokens']} tokens"
+
+
+def cmd_search(args) -> int:
+    payload = _api(args).search(args.query, unit=args.unit, limit=args.limit, budget=args.budget, include_all=args.all)
+    _out(args, payload, render_search(payload))
+    return EXIT_OK
+
+
+def describe_lease(lease: dict) -> str:
+    who = lease["agent"] + (f" ({lease['session']})" if lease["session"] else "")
+    return f"{who} since {lease['since']}, until {lease['expires']}"
+
+
+def render_summary(p: dict) -> str:
     head = " · ".join(
         x
         for x in (
-            meta["type"],
-            meta["status"],
-            meta["updated"] and f"updated {meta['updated']}",
-            f"~{note.tokens} tok",
-            f"hash {note.hash}",
+            p["type"],
+            p["status"],
+            p["updated"] and f"updated {p['updated']}",
+            f"~{p['tokens']} tok",
+            f"hash {p['hash']}",
         )
         if x
     )
-    lines = [f"{note.path}  [{head}]"]
-    if meta["summary"]:
-        lines.append(f"summary: {meta['summary']}")
-    if aliases:
-        lines.append("aliases: " + ", ".join(aliases))
-    if note.links:
-        lines.append("links: " + ", ".join(f"[[{t}]]" for t in note.links))
-    if sections:
+    lines = [f"{p['note']}  [{head}]"]
+    if p["summary"]:
+        lines.append(f"summary: {p['summary']}")
+    if p["aliases"]:
+        lines.append("aliases: " + ", ".join(p["aliases"]))
+    if p["links"]:
+        lines.append("links: " + ", ".join(f"[[{t}]]" for t in p["links"]))
+    if p["outline"]:
         lines.append("outline:")
-        lines += [
-            f"  {'#' * s.level} {s.heading}  (~{estimate_tokens(note.slice(s.start, s.end))} tok, line {s.start + 1})"
-            for s in sections
-        ]
-    return payload, "\n".join(lines)
-
-
-def _read_scope(note: Note, heading: str | None, block_id: str | None, tier: str) -> Scope:
-    """What a read covers: the block, the section, or (summary and full reads) the whole note."""
-    try:
-        if block_id:
-            return scope_for(note, block=block_id)
-        if heading and tier == "section":
-            return scope_for(note, heading)
-    except WriteRefused:
-        pass  # a missing block or section is reported by the read itself
-    return scope_for(note)
-
-
-def _being_edited(args, holders: list[Lease]) -> None:
-    """Reads during an edit return the last saved version, with a notice (PLAN.md, "Leases")."""
-    args.lease_holders = holders
-    if holders and not args.json:
-        print(
-            f"note: {holders[0].scope.label} is being edited by {holders[0].describe()}; "
-            "this is the last saved version. Add --wait SECONDS to wait for the edit.",
-            file=sys.stderr,
-        )
-
-
-def _with_lease(args, payload: dict) -> dict:
-    holders = getattr(args, "lease_holders", [])
-    return {**payload, "lease": holders[0].to_json() if holders else None}
+        lines += [f"  {'#' * s['level']} {s['heading']}  (~{s['tokens']} tok, line {s['line']})" for s in p["outline"]]
+    return "\n".join(lines)
 
 
 def cmd_read(args) -> int:
-    index = _index(args)
-    vault = index.vault
-    ref, heading, block_id = split_ref(args.note)
-    path = index.resolve(ref)
-    note = index.note(path)
-    tier = args.tier or ("section" if heading else "summary")
-    leases = Leases(vault)
-    scope = _read_scope(note, heading, block_id, "block" if block_id else tier)
-    if args.wait:
-        leases.wait_clear(scope, args.wait)
-        index.refresh()
-        note = index.note(path)
-    _being_edited(args, leases.held(scope))
-    if block_id:
-        block = note.block(block_id)
-        if block is None:
-            have = ", ".join("^" + b.block_id for b in note.blocks if b.block_id) or "none"
-            raise UsageError(f"{note.path} has no block ^{block_id}. Its block IDs: {have}.")
-        events.record(vault, "read", note.path, block.section, tier="block", block=block.block_id)
-        _out(
-            args,
-            _with_lease(
-                args,
-                {
-                    "note": note.path,
-                    "hash": note.hash,
-                    "section": block.section,
-                    "block": block.block_id,
-                    "line": block.start + 1,
-                    "tokens": estimate_tokens(block.text),
-                    "text": block.text,
-                },
-            ),
-            block.text,
+    payload = _api(args).read(args.note, tier=args.tier, wait=args.wait)
+    lease = payload.get("lease")
+    if lease and not args.json:  # reads during an edit return the last saved version (PLAN.md, "Leases")
+        print(
+            f"note: {lease['scope']} is being edited by {describe_lease(lease)}; "
+            "this is the last saved version. Add --wait SECONDS to wait for the edit.",
+            file=sys.stderr,
         )
-        return EXIT_OK
-    if tier == "section":
-        if not heading:
-            raise UsageError("--tier section needs a heading: read 'Note#Heading'.")
-        sec = note.section(heading)
-        if sec is None:
-            have = ", ".join(s.heading for s in note.sections if s.level) or "none"
-            raise UsageError(f"{note.path} has no section '{heading}'. Its sections: {have}.")
-        text = note.slice(sec.start, sec.end).rstrip()
-        payload = {
-            "note": note.path,
-            "hash": note.hash,
-            "section": sec.heading,
-            "section_hash": note.section_hash(sec),
-            "line": sec.start + 1,
-            "tokens": estimate_tokens(text),
-            "text": text,
-        }
-        events.record(vault, "read", note.path, sec.heading, tier=tier)
-        _out(args, _with_lease(args, payload), text)
-        return EXIT_OK
-    if tier == "full":
-        events.record(vault, "read", note.path, None, tier=tier)
-        full = {"note": note.path, "hash": note.hash, "tokens": note.tokens, "text": note.text}
-        _out(args, _with_lease(args, full), note.text.rstrip())
-        return EXIT_OK
-    payload, text = _summary(note)
-    events.record(vault, "read", note.path, None, tier="summary")
-    _out(args, _with_lease(args, payload), text)
+    text = render_summary(payload) if payload["tier"] == "summary" else payload["text"].rstrip()
+    _out(args, payload, text)
     return EXIT_OK
 
 
@@ -258,78 +181,42 @@ def _note_line(item: dict) -> str:
 
 
 def cmd_neighbors(args) -> int:
-    index = _index(args)
-    path = index.resolve(split_ref(args.note)[0])
-    both = not (args.inbound or args.outbound)
-    items = index.neighbors(
-        path, args.hops, inbound=both or args.inbound, outbound=both or args.outbound, limit=args.limit
+    payload = _api(args).neighbors(
+        args.note, hops=args.hops, inbound=args.inbound, outbound=args.outbound, limit=args.limit
     )
-    events.record(index.vault, "neighbors", path, None, hops=args.hops, results=[i["path"] for i in items if i["path"]])
-    text = f"{path}: {len(items)} neighbors" + ("\n" + "\n".join(_note_line(i) for i in items) if items else "")
-    _out(args, {"note": path, "neighbors": items}, text)
+    items = payload["neighbors"]
+    text = f"{payload['note']}: {len(items)} neighbors" + ("\n" + "\n".join(map(_note_line, items)) if items else "")
+    _out(args, payload, text)
     return EXIT_OK
 
 
 def cmd_backlinks(args) -> int:
-    index = _index(args)
-    path = index.resolve(split_ref(args.note)[0])
-    linked = []
-    for ln in index.backlinks(path):
-        src = index.note(ln.src)
-        block = src.block_at(ln.line - 1)
-        context = block.text if block else src.lines[ln.line - 1].rstrip("\r\n")
-        linked.append(
-            {
-                "note": ln.src,
-                "line": ln.line,
-                "kind": ln.kind,
-                "embed": ln.embed,
-                "heading": ln.heading,
-                "block": ln.block,
-                "text": context,
-            }
-        )
-    unlinked = [{"note": p, "line": n, "text": t} for p, n, t in index.unlinked_mentions(path)] if args.unlinked else []
-    events.record(
-        index.vault,
-        "backlinks",
-        path,
-        None,
-        results=list(dict.fromkeys(x["note"] for x in linked)),
-        unlinked=args.unlinked,
-    )
-    lines = [f"{path}: {len(linked)} backlinks"]
+    payload = _api(args).backlinks(args.note, unlinked=args.unlinked)
+    linked, unlinked = payload["linked"], payload["unlinked"]
+    lines = [f"{payload['note']}: {len(linked)} backlinks"]
     lines += [f"  {x['note']}:{x['line']}\n" + _indent(str(x["text"])) for x in linked]
     if args.unlinked:
         lines.append(f"unlinked mentions: {len(unlinked)}")
         lines += [f"  {x['note']}:{x['line']}\n" + _indent(str(x["text"])) for x in unlinked]
-    _out(args, {"note": path, "linked": linked, "unlinked": unlinked}, "\n".join(lines))
+    _out(args, payload, "\n".join(lines))
     return EXIT_OK
 
 
-def _write_result(args, result, verb: str) -> int:
-    where = result.path + (f" › {result.section}" if result.section else "")
-    _out(
-        args,
-        {"note": result.path, "section": result.section, "line": result.line, "hash": result.hash},
-        f"{verb} {where} (line {result.line}); hash {result.hash}",
-    )
+# --- writing ---------------------------------------------------------------------------------------------------
+def _write_result(args, payload: dict, verb: str) -> int:
+    where = payload["note"] + (f" › {payload['section']}" if payload["section"] else "")
+    _out(args, payload, f"{verb} {where} (line {payload['line']}); hash {payload['hash']}")
     return EXIT_OK
-
-
-def _store(args) -> Store:
-    index = _index(args)
-    return Store(index.vault, index.schema, index)
 
 
 def cmd_append(args) -> int:
-    result = _store(args).append(args.note, args.section, args.bullet, args.if_match, wait=args.wait)
-    return _write_result(args, result, "Appended to")
+    payload = _api(args).append(args.note, args.section, args.bullet, if_match=args.if_match, wait=args.wait)
+    return _write_result(args, payload, "Appended to")
 
 
 def cmd_supersede(args) -> int:
-    result = _store(args).supersede(args.note, args.match, args.now_true, args.if_match, wait=args.wait)
-    return _write_result(args, result, "Superseded a bullet in")
+    payload = _api(args).supersede(args.note, args.match, args.now_true, if_match=args.if_match, wait=args.wait)
+    return _write_result(args, payload, "Superseded a bullet in")
 
 
 def _props(pairs: list[str] | None) -> dict[str, Value]:
@@ -355,123 +242,100 @@ def cmd_set_props(args) -> int:
     changes: dict[str, Value | None] = dict(_props(args.pairs))
     for key in args.unset or []:
         changes[key] = None
-    result = _store(args).set_props(args.note, changes, args.if_match, wait=args.wait)
-    return _write_result(args, result, "Set properties on")
+    payload = _api(args).set_props(args.note, changes, if_match=args.if_match, wait=args.wait)
+    return _write_result(args, payload, "Set properties on")
 
 
 def cmd_create(args) -> int:
-    result = _store(args).create(
+    payload = _api(args).create(
         args.type, args.title, props=_props(args.prop), body=_body(args), folder=args.folder, draft=args.draft
     )
-    return _write_result(args, result, "Drafted" if args.draft else "Created")
+    return _write_result(args, payload, "Drafted" if args.draft else "Created")
 
 
 def cmd_write(args) -> int:
-    ref, heading, _ = split_ref(args.note)
-    if not heading:
-        raise UsageError("write needs a section: 'Note#Heading'.")
     body = _body(args)
     if body is None:
         raise UsageError("Give the new section text with --body TEXT or --stdin.")
-    result = _store(args).write_section(ref, heading, body, args.if_match, lease=args.lease)
-    return _write_result(args, result, "Rewrote")
+    payload = _api(args).write_section(args.note, body, if_match=args.if_match, lease=args.lease)
+    return _write_result(args, payload, "Rewrote")
 
 
 def cmd_rename(args) -> int:
-    r = _store(args).rename(args.note, args.new_path, wait=args.wait)
-    text = f"Renamed {r.old} → {r.new}; rewrote {r.links} links in {len(r.rewritten)} other notes; hash {r.hash}"
-    _out(args, {"old": r.old, "new": r.new, "hash": r.hash, "rewritten": r.rewritten, "links": r.links}, text)
+    r = _api(args).rename(args.note, args.new_path, wait=args.wait)
+    text = (
+        f"Renamed {r['old']} → {r['new']}; rewrote {r['links']} links in {len(r['rewritten'])} other notes; "
+        f"hash {r['hash']}"
+    )
+    _out(args, r, text)
     return EXIT_OK
 
 
+# --- leases ----------------------------------------------------------------------------------------------------
 def cmd_lease(args) -> int:
-    index = _index(args)
-    ref, heading, block_id = split_ref(args.note)
-    note = index.note(index.resolve(ref))
-    lease = Leases(index.vault).acquire(scope_for(note, heading, block_id), ttl=args.ttl, wait=args.wait)
-    text = f"Leased {lease.scope.label} until {lease.to_json()['expires']}; token {lease.token}"
-    _out(args, lease.to_json(token=True), text)  # the holder sees its token; nobody else ever does
+    lease = _api(args).lease(args.note, ttl=args.ttl, wait=args.wait)
+    _out(args, lease, f"Leased {lease['scope']} until {lease['expires']}; token {lease['token']}")
     return EXIT_OK
 
 
 def cmd_renew(args) -> int:
-    lease = Leases(_vault(args)).renew(args.token, args.ttl)
-    limit = f" (its {MAX_HOLD_S / 60:g}-minute limit)" if lease.expires >= lease.since + MAX_HOLD_S else ""
-    _out(args, lease.to_json(), f"Renewed {lease.scope.label} until {lease.to_json()['expires']}{limit}")
+    lease = _api(args).renew(args.token, ttl=args.ttl)
+    limit = f" (its {MAX_HOLD_S / 60:g}-minute limit)" if lease["limit"] else ""
+    _out(args, lease, f"Renewed {lease['scope']} until {lease['expires']}{limit}")
     return EXIT_OK
 
 
 def cmd_release(args) -> int:
-    lease = Leases(_vault(args)).release(args.token)
-    _out(args, lease.to_json(), f"Released {lease.scope.label}")
+    lease = _api(args).release(args.token)
+    _out(args, lease, f"Released {lease['scope']}")
     return EXIT_OK
 
 
 def cmd_leases(args) -> int:
-    vault = _vault(args)
-    note = _index(args).resolve(split_ref(args.note)[0]) if args.note else None
-    held, waiting = Leases(vault).current(note)
-    me = identity()
-    lines = [f"{x.scope.label}  {x.describe()}" + (f"  token {x.token}" if is_holder(x, me) else "") for x in held]
-    lines += [f"{w.scope.label}  waiting: {w.agent}" + (f" ({w.session})" if w.session else "") for w in waiting]
-    _out(
-        args,
-        {"leases": [x.to_json(token=is_holder(x, me)) for x in held], "waiting": [w.to_json() for w in waiting]},
-        "\n".join(lines) if lines else "No leases.",
-    )
+    payload = _api(args).leases(args.note)
+    lines = [
+        f"{x['scope']}  {describe_lease(x)}" + (f"  token {x['token']}" if "token" in x else "")
+        for x in payload["leases"]
+    ]
+    lines += [
+        f"{w['scope']}  waiting: {w['agent']}" + (f" ({w['session']})" if w["session"] else "")
+        for w in payload["waiting"]
+    ]
+    _out(args, payload, "\n".join(lines) if lines else "No leases.")
     return EXIT_OK
 
 
+# --- history ---------------------------------------------------------------------------------------------------
 def cmd_versions(args) -> int:
-    index = _index(args)
-    path = index.resolve(split_ref(args.note)[0])
-    with History(index.vault) as history:
-        if args.show:
-            text = history.text(args.show)
-            if text is None:
-                raise UsageError(f"No stored version with hash {args.show}.")
-            _out(args, {"note": path, "hash": args.show, "text": text}, text.rstrip())
-            return EXIT_OK
-        rows = history.versions(path, index.meta[path].id, args.limit)
-    items = [
-        {
-            "seq": v.seq,
-            "ts": v.ts,
-            "op": v.op,
-            "hash": v.hash,
-            "parent": v.parent,
-            "agent": v.agent,
-            "session": v.session,
-            "review": v.review,
-            "path": v.path,
-        }
-        for v in rows
-    ]
-    lines = [f"{path}: {len(items)} versions, newest first"]
+    api = _api(args)
+    if args.show:
+        try:
+            payload = api.version_text(args.note, args.show)
+        except LookupError as exc:
+            raise UsageError(str(exc)) from None
+        _out(args, payload, payload["text"].rstrip())
+        return EXIT_OK
+    payload = api.versions(args.note, limit=args.limit)
+    items = payload["versions"]
+    lines = [f"{payload['note']}: {len(items)} versions, newest first"]
     lines += [
         f"  {v['ts']}  {v['op']:<10} {v['hash']}  {v['agent'] or '-'}"
         + (f" ({v['session']})" if v["session"] else "")
         + ("  [review]" if v["review"] else "")
         for v in items
     ]
-    _out(args, {"note": path, "versions": items}, "\n".join(lines))
+    _out(args, payload, "\n".join(lines))
     return EXIT_OK
 
 
 def cmd_events(args) -> int:
-    vault = _vault(args)
-    note = None
-    if args.note:
-        index = _index(args)
-        note = index.resolve(split_ref(args.note)[0])
-    with History(vault) as history:
-        rows = history.events(agent=args.agent, note=note, kind=args.kind, since=args.since, limit=args.limit)
+    payload = _api(args).events(agent=args.agent, note=args.note, kind=args.kind, since=args.since, limit=args.limit)
     lines = [
         f"{e['ts']}  {e['agent']:<10} {e['kind']:<10} {e['note'] or '-'}"
         + (f" › {e['section']}" if e["section"] else "")
-        for e in rows
+        for e in payload["events"]
     ]
-    _out(args, {"events": rows}, "\n".join(lines) if lines else "No events.")
+    _out(args, payload, "\n".join(lines) if lines else "No events.")
     return EXIT_OK
 
 
@@ -500,7 +364,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     r = sub.add_parser("read", parents=[common], help="read a note's summary, one section, or all of it")
     r.add_argument("note", help="id, path, title or alias; add #Heading for a section or #^id for a block")
-    r.add_argument("--tier", choices=("summary", "section", "full"))
+    r.add_argument("--tier", choices=TIERS)
     r.add_argument("--wait", type=float, default=0.0, metavar="SECONDS", help="wait for an edit to finish first")
     r.set_defaults(func=cmd_read)
 
@@ -611,6 +475,7 @@ def main(argv: list[str] | None = None) -> int:
             stream.reconfigure(encoding="utf-8", errors="replace")
     args = build_parser().parse_args(argv)
     try:
+        checked(identity())  # the reserved agent is refused here as the engine refuses it
         code: int = args.func(args)
         return code
     except (UsageError, LookupError, ValueError) as exc:
@@ -625,6 +490,16 @@ def main(argv: list[str] | None = None) -> int:
     except LockTimeout as exc:
         print(f"busy: {exc}", file=sys.stderr)
         return EXIT_LOCK
+    except EngineDown as exc:
+        if exc.sent:
+            hint = "The write may or may not have landed: read the note to check before retrying."
+        else:
+            hint = "With PRAETORIUM_URL set, writes go through the engine: start it (praetoriumd serve) or retry later."
+        print(f"error: {exc}. {hint}", file=sys.stderr)
+        return EXIT_ENGINE
+    except EngineError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_ENGINE
     finally:
-        if getattr(args, "opened_index", None) is not None:
-            args.opened_index.close()
+        if getattr(args, "opened_api", None) is not None:
+            args.opened_api.close()

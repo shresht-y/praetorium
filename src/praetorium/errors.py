@@ -29,3 +29,11 @@ class LeaseHeld(LockTimeout):
         self.holders = holders
         self.queued = queued
         self.waited = waited
+
+
+class UsageError(Exception):
+    """The request itself is wrong: a missing argument, a bad option, a section or block that doesn't exist."""
+
+
+class WaitCancelled(Exception):
+    """A wait was abandoned before it ended: the engine's client went away, or the engine is stopping."""

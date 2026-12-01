@@ -1,17 +1,33 @@
 # CLI
 
 `praetorium` (alias `prae`) is the agents' main interface. It prints compact text by default and JSON with `--json`.
-Commands marked **P1** work today in direct mode; the rest are the contract for later phases. Their names and flags
-are fixed now so agents and the legion can be written against them.
+Commands marked **P1** arrived in Phase 1 and **P2** in Phase 2; all of them work in direct and client mode (below).
+Commands listed under "later" are the contract for later slices: their names and flags are fixed now so agents and
+the legion can be written against them.
 
 ## Environment
 | Variable | Meaning | Default |
 |---|---|---|
-| `PRAETORIUM_VAULT` | Vault root (direct mode) | none; `--vault` overrides |
-| `PRAETORIUM_URL`, `PRAETORIUM_TOKEN` | Engine address and token (Phase 2). When set, the CLI talks to the engine | unset: direct mode |
-| `PRAETORIUM_AGENT` | Profile name, e.g. `Finch` | `guest` |
+| `PRAETORIUM_VAULT` | Vault root, for direct mode and for reads when the engine is down | none; `--vault` overrides |
+| `PRAETORIUM_URL`, `PRAETORIUM_TOKEN` | Engine address (`http://127.0.0.1:7341`) and token. When `PRAETORIUM_URL` is set, the CLI talks to the engine (client mode) | unset: direct mode |
+| `PRAETORIUM_AGENT` | Profile name, e.g. `Finch`. `external` is reserved for changes made outside Praetorium and refused (exit 1) | `guest` |
 | `PRAETORIUM_ROLE` | Legion role, e.g. `vault` | empty |
 | `PRAETORIUM_SESSION` | One run: task and iteration | empty |
+
+## Direct mode and client mode
+- **Direct mode** (`PRAETORIUM_URL` unset): the CLI runs the library in-process on the vault's files. Writes take
+  the same vault lock, leases and history as the engine's, so they are safe next to a running engine. Tests,
+  first-time setup and a machine without an engine use it.
+- **Client mode** (`PRAETORIUM_URL` set; `PRAETORIUM_TOKEN` is then required): every command is sent to the engine
+  ([HTTP API](http-api.md)), with the identity variables as `X-Praetorium-*` headers. Text and `--json` output and
+  exit codes are the same as in direct mode.
+- **When the engine is down** in client mode:
+  - reads (`search`, `read`, `neighbors`, `backlinks`, `leases`, `versions`, `events`) fall back to direct mode,
+    with a notice on stderr; they need `PRAETORIUM_VAULT` or `--vault`, else they fail with exit code 4;
+  - writes (`append`, `supersede`, `set-props`, `create`, `draft`, `write`, `rename`, `lease`, `renew`,
+    `release`) fail with exit code 4 and never go around the engine. If the engine stopped answering after the
+    request was sent, the message says the write may have landed: read the note before retrying.
+  - On Windows, finding out that nothing listens takes about 2 seconds (the OS retries the connection).
 
 ## Addressing notes
 `<note>` is any of these, case-insensitive:
@@ -66,6 +82,7 @@ around the next, in that order, but needn't be its direct parent.
   `section_hash`, the hash of that section's text, for `write --if-match`.
 - `full` is the whole file.
 - `<note>#^<id>` (or `<note>^<id>`) reads one block by its block ID.
+- `--json` output carries `tier`: which read it was (`summary`, `section`, `full` or `block`).
 - If someone else holds a write lease on what you read (the block, the section, or for summary and full reads
   any part of the note), you get the last saved version, with a notice on stderr ("note: … is being edited by
   Finch …") and the lease in `--json` output (`lease`, else `null`).
@@ -210,7 +227,7 @@ A lease says "I am editing this; wait for me" (PLAN.md, "Leases"; the code is `s
 
 **P2** `renew TOKEN [--ttl 120]`
 - Sets the expiry to `--ttl` seconds from now, but never past 30 minutes after the lease was taken (the message
-  says when that limit applies). Refused (exit 2) once the lease has lapsed: take a new one and re-read the note,
+  says when that limit applies; `--json` gives `limit: true`). Refused (exit 2) once the lease has lapsed: take a new one and re-read the note,
   since someone else may have written in between.
 
 **P2** `release TOKEN`
@@ -227,7 +244,7 @@ A lease says "I am editing this; wait for me" (PLAN.md, "Leases"; the code is `s
 - `--show HASH` prints the note's text at that version.
 
 **P2** `events [--agent A] [--note N] [--kind K] [--since ISO-TIME] [--limit 50]`
-- Recent events, newest first ([events](events.md)).
+- Recent events, newest first ([events](events.md)). With `--json`, each carries its `seq`.
 
 ## Exit codes
 | Code | Meaning |
@@ -236,3 +253,4 @@ A lease says "I am editing this; wait for me" (PLAN.md, "Leases"; the code is `s
 | `1` | usage error or note not found |
 | `2` | write refused (schema, mismatch, ambiguity) |
 | `3` | busy: someone else holds a lease on the target or is queued for it ahead of you (and `--wait` ran out), or the vault write lock or a database stayed locked |
+| `4` | client mode: the engine isn't answering (or failed), so a write wasn't made, or a read had no vault to fall back to |

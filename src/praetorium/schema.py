@@ -72,6 +72,16 @@ def folder_matches(folder: str, pattern: str) -> bool:
     return folder == pattern
 
 
+def schema_stamp(vault: Path) -> tuple[int, int] | None:
+    """The vault's schema file's modification time and size (None without one): a long-lived process re-reads the
+    schema when this changes, so it enforces what a direct-mode command would."""
+    try:
+        st = (vault / ".praetorium" / "schema.toml").stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
 def load_schema(vault: Path) -> Schema:
     raw = tomllib.loads(resources.files("praetorium").joinpath("default_schema.toml").read_text(encoding="utf-8"))
     override = vault / ".praetorium" / "schema.toml"

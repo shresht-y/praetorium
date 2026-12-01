@@ -39,14 +39,15 @@ import secrets
 import socket
 import sqlite3
 import time
-from collections.abc import Mapping, Sequence
-from contextlib import nullcontext, suppress
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager, nullcontext, suppress
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
 
-from praetorium.errors import LeaseHeld, LeaseRefused
+from praetorium.errors import LeaseHeld, LeaseRefused, WaitCancelled
 from praetorium.history import History, identity
 from praetorium.locks import pid_alive, vault_lock
 from praetorium.parse import Note, Section
@@ -65,6 +66,26 @@ HOST = socket.gethostname()
 FRONTMATTER = "\x00properties"  # the frontmatter's pseudo-section: no heading can produce it
 
 Who = Mapping[str, str]
+
+# Set by the engine around each request: says whether the caller has gone (or the engine is stopping), so a wait
+# stops polling, leaves the queue and logs `outcome: left` rather than holding a place nobody will use.
+_cancelled: ContextVar[Callable[[], bool] | None] = ContextVar("praetorium_cancelled", default=None)
+
+
+@contextmanager
+def cancellable(check: Callable[[], bool]) -> Iterator[None]:
+    """Waits inside this block end with `WaitCancelled` as soon as `check()` returns True (checked every poll)."""
+    token = _cancelled.set(check)
+    try:
+        yield
+    finally:
+        _cancelled.reset(token)
+
+
+def _check_cancelled() -> None:
+    check = _cancelled.get()
+    if check is not None and check():
+        raise WaitCancelled("The wait was abandoned: the caller went away or the engine is stopping.")
 
 
 class Clock(Protocol):
@@ -354,6 +375,7 @@ class Leases:
         ours = ticket is None  # a ticket this call issued, and so must withdraw on failure
         beat: float | None = None  # when this waiter last logged a `wait` event; None until it queues
         locked = False
+        returned = False
         with History(self.vault) as h:
             try:
                 while True:
@@ -405,15 +427,19 @@ class Leases:
                     if drop:
                         mine = None  # only once the commit has made it so
                     if ready:
+                        returned = True
                         return granted, mine
                     locked = free
                     if free:
                         continue
                     if now >= deadline:
                         raise self._held(scopes[0], blockers, queued, (now - start) if wait else 0.0)
+                    _check_cancelled()
                     self.clock.sleep(max(0.0, min(self.poll, deadline - now)))
             finally:
-                if mine is not None and ours and not keep:  # interrupted while queued: leave the queue
+                # interrupted or cancelled while queued: leave the queue. A reservation (`keep`) is the caller's
+                # to drop only once it has been handed over.
+                if mine is not None and ours and not (keep and returned):
                     with suppress(sqlite3.Error):
                         self._drop(h, mine)
                         if beat is not None:
@@ -570,6 +596,13 @@ class Leases:
                 with History(self.vault) as h:
                     self._waited(h, scope, who, waited, read=True)
                 beat = now
+            try:
+                _check_cancelled()
+            except WaitCancelled:
+                if beat is not None:
+                    with History(self.vault) as h:
+                        self._waited(h, scope, who, waited, read=True, outcome="left")
+                raise
             self.clock.sleep(max(0.0, min(self.poll, wait - waited)))
         if beat is not None:
             with History(self.vault) as h:

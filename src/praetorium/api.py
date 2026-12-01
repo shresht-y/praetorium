@@ -1,0 +1,417 @@
+"""The operations behind every interface: the CLI in direct mode and the engine's HTTP API call these, and both
+return their payloads unchanged (the CLI's `--json` output is the HTTP response body). Text rendering lives in the
+CLI and works from these payloads alone, so it is the same in direct and client mode.
+
+An `Api` serves one vault through one index. It is not thread-safe: the engine keeps one per worker thread. The
+caller's identity is the acting identity (`identity.py`), so the engine wraps each request in `acting_as`.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from praetorium import events
+from praetorium.errors import UsageError, WriteRefused
+from praetorium.frontmatter import Value
+from praetorium.history import History
+from praetorium.identity import identity
+from praetorium.index import NoteMeta, VaultIndex, open_index
+from praetorium.leases import DEFAULT_TTL_S, MAX_HOLD_S, Lease, Leases, Scope, is_holder, scope_for
+from praetorium.parse import Note, estimate_tokens
+from praetorium.query import parse_query
+from praetorium.schema import load_schema
+from praetorium.search import UNITS, Hit, search
+from praetorium.store import Store, WriteResult
+from praetorium.vault import split_ref
+
+TIERS = ("summary", "section", "full")
+PRESENCE_S = 20.0  # an agent's latest event decides its state for this long; after that it is idle
+AGENTS_WINDOW_S = 3600.0  # the Agents list shows agents seen this recently
+# Events after which an agent counts as editing. The presence rule in docs/events.md names lease, append and
+# supersede; the writes added since then count too.
+EDITING = frozenset({"lease", "append", "supersede", "set-props", "write", "create", "draft", "rename"})
+
+
+def _hit_json(h: Hit) -> dict:
+    return {
+        "unit": h.unit,
+        "note": h.note.path,
+        "section": h.section,
+        "line": h.line,
+        "block": h.block_id,
+        "score": round(h.score, 2),
+        "tokens": h.tokens,
+        "text": h.text,
+    }
+
+
+def _summary(note: Note) -> dict:
+    outline = [
+        {
+            "heading": s.heading,
+            "level": s.level,
+            "line": s.start + 1,
+            "tokens": estimate_tokens(note.slice(s.start, s.end)),
+        }
+        for s in note.sections
+        if s.level
+    ]
+    return {
+        "note": note.path,
+        "hash": note.hash,
+        "tokens": note.tokens,
+        **{k: note.prop(k) for k in ("type", "status", "updated", "summary")},
+        "aliases": note.prop_list("aliases"),
+        "links": note.links,
+        "outline": outline,
+    }
+
+
+def _read_scope(note: Note, heading: str | None, block_id: str | None, tier: str) -> Scope:
+    """What a read covers: the block, the section, or (summary and full reads) the whole note."""
+    try:
+        if block_id:
+            return scope_for(note, block=block_id)
+        if heading and tier == "section":
+            return scope_for(note, heading)
+    except WriteRefused:
+        pass  # a missing block or section is reported by the read itself
+    return scope_for(note)
+
+
+def _write_json(result: WriteResult) -> dict:
+    return {"note": result.path, "section": result.section, "line": result.line, "hash": result.hash}
+
+
+class Api:
+    def __init__(self, vault: Path, index: VaultIndex | None = None):
+        self.vault = vault
+        self._index = index
+        self._owns_index = index is None
+
+    @property
+    def index(self) -> VaultIndex:
+        if self._index is None:
+            self._index = open_index(self.vault, load_schema(self.vault))
+        return self._index
+
+    def close(self) -> None:
+        if self._owns_index and self._index is not None:
+            self._index.close()
+            self._index = None
+
+    def __enter__(self) -> Api:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def _store(self) -> Store:
+        return Store(self.vault, self.index.schema, self.index)
+
+    def _path(self, ref: str) -> str:
+        return self.index.resolve(split_ref(ref)[0])
+
+    # --- reading -----------------------------------------------------------------------------------------------
+    def search(
+        self, query: str, *, unit: str = "bullet", limit: int = 8, budget: int | None = None, include_all: bool = False
+    ) -> dict:
+        if unit not in UNITS:
+            raise UsageError(f"unit must be one of {', '.join(UNITS)}.")
+        parsed = parse_query(query)
+        if parsed.is_empty:
+            raise UsageError("The query has no words or filters.")
+        hits = search(self.index, parsed, unit=unit, limit=limit, budget=budget, include_all=include_all)
+        events.record(
+            self.vault,
+            "search",
+            None,
+            None,
+            query=query,
+            unit=unit,
+            results=list(dict.fromkeys(h.note.path for h in hits)),
+            hits=[[h.note.path, h.line, h.block_id] for h in hits],
+        )
+        if not hits:
+            return {"results": []}
+        return {"results": [_hit_json(h) for h in hits], "tokens": sum(h.tokens for h in hits)}
+
+    def read(self, ref: str, *, tier: str | None = None, wait: float = 0.0) -> dict:
+        """`ref` is `Note`, `Note#Heading` or `Note#^block`. The payload's `tier` says which read it was (`summary`,
+        `section`, `full` or `block`), and `lease` is someone else's lease on what was read, if any."""
+        if tier is not None and tier not in TIERS:
+            raise UsageError(f"tier must be one of {', '.join(TIERS)}.")
+        index = self.index
+        name, heading, block_id = split_ref(ref)
+        path = index.resolve(name)
+        note = index.note(path)
+        tier = "block" if block_id else tier or ("section" if heading else "summary")
+        leases = Leases(self.vault)
+        scope = _read_scope(note, heading, block_id, tier)
+        if wait:
+            leases.wait_clear(scope, wait)
+            index.refresh()
+            note = index.note(path)
+        holders = leases.held(scope)
+        payload = self._read_payload(note, tier, heading, block_id)
+        return {**payload, "tier": tier, "lease": holders[0].to_json() if holders else None}
+
+    def _read_payload(self, note: Note, tier: str, heading: str | None, block_id: str | None) -> dict:
+        if block_id:
+            block = note.block(block_id)
+            if block is None:
+                have = ", ".join("^" + b.block_id for b in note.blocks if b.block_id) or "none"
+                raise UsageError(f"{note.path} has no block ^{block_id}. Its block IDs: {have}.")
+            events.record(self.vault, "read", note.path, block.section, tier="block", block=block.block_id)
+            return {
+                "note": note.path,
+                "hash": note.hash,
+                "section": block.section,
+                "block": block.block_id,
+                "line": block.start + 1,
+                "tokens": estimate_tokens(block.text),
+                "text": block.text,
+            }
+        if tier == "section":
+            if not heading:
+                raise UsageError("--tier section needs a heading: read 'Note#Heading'.")
+            sec = note.section(heading)
+            if sec is None:
+                have = ", ".join(s.heading for s in note.sections if s.level) or "none"
+                raise UsageError(f"{note.path} has no section '{heading}'. Its sections: {have}.")
+            text = note.slice(sec.start, sec.end).rstrip()
+            events.record(self.vault, "read", note.path, sec.heading, tier=tier)
+            return {
+                "note": note.path,
+                "hash": note.hash,
+                "section": sec.heading,
+                "section_hash": note.section_hash(sec),
+                "line": sec.start + 1,
+                "tokens": estimate_tokens(text),
+                "text": text,
+            }
+        if tier == "full":
+            events.record(self.vault, "read", note.path, None, tier=tier)
+            return {"note": note.path, "hash": note.hash, "tokens": note.tokens, "text": note.text}
+        events.record(self.vault, "read", note.path, None, tier="summary")
+        return _summary(note)
+
+    def neighbors(
+        self, ref: str, *, hops: int = 1, inbound: bool = False, outbound: bool = False, limit: int = 50
+    ) -> dict:
+        path = self._path(ref)
+        both = not (inbound or outbound)
+        items = self.index.neighbors(path, hops, inbound=both or inbound, outbound=both or outbound, limit=limit)
+        events.record(self.vault, "neighbors", path, None, hops=hops, results=[i["path"] for i in items if i["path"]])
+        return {"note": path, "neighbors": items}
+
+    def backlinks(self, ref: str, *, unlinked: bool = False) -> dict:
+        index = self.index
+        path = self._path(ref)
+        linked = []
+        for ln in index.backlinks(path):
+            src = index.note(ln.src)
+            block = src.block_at(ln.line - 1)
+            context = block.text if block else src.lines[ln.line - 1].rstrip("\r\n")
+            linked.append(
+                {
+                    "note": ln.src,
+                    "line": ln.line,
+                    "kind": ln.kind,
+                    "embed": ln.embed,
+                    "heading": ln.heading,
+                    "block": ln.block,
+                    "text": context,
+                }
+            )
+        mentions = [{"note": p, "line": n, "text": t} for p, n, t in index.unlinked_mentions(path)] if unlinked else []
+        events.record(
+            self.vault,
+            "backlinks",
+            path,
+            None,
+            results=list(dict.fromkeys(x["note"] for x in linked)),
+            unlinked=unlinked,
+        )
+        return {"note": path, "linked": linked, "unlinked": mentions}
+
+    def graph(self, *, local: str | None = None, hops: int = 1) -> dict:
+        """Nodes and edges for the UI's graph: the whole vault, or (`local`) one note and everything within `hops`
+        links of it. Links between the same two notes are one edge, with `links` counting them. Unresolved link
+        targets are nodes with `path` None, as in Obsidian."""
+        index = self.index
+        index.sync()
+        if local is not None:
+            center = self._path(local)
+            near = index.neighbors(center, hops, limit=None)
+            paths = {center, *(i["path"] for i in near if i["path"])}
+            rows = [ln for p in sorted(paths) for ln in index.outlinks(p) if ln.dest in paths or ln.src == center]
+        else:
+            paths = set(index.meta)
+            rows = index.all_links()
+        nodes = [_node(index.meta[p]) for p in sorted(paths)]
+        edges: dict[tuple[str, str], dict] = {}
+        unresolved: set[str] = set()
+        for ln in rows:
+            if ln.dest is not None and ln.dest not in index.meta:
+                continue  # an attachment
+            if ln.dest is None:
+                unresolved.add(ln.target)
+            key = (ln.src, ln.dest or "?" + ln.target)
+            edge = edges.setdefault(key, {"src": ln.src, "dest": ln.dest, "target": ln.target, "links": 0})
+            edge["links"] += 1
+        nodes += [{"path": None, "target": t} for t in sorted(unresolved)]
+        return {"nodes": nodes, "edges": list(edges.values())}
+
+    def agents(self, *, window: float = AGENTS_WINDOW_S) -> dict:
+        """Agents seen in the last `window` seconds, newest first, each with its live state worked out from its
+        latest event (docs/events.md, "Presence"). Profiles (avatar, color, reports-to) come in Phase 4."""
+        now = datetime.now(UTC)
+        since = (now - timedelta(seconds=window)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        with History(self.vault) as history:
+            latest = history.latest_by_agent(since)
+        items = []
+        for e in latest:
+            age = (now - datetime.fromisoformat(e["ts"].replace("Z", "+00:00"))).total_seconds()
+            items.append(
+                {
+                    "agent": e["agent"],
+                    "role": e["role"],
+                    "session": e["session"],
+                    "state": presence(e["kind"], e["detail"], age),
+                    "kind": e["kind"],
+                    "note": e["note"],
+                    "section": e["section"],
+                    "ts": e["ts"],
+                }
+            )
+        return {"agents": items}
+
+    # --- writing -----------------------------------------------------------------------------------------------
+    def append(self, ref: str, section: str, text: str, *, if_match: str | None = None, wait: float = 0.0) -> dict:
+        return _write_json(self._store().append(ref, section, text, if_match, wait=wait))
+
+    def supersede(self, ref: str, match: str, text: str, *, if_match: str | None = None, wait: float = 0.0) -> dict:
+        return _write_json(self._store().supersede(ref, match, text, if_match, wait=wait))
+
+    def set_props(
+        self, ref: str, props: dict[str, Value | None], *, if_match: str | None = None, wait: float = 0.0
+    ) -> dict:
+        return _write_json(self._store().set_props(ref, props, if_match, wait=wait))
+
+    def create(
+        self,
+        note_type: str,
+        title: str,
+        *,
+        props: dict[str, Value] | None = None,
+        body: str | None = None,
+        folder: str | None = None,
+        draft: bool = False,
+    ) -> dict:
+        result = self._store().create(note_type, title, props=props, body=body, folder=folder, draft=draft)
+        return _write_json(result)
+
+    def write_section(self, ref: str, body: str, *, if_match: str, lease: str | None = None) -> dict:
+        """`ref` is `Note#Heading`."""
+        name, heading, _ = split_ref(ref)
+        if not heading:
+            raise UsageError("write needs a section: 'Note#Heading'.")
+        return _write_json(self._store().write_section(name, heading, body, if_match, lease=lease))
+
+    def rename(self, ref: str, new_path: str, *, wait: float = 0.0) -> dict:
+        r = self._store().rename(ref, new_path, wait=wait)
+        return {"old": r.old, "new": r.new, "hash": r.hash, "rewritten": r.rewritten, "links": r.links}
+
+    # --- leases ------------------------------------------------------------------------------------------------
+    def lease(self, ref: str, *, ttl: float = DEFAULT_TTL_S, wait: float = 0.0) -> dict:
+        """`ref` is `Note`, `Note#Heading` or `Note#^block`. The payload carries the token: only its holder sees it."""
+        name, heading, block_id = split_ref(ref)
+        note = self.index.note(self.index.resolve(name))
+        lease = Leases(self.vault).acquire(scope_for(note, heading, block_id), ttl=ttl, wait=wait)
+        return lease.to_json(token=True)
+
+    def renew(self, token: str, *, ttl: float = DEFAULT_TTL_S) -> dict:
+        lease = Leases(self.vault).renew(token, ttl)
+        return {**lease.to_json(), "limit": lease.expires >= lease.since + MAX_HOLD_S}
+
+    def release(self, token: str) -> dict:
+        return Leases(self.vault).release(token).to_json()
+
+    def leases(self, ref: str | None = None) -> dict:
+        note = self._path(ref) if ref else None
+        held, waiting = Leases(self.vault).current(note)
+        me = identity()
+        return {
+            "leases": [_lease_json(x, me) for x in held],
+            "waiting": [w.to_json() for w in waiting],
+        }
+
+    # --- history -----------------------------------------------------------------------------------------------
+    def versions(self, ref: str, *, limit: int = 20) -> dict:
+        path = self._path(ref)
+        with History(self.vault) as history:
+            rows = history.versions(path, self.index.meta[path].id, limit)
+        items = [
+            {
+                "seq": v.seq,
+                "ts": v.ts,
+                "op": v.op,
+                "hash": v.hash,
+                "parent": v.parent,
+                "agent": v.agent,
+                "session": v.session,
+                "review": v.review,
+                "path": v.path,
+            }
+            for v in rows
+        ]
+        return {"note": path, "versions": items}
+
+    def version_text(self, ref: str, digest: str) -> dict:
+        path = self._path(ref)
+        with History(self.vault) as history:
+            text = history.text(digest)
+        if text is None:
+            raise LookupError(f"No stored version with hash {digest}.")
+        return {"note": path, "hash": digest, "text": text}
+
+    def events(
+        self,
+        *,
+        agent: str | None = None,
+        note: str | None = None,
+        kind: str | None = None,
+        since: str | None = None,
+        limit: int = 50,
+    ) -> dict:
+        path = self._path(note) if note else None
+        with History(self.vault) as history:
+            rows = history.events(agent=agent, note=path, kind=kind, since=since, limit=limit)
+        return {"events": rows}
+
+
+def _lease_json(lease: Lease, me: dict[str, Any]) -> dict:
+    return lease.to_json(token=is_holder(lease, me))
+
+
+def _node(m: NoteMeta) -> dict:
+    return {
+        "path": m.path,
+        "id": m.id,
+        "title": m.title,
+        "type": m.prop("type"),
+        "status": m.prop("status"),
+        "tokens": m.tokens,
+    }
+
+
+def presence(kind: str, detail: dict, age: float) -> str:
+    """An agent's state from its latest event, `age` seconds old (docs/events.md, "Presence")."""
+    if age > PRESENCE_S:
+        return "idle"
+    if kind == "wait" and "outcome" not in detail:  # a wait that has ended logs its outcome
+        return "waiting"
+    return "editing" if kind in EDITING else "reading"

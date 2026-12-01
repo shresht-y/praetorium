@@ -1,7 +1,27 @@
+"""The CLI. Every test that uses a vault runs twice: in direct mode, and in client mode against an engine serving
+that vault (Task 2d), so both modes are held to the same output and exit codes."""
+
 import json
+
+import pytest
 
 from conftest import events
 from praetorium.cli import main
+
+
+@pytest.fixture(autouse=True, params=["direct", "client"])
+def mode(request, monkeypatch):
+    if request.param == "direct":
+        yield "direct"
+        return
+    if "vault" not in request.fixturenames:
+        pytest.skip("client mode needs a vault to serve")
+    daemon = request.getfixturevalue("daemon")
+    token, _ = request.getfixturevalue("tokens").new("cli")
+    monkeypatch.setenv("PRAETORIUM_URL", daemon.urls[0])
+    monkeypatch.setenv("PRAETORIUM_TOKEN", token)
+    yield "client"
+    assert daemon.engine._apis, "client mode never reached the engine"
 
 
 def run(capsys, *argv):
@@ -124,11 +144,11 @@ def test_2b_commands(vault, capsys, monkeypatch):
 def test_l6_a_busy_database_is_exit_code_3(vault, capsys, monkeypatch):
     import sqlite3
 
-    from praetorium import cli
+    from praetorium import api
 
     def busy(*args, **kwargs):
         raise sqlite3.OperationalError("database is locked")
 
-    monkeypatch.setattr(cli, "search", busy)
+    monkeypatch.setattr(api, "search", busy)
     code, _, err = run(capsys, "search", "x", "--vault", str(vault))
     assert code == 3 and err.startswith("busy:")

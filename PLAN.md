@@ -208,6 +208,10 @@ bypass the locks, presence and schema checks and turn every concurrent edit into
   - `PRAETORIUM_SESSION`: the run, i.e. task and iteration.
 - Anything without them, such as your own Claude sessions, shows up as `guest`. A guest can read and make short
   writes, but can't take a lease: a lease belongs to one agent and session.
+- **Trust (decided 2026-12-01, Task 2d audit M3):** the bearer token is the trust boundary; the identity a client
+  states (environment, or headers over HTTP) is taken as given. Leases and attribution guard against mistakes, not
+  against a token holder who lies. The agent `external` is reserved for outside changes and refused from clients.
+  Binding tokens to agents is a later option (Backlog).
 - `praetoriumd` listens on localhost and the tailnet address only, and requires the token. The browser UI asks for it
   once and keeps it in a cookie.
 - **When the engine is down:**

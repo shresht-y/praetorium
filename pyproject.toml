@@ -10,6 +10,7 @@ dependencies = []
 [project.scripts]
 praetorium = "praetorium.cli:main"
 prae = "praetorium.cli:main"
+praetoriumd = "praetorium.server:main"
 
 [dependency-groups]
 dev = [

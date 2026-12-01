@@ -19,6 +19,7 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from praetorium.errors import LockTimeout
+from praetorium.identity import identity
 
 POLL_S = 0.02
 LOCK_TIMEOUT_S = 10.0  # how long a write waits for the vault write lock by default; writes hold it for milliseconds
@@ -109,9 +110,10 @@ def vault_lock(vault: Path, timeout: float = LOCK_TIMEOUT_S) -> Iterator[None]:
     state.mkdir(exist_ok=True)
     holder = state / "write.holder"
     with file_lock(state / "write.lock", timeout, f"The vault write lock is held ({_holder(holder)}). Try again."):
+        who = identity()
         info = {
-            "agent": os.environ.get("PRAETORIUM_AGENT") or "guest",
-            "session": os.environ.get("PRAETORIUM_SESSION", ""),
+            "agent": who["agent"],
+            "session": who["session"],
             "pid": os.getpid(),
             "since": time.time(),
         }

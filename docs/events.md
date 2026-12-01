@@ -6,18 +6,20 @@ Every read and write produces one event. Events feed the live graph, the agents 
   history, in direct mode and in the engine alike. Phase 1 wrote `events.jsonl` instead; that file is no longer
   written. `prae events` reads them.
 - Recording is best-effort: a failure to log never fails the command.
-- Events older than 30 days are pruned (checked every 500 events). Versions are never pruned.
-- **Engine (slice 2d):** events are also streamed at `GET /events` as server-sent events.
+- Events older than 30 days are pruned (checked every 500 events), except each note's newest `external_change` and
+  newest `rename` away from it, which the file watcher needs to know what a note last held. Versions are never pruned.
+- **Engine (slice 2d):** events are also streamed at `GET /events` as server-sent events; see Streaming.
 
 ## Shape
 ```json
-{"v": 1, "ts": "2026-11-24T14:02:11.483Z", "agent": "Finch", "role": "vault", "session": "task-42/3",
+{"v": 1, "seq": 4182, "ts": "2026-11-24T14:02:11.483Z", "agent": "Finch", "role": "vault", "session": "task-42/3",
  "kind": "append", "note": "Knowledge/Vault recall.md", "section": "Gotchas", "detail": {"hash": "3f9c0a1b2d4e"}}
 ```
 
 | Field | Meaning |
 |---|---|
 | `v` | Schema version of the event, currently `1` |
+| `seq` | The event's place in the log, increasing; a stream's event id (since slice 2d) |
 | `ts` | UTC time, millisecond precision |
 | `agent`, `role`, `session` | From `PRAETORIUM_AGENT`, `PRAETORIUM_ROLE` and `PRAETORIUM_SESSION`; `agent` defaults to `guest` |
 | `kind` | See below |
@@ -42,16 +44,35 @@ Every read and write produces one event. Events feed the live graph, the agents 
 | `create`, `draft` | P2 | `hash`, `id`, `type`, `review` |
 | `write` | P2 | `hash`, `line` (first line of the new text), `review` |
 | `rename` | P2 | `hash`, `renamed_from`, `rewritten` (other notes whose links changed), `links` (how many), `review` |
-| `external_change` | P2 | `hash` (new), `source` (`watcher` or `git`) |
+| `external_change` | P2 | `hash` (new; `null` with `deleted: true` when the file is gone), `source` (`watcher`; `write` when a write through Praetorium found the edit first, under the vault lock, and records it just before its own version; `git` from slice 2e). Recorded under agent `external`, role `watcher`, by the engine's file watcher or by that write, when a note's file doesn't hold what Praetorium last knew of it (its last stored version, its last `external_change`, or its move away by a rename, whichever is newest): an edit in Obsidian, a new note, a deleted or renamed one, a git pull, or one made while the engine was down (reported at start, once, for notes the history knows). Each change is reported once; going back to an earlier text is a change too. One exception: a note Praetorium has no record of at all, edited outside and then written through Praetorium before the watcher looks (about a second), keeps the outside text as that write's `baseline` version, with no event. Writes through Praetorium never produce one |
 | `conflict` | P2 | `expected`, `actual` |
 
 Writes carry their text, and searches their query and results, so one session's events replay what an agent
 looked for and what it decided. The Logs screen shows them, and the retrieval eval and any future curator model
 (see `docs/research/scale-and-small-models.md`) are built from them.
 
+## Streaming
+`GET /events` with `Accept: text/event-stream` is a server-sent event stream (`src/praetorium/server.py`,
+`src/praetorium/stream.py`). It takes the listing's `agent` and `note` filters.
+
+- Each event is one message: `id: <seq>` and `data: <the event as JSON>`. There is no `event:` field, so an
+  `EventSource`'s `onmessage` gets every kind. The stream starts with `retry: 2000`, and an idle stream sends a
+  `: keep-alive` comment every 10 seconds.
+- **Where it starts:** a new stream sends events from the moment it connects. With `Last-Event-ID` (which
+  `EventSource` sends when it reconnects) it first replays every stored event after that id, then goes live, with
+  no gap and no repeat. `last_id=<seq>` in the query does the same, for clients that can't set headers; the
+  header wins if both are given. `since=<ISO time>` replays from that time instead.
+- **Source:** one broadcaster thread reads new rows from the `events` table about four times a second and hands them
+  to every stream. Because it reads the table, streams also carry events recorded by other processes on the vault,
+  such as direct-mode CLI runs.
+- **Limits** (in code): 16 streams at once, `503 busy` beyond that; a stream that falls 2000 events behind is
+  closed, and its client catches up by reconnecting with `Last-Event-ID`. Streams end when the engine stops.
+
 ## Presence (UI rule)
 An agent's state comes from its latest event within the last 20 seconds:
-- `editing` after a `lease`, `append` or `supersede`;
-- `waiting` after a `wait`;
+- `editing` after a `lease` or a write (`append`, `supersede`, `set-props`, `write`, `create`, `draft`, `rename`);
+- `waiting` after a `wait` that is still going (one without an `outcome`);
 - `reading` after any other kind;
 - idle once no event has arrived for 20 seconds.
+
+`GET /agents` applies this rule (`src/praetorium/api.py`, `presence`).

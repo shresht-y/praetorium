@@ -147,6 +147,7 @@ class Store:
         self.index.sync()  # cheap: _op refreshed before taking the lock; this picks up commits since then
         path = self.index.resolve(ref)
         fresh = parse_note(path, read_text(self.vault / path))
+        self._report_outside(path, fresh.hash)
         if if_match and fresh.hash != if_match:
             raise WriteRefused(
                 f"{path} changed since you read it (hash {fresh.hash}, you had {if_match}). Read it again, then retry."
@@ -154,6 +155,15 @@ class Store:
         if scopes is not None:
             self.leases.admit(scopes(fresh), ticket=ticket)
         return fresh
+
+    def _report_outside(self, path: str, digest: str) -> None:
+        """Under the vault lock, before a write changes `path`: if the file holds text Praetorium doesn't know (an
+        outside edit the watcher hasn't recorded yet), record that edit now, before the write's own version, or the
+        write would absorb it without a trace (audit 2d M1). A note with no record at all can't be judged."""
+        with suppress(OSError, sqlite3.Error), History(self.vault) as history:
+            known = history.known_contents([path]).get(path)
+            if known is not None and digest not in known:
+                history.record_outside_change(path, digest, "write")
 
     def _check(self, before: Note | None, after: Note, drafts_ok: bool = False) -> None:
         old = check_note(before, self.schema, drafts_ok=drafts_ok) if before is not None else []
@@ -534,7 +544,10 @@ class Store:
             old = self.index.resolve(ref)
             plan = plan_rename(self.index, old, new_path)
             before = parse_note(old, read_text(self.vault / old))
-            others = [scope_for(parse_note(p, t)) for p, t in sorted(plan.originals.items())]
+            originals = [parse_note(p, t) for p, t in sorted(plan.originals.items())]
+            for seen in [before, *originals]:
+                self._report_outside(seen.path, seen.hash)
+            others = [scope_for(note) for note in originals]
             self.leases.admit([scope_for(before), *others], ticket=ticket)
             moved = parse_note(plan.new, plan.moved_text)
             self._check(before, moved)

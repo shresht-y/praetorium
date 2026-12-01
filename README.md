@@ -9,8 +9,9 @@ safe way to search and write it, and gives you one place to watch them do it.
   a review queue, and an editor.
 - **For the vault:** plain markdown stays the source of truth. Obsidian keeps working on the same folder.
 
-Status: early. Phase 1 ships the `praetorium` CLI (alias `prae`) in **direct mode**: it works on the vault files
-directly, with a file lock around writes. The engine daemon, HTTP API and UI come next. See [PLAN.md](PLAN.md).
+Status: early. The `praetorium` CLI (alias `prae`) works on the vault files directly (**direct mode**), or talks to
+the engine `praetoriumd` over HTTP (**client mode**). Remote MCP, git sync and the UI come next. See
+[PLAN.md](PLAN.md).
 
 ## Install
 
@@ -39,6 +40,17 @@ prae search "agent:Finch type:knowledge"      # notes an agent touched lately
 ```
 
 Agents identify themselves with `PRAETORIUM_AGENT`, `PRAETORIUM_ROLE` and `PRAETORIUM_SESSION`.
+
+### The engine
+```
+praetoriumd token new --label hub                     # prints a token once
+praetoriumd serve --vault /path/to/vault --listen 127.0.0.1 --listen <tailscale ip>
+export PRAETORIUM_URL=http://127.0.0.1:7341 PRAETORIUM_TOKEN=<token>
+prae search "lease timeout windows"                   # same commands, now through the engine
+```
+The engine serves the [HTTP API](docs/http-api.md) and a live event stream, picks up edits made in Obsidian, and
+listens only on loopback and Tailscale addresses. With the engine down, reads fall back to the files and writes fail
+rather than going around it.
 
 Interfaces: [CLI](docs/cli.md) · [events](docs/events.md) · [vault schema](docs/schema.md) · [HTTP API](docs/http-api.md).
 
