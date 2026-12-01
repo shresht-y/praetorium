@@ -1,6 +1,8 @@
-# Plan: Praetorium, the legion's knowledge hub (rev 1, 2026-11-24)
+# Plan: Praetorium, the legion's knowledge hub (rev 2, 2026-11-30)
 
-Status: **adopted 2026-11-24**; Phase 1 (contract) is done, Phase 2 (engine) is next. The name was chosen from a shortlist checked against
+Status: **adopted 2026-11-24**; Phase 1 (contract) is done, Phase 2 (engine) is next. Rev 2 (2026-11-30) adds
+sources, a lint pass, a current-state view and a benchmark against the LLM Wiki pattern (see "Sources, lint and
+current state"). The name was chosen from a shortlist checked against
 PyPI, npm and GitHub: a praetorium is the commander's headquarters in a legion camp. The CLI is `praetorium`, with
 `prae` as a short alias.
 
@@ -263,6 +265,31 @@ bypass the locks, presence and schema checks and turn every concurrent edit into
 - Both new `type`s and folders are added to the vault's `Schema.md` and its machine-readable twin
   (`.praetorium/schema.toml`).
 
+## Sources, lint and current state (from the LLM Wiki pattern)
+Four pieces taken from the LLM Wiki pattern for LLM-maintained Obsidian wikis. The vault already matches the
+pattern's schema file, catalog, log and git repo. It keeps two differences on purpose: bullets are appended and
+superseded, never rewritten (rewrites drift), and many agents write under leases and code-enforced rules. The
+comparison and reasoning are in `docs/research/llm-wiki.md`.
+- **Sources.** `Sources/<date> <title>.md`, `type: source`, with `url`, `kind` (article, paper, gist, report,
+  conversation), `retrieved` and `summary`. The body is fixed once created: the engine refuses body writes to a
+  source, and only its frontmatter `status` may change. Bullets cite a source with `Source: [[<source note>]]`, so
+  backlinks show what was learned from it. Ingest uses the existing writes: `create` the source, then `append` or
+  `supersede` bullets that cite it.
+- **Saving answers back.** A legion research or planning run that settles a question saves its report as a source
+  (`kind: report`) and distils its lasting facts into bullets. This covers the fleet's own findings and outside
+  material with one mechanism.
+- **Lint.** `praetorium lint` runs code checks: orphan notes, dead links, notes past the size limit, long supersede
+  chains, bullets citing missing sources, and sources nobody cites. A legion lint role on a timer adds a model pass
+  that proposes drafts for the review queue: contradictions between active bullets, stale claims, missing
+  cross-links, and gaps. It never writes directly. The owner's accept and reject decisions are kept as curator
+  training and eval data, so this is the curator's first stage (Phase 6).
+- **Current state.** First in code: `read --active` (and a UI toggle) shows a note with superseded bullets left
+  out. Later, if the benchmark favours it, a generated `## Current state` section is regenerated (never edited) by
+  the lint role. Each of its lines links the active bullets it summarises by block ID, and the engine refuses it if a
+  cited block is missing or superseded. This needs block IDs (owner decision 2).
+- **When.** These are separate tasks after Phase 2, alongside Phases 3–5. Sources and `read --active` come first,
+  then `praetorium lint`, then the lint role. The generated section waits for the benchmark (see Testing).
+
 ## Changes on the legion side (wire-legion)
 1. Launch sets the `PRAETORIUM_*` variables for every legionnaire.
 2. A guardrail hook (standard library, reads hook JSON on stdin, like the others) denies Read, Edit, Write, Grep
@@ -271,6 +298,8 @@ bypass the locks, presence and schema checks and turn every concurrent edit into
 4. The foreman writes reports and escalations with `praetorium create --type report`, and reads answers back.
 5. `legion doctor` checks that `praetoriumd` is reachable and that the token works.
 6. Legion exports its agent graph definition (roles and handoffs) as JSON for the Agents screen.
+7. The `research` and `plan` loops save settled reports as sources, and a lint role runs on a timer, proposing
+   drafts only (see "Sources, lint and current state").
 
 ## Repo layout
 ```
@@ -285,7 +314,8 @@ praetorium/
 ```
 
 ## Phases
-Each phase ends with a check on the real legion, not just tests.
+Each phase ends with a check on the real legion, not just tests. The tasks in "Sources, lint and current state"
+run alongside Phases 3–5, once Phase 2 is done.
 
 1. **Contract.**
    - Create the repo and move this plan into it.
@@ -346,7 +376,7 @@ Each phase ends with a check on the real legion, not just tests.
      and they only propose or rank:
      - a **curator** for the vault graph: engine rules for hygiene, embeddings for candidates, and a model only for
        the short judgment calls (duplicate, supersede, which section). It proposes into the review queue and never
-       writes. Skill files first; a fine-tuned small model once the event log holds enough decisions;
+       writes. It grows out of the lint role, trained on the owner's accept and reject decisions there. Skill files first; a fine-tuned small model once the event log holds enough decisions;
      - a **reranker and pruner** that orders and trims results for the asker, using the asker's role and task. It is
        trained on Claude's relevance labels;
      - an **update matcher** that tells running agents about new bullets relevant to their task. Updates come with
@@ -364,6 +394,11 @@ Each phase ends with a check on the real legion, not just tests.
   were checked by hand in Obsidian.
 - **Retrieval eval:** queries, each with the bullet that should come first, plus queries that should return nothing.
   It runs in CI and reports hit@1 and tokens per answer.
+- **LLM Wiki benchmark** (after the retrieval eval exists, reusing its harness): a compiled, pattern-style wiki built
+  from a frozen copy of a real vault, against the vault's bullets. Same questions for both: precise facts, synthesis,
+  cross-project, and "not in the vault". Measures: correctness, tokens and time per answer, freshness after a
+  superseding source, drift after N ingests, and upkeep tokens per ingest. It decides whether the generated
+  current-state section is built. Design: `docs/research/llm-wiki.md`, section 4.
 - **UI:** Playwright smoke tests driven by a recorded event stream, so the graph and presence can be tested without
   live agents.
 
@@ -389,6 +424,11 @@ Settled 2026-11-24:
   dependencies when they make the system much better (first candidate: `semantic`, for hybrid search). The vault
   is expected to grow large over years of use, so search is planned for that scale.
 
+Settled 2026-11-30:
+- **LLM Wiki pattern:** don't switch to it, but take four pieces from it: sources, saving answers back, lint and a
+  current-state view. Benchmark compiled pages against bullets before building a generated summary. Bullets stay
+  append-and-supersede. Why: `docs/research/llm-wiki.md`.
+
 Defaults in use until the owner says otherwise:
 - **Engine host:** the hub (laptop, WSL), next to the `vault` loop's clone.
 - **UI stack:** React.
@@ -402,3 +442,5 @@ Still open:
 4. **Manager models:** build the curator, reranker and update matcher as in `docs/research/scale-and-small-models.md`
    (taught by Claude, each shipped only when its benchmark beats the version without a model), and rule out direct
    weight editing?
+5. **Source bodies:** store a source's full clipped text, or only a summary and the link? Full text is better
+   for re-reading and lint, but it makes the vault larger and raises copyright questions if the vault is ever shared.
