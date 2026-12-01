@@ -271,7 +271,9 @@ pattern's schema file, catalog, log and git repo. It keeps two differences on pu
 superseded, never rewritten (rewrites drift), and many agents write under leases and code-enforced rules. The
 comparison and reasoning are in `docs/research/llm-wiki.md`.
 - **Sources.** `Sources/<date> <title>.md`, `type: source`, with `url`, `kind` (article, paper, gist, report,
-  conversation), `retrieved` and `summary`. The body is fixed once created: the engine refuses body writes to a
+  conversation), `retrieved` and `summary`. The body is a faithful summary in the vault's own words plus the link,
+  never the full clipped text (owner decision 2026-11-30). For the fleet's own reports the link is the
+  repo path or run record that holds the report. The body is fixed once created: the engine refuses body writes to a
   source, and only its frontmatter `status` may change. Bullets cite a source with `Source: [[<source note>]]`, so
   backlinks show what was learned from it. Ingest uses the existing writes: `create` the source, then `append` or
   `supersede` bullets that cite it.
@@ -428,6 +430,9 @@ Settled 2026-11-30:
 - **LLM Wiki pattern:** don't switch to it, but take four pieces from it: sources, saving answers back, lint and a
   current-state view. Benchmark compiled pages against bullets before building a generated summary. Bullets stay
   append-and-supersede. Why: `docs/research/llm-wiki.md`.
+- **Source bodies:** a summary and the link, not the full clipped text. Why: the vault stays small and can be
+  shared or open-sourced without copyright problems. The cost is that anything the summary leaves out has to be
+  fetched again from the link.
 
 Defaults in use until the owner says otherwise:
 - **Engine host:** the hub (laptop, WSL), next to the `vault` loop's clone.
@@ -442,5 +447,3 @@ Still open:
 4. **Manager models:** build the curator, reranker and update matcher as in `docs/research/scale-and-small-models.md`
    (taught by Claude, each shipped only when its benchmark beats the version without a model), and rule out direct
    weight editing?
-5. **Source bodies:** store a source's full clipped text, or only a summary and the link? Full text is better
-   for re-reading and lint, but it makes the vault larger and raises copyright questions if the vault is ever shared.

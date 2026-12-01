@@ -68,8 +68,9 @@ which builds the details with the user.
 
 ## 3. What to borrow
 
-1. **Sources.** A `Sources/` folder of `type: source` notes: a clipped article, paper, gist or research report,
-   with its URL and date. A source's body is fixed once created, and the engine refuses edits to it (frontmatter
+1. **Sources.** A `Sources/` folder of `type: source` notes for an article, paper, gist or research report: a
+   faithful summary plus its URL (or repo path) and date. Unlike the pattern, the note doesn't keep the full
+   clipped text, so the vault stays small and shareable (owner decision 2026-11-30). A source's body is fixed once created, and the engine refuses edits to it (frontmatter
    status can still change). Bullets cite it with `Source: [[<source note>]]`, so backlinks answer "what did we learn
    from this", and lint can find sources nobody cites. Ingest is the existing write path: create the source, then
    `append` or `supersede` bullets that cite it; nothing is rewritten.
