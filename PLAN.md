@@ -242,7 +242,10 @@ bypass the locks, presence and schema checks and turn every concurrent edit into
   - dockview for tabs and splits;
   - markdown-it with wikilink, callout and embed plugins, and Shiki for code in the reading view.
 - The engine serves the built UI.
-- A desktop wrapper (Tauri) can come later and adds nothing the browser lacks.
+- The browser stays the main way in: the hub usually runs with no one at it, and you watch it from another device.
+- **The installable app (later, settled 2026-12-01):** a Tauri app with an installer, for the machine that becomes
+  the hub (a server or a spare laptop). On first run it shows a setup wizard; after that, the same window is the hub
+  UI. See "Owner decisions".
 - **Screens**, matching the concept art's left rail:
 
 | Screen | Contents |
@@ -391,7 +394,9 @@ run alongside Phases 3–5, once Phase 2 is done.
      Needs: search events with block IDs and ranks, a short task description per session (`PRAETORIUM_TASK` from
      legion), Claude-labelled eval sets, and legion's per-loop model setting. Benchmarked against the planned
      search without a model (`docs/research/scale-and-small-models.md`, sections 4–5).
-   - The Tauri wrapper, Canvas, OTel export to legion's Grafana, more than one vault.
+   - **The installable app**: the Tauri wrapper, plus an installer and a first-run setup wizard (see "Owner
+     decisions", 2026-12-01). It can start once Phase 3's UI exists.
+   - Canvas, OTel export to legion's Grafana, more than one vault.
 
 ## Testing
 - **Engine:** pytest, standard library only, like the legion. Golden files for the parser; round-trip byte checks;
@@ -437,6 +442,24 @@ Settled 2026-11-30:
 - **Source bodies:** a summary and the link, not the full clipped text. Why: the vault stays small and can be
   shared or open-sourced without copyright problems. The cost is that anything the summary leaves out has to be
   fetched again from the link.
+
+Settled 2026-12-01:
+- **An installable app, not just a web UI.** Praetorium and the legion will ship as one desktop app (Tauri) with an
+  installer, so someone can set up a server or a spare laptop as the hub by installing one thing, then watch it in
+  the app.
+  - **First run is a setup wizard.** It creates the WSL distro (or skips that on Linux), installs the agent tools,
+    `legion` and `praetorium`, waits at each sign-in (Claude, GitHub, Tailscale) with instructions, and ends with
+    `legion doctor` shown as a checklist.
+  - **After that, the window is the hub UI**, the same React app the engine serves. Other devices keep using the
+    browser over the tailnet.
+  - **Setup steps live in scripts, not in the app.** The wizard runs the legion's rerunnable host bootstrap, so a
+    headless server can run the same steps over SSH and there is one setup path to maintain.
+  - **Order:** the bootstrap script first (needed for new machines anyway), the UI in Phase 3, then the app wraps
+    both.
+  - Why: a hub usually runs unattended, and the owner wants installing it to be one step, with a UI to look at while
+    it runs.
+  - Still open: whether the app lives in this repo or a small packaging repo (it installs both projects; it should
+    not live in the `legion` CLI).
 
 Defaults in use until the owner says otherwise:
 - **Engine host:** the hub (laptop, WSL), next to the `vault` loop's clone.
