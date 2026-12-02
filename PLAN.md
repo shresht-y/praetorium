@@ -355,7 +355,12 @@ run alongside Phases 3–5, once Phase 2 is done.
        `leases` commands; leases and waits in `history.db`; an injectable clock for tests. Audit:
        `docs/reviews/2026-11-25-phase-2c-audit*.md`.
      - **2d, server:** `praetoriumd` HTTP API with token auth, SSE events, the CLI's client mode, the file watcher.
-     - **2e, remote MCP and git sync.**
+     - **2e, remote MCP and git sync** (built 2026-12-02): the CLI's commands as MCP tools, over the stdio bridge
+       (`prae mcp`) and at the engine's `/mcp`, serving both protocol eras (2026-07-28 stateless and the
+       2025-11-25/06-18 handshake); opt-in git sync (`praetoriumd serve --git-sync`): batch commits naming each
+       file's agents with `Praetorium-Agent:` trailers, pull and merge under the vault lock, conflicts found before
+       merging and halted until merged by hand, a final commit and push on stop. Audit:
+       `docs/reviews/2026-12-01-phase-2e-audit*.md`.
      - **2f, migrations, recall hook on `/search`, the retrieval eval, the legion guardrail hook**, and the
        done-when checks on the real hub.
    - **Done when:**

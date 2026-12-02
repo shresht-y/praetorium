@@ -322,6 +322,31 @@ class History:
             for seq, ts, a, r, s, k, n, sec, d in rows
         ]
 
+    def events_between(self, after: int, upto: int, kinds: Iterable[str], since: str | None = None) -> list[dict]:
+        """The events of `kinds` with `after < seq <= upto` (and at or after the ISO time `since`), oldest first:
+        what one git sync commit is made of."""
+        kinds = list(kinds)
+        marks = ",".join("?" * len(kinds))
+        rows = self.db.execute(
+            f"SELECT seq, ts, agent, role, session, kind, note, section, detail FROM events "
+            f"WHERE seq > ? AND seq <= ? AND kind IN ({marks}) AND ts >= ? ORDER BY seq",
+            (after, upto, *kinds, since or ""),
+        ).fetchall()
+        return [
+            {
+                "seq": seq,
+                "ts": ts,
+                "agent": a,
+                "role": r,
+                "session": sess,
+                "kind": k,
+                "note": n,
+                "section": sec,
+                "detail": json.loads(d or "{}"),
+            }
+            for seq, ts, a, r, sess, k, n, sec, d in rows
+        ]
+
     def last_seq(self) -> int:
         rows = self.db.execute("SELECT max(seq) FROM events").fetchall()
         return int(rows[0][0] or 0)

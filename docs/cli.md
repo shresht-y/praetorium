@@ -10,7 +10,7 @@ the legion can be written against them.
 |---|---|---|
 | `PRAETORIUM_VAULT` | Vault root, for direct mode and for reads when the engine is down | none; `--vault` overrides |
 | `PRAETORIUM_URL`, `PRAETORIUM_TOKEN` | Engine address (`http://127.0.0.1:7341`) and token. When `PRAETORIUM_URL` is set, the CLI talks to the engine (client mode) | unset: direct mode |
-| `PRAETORIUM_AGENT` | Profile name, e.g. `Finch`. `external` is reserved for changes made outside Praetorium and refused (exit 1) | `guest` |
+| `PRAETORIUM_AGENT` | Profile name, e.g. `Finch`. `external` (changes made outside Praetorium) and `praetorium` (its git sync) are reserved and refused (exit 1). The agent, role and session must be printable (no line breaks), at most 128 characters each, else exit 1 | `guest` |
 | `PRAETORIUM_ROLE` | Legion role, e.g. `vault` | empty |
 | `PRAETORIUM_SESSION` | One run: task and iteration | empty |
 
@@ -245,6 +245,11 @@ A lease says "I am editing this; wait for me" (PLAN.md, "Leases"; the code is `s
 
 **P2** `events [--agent A] [--note N] [--kind K] [--since ISO-TIME] [--limit 50]`
 - Recent events, newest first ([events](events.md)). With `--json`, each carries its `seq`.
+
+## MCP
+**P2** `mcp [--vault PATH]`
+- Serves these commands as MCP tools over stdio, for clients that speak MCP: one tool per command, with the same
+  arguments, output and exit codes ([MCP](mcp.md)). Client or direct mode as for any command.
 
 ## Exit codes
 | Code | Meaning |

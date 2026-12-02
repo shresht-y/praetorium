@@ -8,6 +8,9 @@ the payload alone, so the output is the same in both modes:
 - **Client mode** (`PRAETORIUM_URL` and `PRAETORIUM_TOKEN` set): `client.Client` sends each operation to the
   engine. If the engine doesn't answer, reads fall back to direct mode (they need `PRAETORIUM_VAULT` or `--vault`)
   and writes fail with exit code 4, rather than going around the engine.
+
+`praetorium mcp` serves the same commands as MCP tools over stdio (`mcp.py`): each tool call runs the command's
+`cmd_*` function with its output captured (`args.out`, `args.err`), so a tool prints exactly what the command does.
 """
 
 from __future__ import annotations
@@ -23,7 +26,7 @@ from typing import Any
 from praetorium import __version__
 from praetorium.api import TIERS, Api
 from praetorium.client import Client, EngineDown, EngineError
-from praetorium.errors import LockTimeout, UsageError, WriteRefused
+from praetorium.errors import LockTimeout, UsageError, WaitCancelled, WriteRefused
 from praetorium.frontmatter import Value
 from praetorium.identity import checked, identity
 from praetorium.leases import DEFAULT_TTL_S, MAX_HOLD_S
@@ -74,7 +77,7 @@ class Remote:
                 vault = _vault(self.args)
             except UsageError:
                 raise EngineDown(f"{exc}, and no PRAETORIUM_VAULT is set to read from directly", sent=False) from None
-            print(f"note: {exc}; reading {vault} directly (read-only).", file=sys.stderr)
+            _note(self.args, f"{exc}; reading {vault} directly (read-only).")
             self.direct = Api(vault)
         return self.direct
 
@@ -100,7 +103,15 @@ def _api(args) -> Api | Remote:
 
 
 def _out(args, payload: dict, text: str) -> None:
-    print(json.dumps(payload, ensure_ascii=False, indent=1) if args.json else text)
+    """Print a command's result: its payload as JSON with `--json`, else its text. To `args.out` when set (an MCP
+    tool call captures it), else standard output."""
+    out = getattr(args, "out", None) or sys.stdout
+    print(json.dumps(payload, ensure_ascii=False, indent=1) if args.json else text, file=out)
+
+
+def _note(args, message: str) -> None:
+    """A notice beside the result (standard error, or `args.err` when set)."""
+    print(f"note: {message}", file=getattr(args, "err", None) or sys.stderr)
 
 
 def _indent(text: str) -> str:
@@ -160,10 +171,10 @@ def cmd_read(args) -> int:
     payload = _api(args).read(args.note, tier=args.tier, wait=args.wait)
     lease = payload.get("lease")
     if lease and not args.json:  # reads during an edit return the last saved version (PLAN.md, "Leases")
-        print(
-            f"note: {lease['scope']} is being edited by {describe_lease(lease)}; "
+        _note(
+            args,
+            f"{lease['scope']} is being edited by {describe_lease(lease)}; "
             "this is the last saved version. Add --wait SECONDS to wait for the edit.",
-            file=sys.stderr,
         )
     text = render_summary(payload) if payload["tier"] == "summary" else payload["text"].rstrip()
     _out(args, payload, text)
@@ -345,60 +356,69 @@ def _lease_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def build_parser() -> argparse.ArgumentParser:
-    common = argparse.ArgumentParser(add_help=False)
+def cmd_mcp(args) -> int:
+    from praetorium.mcp import serve_stdio
+
+    api = _api(args)  # opened now, so a missing vault or token stops the bridge at once with its message
+    serve_stdio(api, sys.stdin.buffer, sys.stdout.buffer, log=lambda line: print(line, file=sys.stderr, flush=True))
+    return EXIT_OK
+
+
+def build_parser(parser_class: type[argparse.ArgumentParser] = argparse.ArgumentParser) -> argparse.ArgumentParser:
+    """The command line. `parser_class` is what MCP tool calls parse with: one that raises instead of exiting."""
+    common = parser_class(add_help=False)
     common.add_argument("--vault", help="vault folder (default: $PRAETORIUM_VAULT)")
     common.add_argument("--json", action="store_true", help="print JSON")
 
-    p = argparse.ArgumentParser(prog="prae", description="Praetorium: search and write an agent knowledge vault.")
+    p = parser_class(prog="prae", description="Praetorium: search and write an agent knowledge vault.")
     p.add_argument("--version", action="version", version=f"praetorium {__version__}")
     sub = p.add_subparsers(dest="command", required=True)
 
     s = sub.add_parser("search", parents=[common], help="ranked search; returns bullets by default")
-    s.add_argument("query")
-    s.add_argument("--unit", choices=UNITS, default="bullet")
-    s.add_argument("--limit", type=int, default=8)
+    s.add_argument("query", help="words to find; see docs/cli.md for the query grammar")
+    s.add_argument("--unit", choices=UNITS, default="bullet", help="what each result is (default bullet)")
+    s.add_argument("--limit", type=int, default=8, help="at most this many results (default 8)")
     s.add_argument("--budget", type=int, help="stop adding results past this many tokens")
     s.add_argument("--all", action="store_true", help="include non-active notes and superseded bullets")
     s.set_defaults(func=cmd_search)
 
     r = sub.add_parser("read", parents=[common], help="read a note's summary, one section, or all of it")
     r.add_argument("note", help="id, path, title or alias; add #Heading for a section or #^id for a block")
-    r.add_argument("--tier", choices=TIERS)
+    r.add_argument("--tier", choices=TIERS, help="summary (the default for a whole note), section or full")
     r.add_argument("--wait", type=float, default=0.0, metavar="SECONDS", help="wait for an edit to finish first")
     r.set_defaults(func=cmd_read)
 
     nb = sub.add_parser("neighbors", parents=[common], help="notes linked to or from a note")
-    nb.add_argument("note")
-    nb.add_argument("--hops", type=int, default=1)
+    nb.add_argument("note", help="the note: id, path, title or alias")
+    nb.add_argument("--hops", type=int, default=1, help="how many links away (default 1)")
     nb.add_argument("--in", dest="inbound", action="store_true", help="only notes linking here")
     nb.add_argument("--out", dest="outbound", action="store_true", help="only notes this one links to")
     nb.add_argument("--limit", type=int, default=50, help="at most this many notes (default 50)")
     nb.set_defaults(func=cmd_neighbors)
 
     bl = sub.add_parser("backlinks", parents=[common], help="links to a note, with their context")
-    bl.add_argument("note")
+    bl.add_argument("note", help="the note: id, path, title or alias")
     bl.add_argument("--unlinked", action="store_true", help="also list mentions of its title or aliases")
     bl.set_defaults(func=cmd_backlinks)
 
     a = sub.add_parser("append", parents=[common], help="add a dated bullet to a section")
-    a.add_argument("note")
-    a.add_argument("--section", required=True)
-    a.add_argument("bullet")
+    a.add_argument("note", help="the note: id, path, title or alias")
+    a.add_argument("--section", required=True, help="the heading to add it under")
+    a.add_argument("bullet", help="the bullet's text, starting with its date: 'YYYY-MM-DD: ...'")
     a.add_argument("--if-match", help="refuse if the note's hash differs")
     _lease_args(a)
     a.set_defaults(func=cmd_append)
 
     x = sub.add_parser("supersede", parents=[common], help="mark one bullet superseded, saying what is true now")
-    x.add_argument("note")
+    x.add_argument("note", help="the note: id, path, title or alias")
     x.add_argument("--match", required=True, help="text that appears in exactly one bullet")
-    x.add_argument("now_true", metavar="what-is-true-now")
+    x.add_argument("now_true", metavar="what-is-true-now", help="what is true now, added after **Superseded <date>:**")
     x.add_argument("--if-match", help="refuse if the note's hash differs")
     _lease_args(x)
     x.set_defaults(func=cmd_supersede)
 
     sp = sub.add_parser("set-props", parents=[common], help="change frontmatter keys, editing only their lines")
-    sp.add_argument("note")
+    sp.add_argument("note", help="the note: id, path, title or alias")
     sp.add_argument("pairs", nargs="*", metavar="key=value", help="a value in brackets is a list: tags=[a, b]")
     sp.add_argument("--unset", action="append", metavar="KEY", help="remove a key (repeatable)")
     sp.add_argument("--if-match", help="refuse if the note's hash differs")
@@ -410,8 +430,8 @@ def build_parser() -> argparse.ArgumentParser:
         ("draft", True, "a new note in the drafts folder, promoted later by a person"),
     ):
         c = sub.add_parser(name, parents=[common], help=help_text)
-        c.add_argument("--type", required=True)
-        c.add_argument("--title", required=True)
+        c.add_argument("--type", required=True, help="the note type, from the vault's schema")
+        c.add_argument("--title", required=True, help="the note's title, which is also its file name")
         c.add_argument("--folder", help="where it goes, when its type allows more than one folder")
         c.add_argument("--prop", action="append", metavar="key=value", help="a frontmatter key (repeatable)")
         c.add_argument("--body", help="the note's body; default: the template's")
@@ -423,13 +443,13 @@ def build_parser() -> argparse.ArgumentParser:
     w.add_argument(
         "--if-match", required=True, help="the section_hash (or the note's hash) from your last read of the section"
     )
-    w.add_argument("--body")
-    w.add_argument("--stdin", action="store_true")
+    w.add_argument("--body", help="the section's new text")
+    w.add_argument("--stdin", action="store_true", help="read the new text from standard input")
     w.add_argument("--lease", metavar="TOKEN", help="your lease on the section or the note (prae lease)")
     w.set_defaults(func=cmd_write)
 
     rn = sub.add_parser("rename", parents=[common], help="move a note and rewrite every link to it")
-    rn.add_argument("note")
+    rn.add_argument("note", help="the note: id, path, title or alias")
     rn.add_argument("new_path", metavar="new-path", help="vault path, e.g. Knowledge/New name (.md optional)")
     _lease_args(rn)
     rn.set_defaults(func=cmd_rename)
@@ -441,32 +461,57 @@ def build_parser() -> argparse.ArgumentParser:
     ls.set_defaults(func=cmd_lease)
 
     rw = sub.add_parser("renew", parents=[common], help="extend a lease you hold")
-    rw.add_argument("token")
+    rw.add_argument("token", help="the lease token `lease` gave you")
     rw.add_argument("--ttl", type=float, default=DEFAULT_TTL_S, help="seconds from now (default 120, max 600)")
     rw.set_defaults(func=cmd_renew)
 
     rl = sub.add_parser("release", parents=[common], help="give a lease back")
-    rl.add_argument("token")
+    rl.add_argument("token", help="the lease token `lease` gave you")
     rl.set_defaults(func=cmd_release)
 
     lss = sub.add_parser("leases", parents=[common], help="who holds which leases, and who is waiting")
-    lss.add_argument("--note")
+    lss.add_argument("--note", help="only leases on this note")
     lss.set_defaults(func=cmd_leases)
 
     v = sub.add_parser("versions", parents=[common], help="a note's version history")
-    v.add_argument("note")
-    v.add_argument("--limit", type=int, default=20)
+    v.add_argument("note", help="the note: id, path, title or alias")
+    v.add_argument("--limit", type=int, default=20, help="at most this many versions (default 20)")
     v.add_argument("--show", metavar="HASH", help="print the note's text at that version")
     v.set_defaults(func=cmd_versions)
 
     ev = sub.add_parser("events", parents=[common], help="recent reads and writes, newest first")
-    ev.add_argument("--agent")
-    ev.add_argument("--note")
-    ev.add_argument("--kind")
+    ev.add_argument("--agent", help="only this agent's events")
+    ev.add_argument("--note", help="only events on this note")
+    ev.add_argument("--kind", help="only this kind, e.g. append (see docs/events.md)")
     ev.add_argument("--since", help="ISO time, e.g. 2026-11-25T09:00")
-    ev.add_argument("--limit", type=int, default=50)
+    ev.add_argument("--limit", type=int, default=50, help="at most this many events (default 50)")
     ev.set_defaults(func=cmd_events)
+
+    m = sub.add_parser("mcp", help="serve these commands as MCP tools over stdio, for an MCP client")
+    m.add_argument("--vault", help="vault folder (default: $PRAETORIUM_VAULT)")
+    m.set_defaults(func=cmd_mcp, json=False)
     return p
+
+
+def failure(exc: BaseException) -> tuple[int, str] | None:
+    """The exit code and message line for an error a command may raise, or None for an unexpected one (a bug)."""
+    if isinstance(exc, (UsageError, LookupError, ValueError)):
+        return EXIT_USAGE, f"error: {exc}"
+    if isinstance(exc, WriteRefused):
+        return EXIT_REFUSED, f"refused: {exc}"
+    if isinstance(exc, sqlite3.OperationalError):  # the index or history stayed locked past its busy timeout
+        return EXIT_LOCK, f"busy: the vault's database is busy ({exc}). Try again shortly."
+    if isinstance(exc, (LockTimeout, WaitCancelled)):  # cancelled: the engine is stopping (MCP over HTTP)
+        return EXIT_LOCK, f"busy: {exc}"
+    if isinstance(exc, EngineDown):
+        if exc.sent:
+            hint = "The write may or may not have landed: read the note to check before retrying."
+        else:
+            hint = "With PRAETORIUM_URL set, writes go through the engine: start it (praetoriumd serve) or retry later."
+        return EXIT_ENGINE, f"error: {exc}. {hint}"
+    if isinstance(exc, EngineError):
+        return EXIT_ENGINE, f"error: {exc}"
+    return None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -478,28 +523,12 @@ def main(argv: list[str] | None = None) -> int:
         checked(identity())  # the reserved agent is refused here as the engine refuses it
         code: int = args.func(args)
         return code
-    except (UsageError, LookupError, ValueError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return EXIT_USAGE
-    except WriteRefused as exc:
-        print(f"refused: {exc}", file=sys.stderr)
-        return EXIT_REFUSED
-    except sqlite3.OperationalError as exc:  # the index or history stayed locked past its busy timeout
-        print(f"busy: the vault's database is busy ({exc}). Try again shortly.", file=sys.stderr)
-        return EXIT_LOCK
-    except LockTimeout as exc:
-        print(f"busy: {exc}", file=sys.stderr)
-        return EXIT_LOCK
-    except EngineDown as exc:
-        if exc.sent:
-            hint = "The write may or may not have landed: read the note to check before retrying."
-        else:
-            hint = "With PRAETORIUM_URL set, writes go through the engine: start it (praetoriumd serve) or retry later."
-        print(f"error: {exc}. {hint}", file=sys.stderr)
-        return EXIT_ENGINE
-    except EngineError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return EXIT_ENGINE
+    except Exception as exc:
+        known = failure(exc)
+        if known is None:
+            raise
+        print(known[1], file=sys.stderr)
+        return known[0]
     finally:
         if getattr(args, "opened_api", None) is not None:
             args.opened_api.close()

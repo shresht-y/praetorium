@@ -10,7 +10,9 @@ safe way to search and write it, and gives you one place to watch them do it.
 - **For the vault:** plain markdown stays the source of truth. Obsidian keeps working on the same folder.
 
 Status: early. The `praetorium` CLI (alias `prae`) works on the vault files directly (**direct mode**), or talks to
-the engine `praetoriumd` over HTTP (**client mode**). Remote MCP, git sync and the UI come next. See
+the engine `praetoriumd` over HTTP (**client mode**). `prae mcp` serves the same commands as MCP tools over stdio,
+and the engine serves them at `/mcp`. With `--git-sync` the engine is the only thing that commits, pushes and pulls
+the vault. The UI comes next. See
 [PLAN.md](PLAN.md).
 
 ## Install
@@ -44,15 +46,17 @@ Agents identify themselves with `PRAETORIUM_AGENT`, `PRAETORIUM_ROLE` and `PRAET
 ### The engine
 ```
 praetoriumd token new --label hub                     # prints a token once
-praetoriumd serve --vault /path/to/vault --listen 127.0.0.1 --listen <tailscale ip>
+praetoriumd serve --vault /path/to/vault --listen 127.0.0.1 --listen <tailscale ip> --git-sync
 export PRAETORIUM_URL=http://127.0.0.1:7341 PRAETORIUM_TOKEN=<token>
 prae search "lease timeout windows"                   # same commands, now through the engine
 ```
-The engine serves the [HTTP API](docs/http-api.md) and a live event stream, picks up edits made in Obsidian, and
-listens only on loopback and Tailscale addresses. With the engine down, reads fall back to the files and writes fail
+The engine serves the [HTTP API](docs/http-api.md), remote [MCP](docs/mcp.md) at `/mcp` and a live event stream,
+picks up edits made in Obsidian, commits, pushes and pulls the vault with `--git-sync` ([git sync](docs/sync.md)),
+and listens only on loopback and Tailscale addresses. With the engine down, reads fall back to the files and writes fail
 rather than going around it.
 
-Interfaces: [CLI](docs/cli.md) · [events](docs/events.md) · [vault schema](docs/schema.md) · [HTTP API](docs/http-api.md).
+Interfaces: [CLI](docs/cli.md) · [events](docs/events.md) · [vault schema](docs/schema.md) · [HTTP API](docs/http-api.md) ·
+[MCP](docs/mcp.md) · [git sync](docs/sync.md).
 
 ## Develop
 

@@ -11,6 +11,10 @@
 - **Holding a worker.** A request's line and headers must arrive within `IDLE_TIMEOUT_S`, and its body within a
   deadline scaled to its size, however slowly the bytes trickle in (`_Deadline`); one tailnet address holds at
   most `MAX_PER_PEER` workers at once. So nobody can keep the pool busy without a token.
+- **MCP.** `POST /mcp` is MCP's streamable HTTP transport over the same tools as `praetorium mcp` (mcp.py), with the
+  same token, identity headers and limits; every answer is one JSON body (no event streams, no sessions).
+- **Git sync.** With `--git-sync`, a `SyncLoop` thread (sync.py) commits, pushes and pulls the vault on timers, and
+  makes a last commit and push when the engine stops. `GET /sync` reports it.
 """
 
 from __future__ import annotations
@@ -39,15 +43,16 @@ from socket import AF_INET, AF_INET6, MSG_PEEK, SHUT_WR, socket
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from praetorium import __version__
+from praetorium import __version__, mcp
 from praetorium.api import TIERS, Api
 from praetorium.errors import LeaseHeld, LockTimeout, UsageError, WaitCancelled, WriteRefused
 from praetorium.history import History
-from praetorium.identity import acting_as, checked, make
+from praetorium.identity import MAX_ID_LEN, acting_as, checked, make
 from praetorium.leases import DEFAULT_TTL_S, MAX_WAIT_S, cancellable, lease_ref
 from praetorium.schema import schema_stamp
 from praetorium.search import UNITS
 from praetorium.stream import MAX_STREAMS, PAGE, Broadcaster, StreamsFull, Subscription
+from praetorium.sync import COMMIT_EVERY_S, MAX_EVERY_S, MIN_EVERY_S, PULL_EVERY_S, Sync, SyncError, SyncLoop
 from praetorium.tokens import TokenStore, default_path
 from praetorium.vault import AmbiguousNote, split_ref
 from praetorium.watcher import INTERVAL_S, Watcher
@@ -61,7 +66,6 @@ BODY_FLOOR_S = 10.0  # a body gets at least this long to arrive once its headers
 BODY_RATE = 16_384  # bytes a second: a larger body gets longer, at this rate
 MAX_PER_PEER = 16  # connections served at once for one tailnet address; loopback shares the whole pool
 UNAUTH_DRAIN = 65_536  # bytes of a body read out (and discarded) to answer 401; a larger one closes the connection
-MAX_ID_LEN = 128  # characters in an identity header
 LINGER_S = 2.0  # a refused connection is kept open this long at most, to read out the client's request
 MAX_LINGERING = 256  # refused connections kept open at once; beyond it they are closed straight after the 503
 HEARTBEAT_S = 10.0  # an idle event stream sends a comment this often, so proxies and clients keep it open
@@ -114,6 +118,23 @@ def parse_listen(spec: str, port: int) -> tuple[str, int]:
         except ValueError:
             raise UsageError(f"Bad port in --listen {spec}.") from None
     return check_listen(host), port
+
+
+def origin_allowed(origin: str) -> bool:
+    """Whether a browser page at `origin` may call /mcp: one served from this machine or a tailnet address. MCP
+    requires the check against DNS rebinding, where a page on an attacker's name reaches a local server; so a page's
+    host name is never trusted, only `localhost` and the addresses the engine may listen on."""
+    parts = urlsplit(origin)
+    name = parts.hostname
+    if parts.scheme not in ("http", "https") or not name:
+        return False  # `null` (a sandboxed page or a file) included
+    if name == "localhost":
+        return True
+    try:
+        addr = ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    return any(addr in net for net in ALLOWED_NETS)
 
 
 # --- error mapping ---------------------------------------------------------------------------------------------
@@ -221,8 +242,8 @@ def r_search(api: Api, r: Request) -> dict:
     return api.search(
         r.q("q") or "",
         unit=unit,
-        limit=r.int("limit", 8, 1, 200),
-        budget=int(r.num("budget", 0, 1, 1_000_000)) if budget else None,
+        limit=r.int("limit", 8, *mcp.BOUNDS["search"]["limit"]),
+        budget=int(r.num("budget", 0, *mcp.BOUNDS["search"]["budget"])) if budget else None,
         include_all=r.flag("all"),
     )
 
@@ -242,10 +263,10 @@ def r_note(api: Api, r: Request) -> dict:
 def r_neighbors(api: Api, r: Request) -> dict:
     return api.neighbors(
         r.note(),
-        hops=r.int("hops", 1, 1, 5),
+        hops=r.int("hops", 1, *mcp.BOUNDS["neighbors"]["hops"]),
         inbound=r.flag("in"),
         outbound=r.flag("out"),
-        limit=r.int("limit", 50, 1, 5000),
+        limit=r.int("limit", 50, *mcp.BOUNDS["neighbors"]["limit"]),
     )
 
 
@@ -254,7 +275,7 @@ def r_backlinks(api: Api, r: Request) -> dict:
 
 
 def r_graph(api: Api, r: Request) -> dict:
-    return api.graph(local=r.q("local") or None, hops=r.int("hops", 1, 1, 5))
+    return api.graph(local=r.q("local") or None, hops=r.int("hops", 1, *mcp.BOUNDS["neighbors"]["hops"]))
 
 
 def r_agents(api: Api, r: Request) -> dict:
@@ -264,12 +285,16 @@ def r_agents(api: Api, r: Request) -> dict:
 def r_versions(api: Api, r: Request) -> dict:
     if len(r.parts) == 3:
         return api.version_text(r.note(), r.parts[2])
-    return api.versions(r.note(), limit=r.int("limit", 20, 1, 1000))
+    return api.versions(r.note(), limit=r.int("limit", 20, *mcp.BOUNDS["versions"]["limit"]))
 
 
 def r_events(api: Api, r: Request) -> dict:
     return api.events(
-        agent=r.q("agent"), note=r.q("note"), kind=r.q("kind"), since=r.q("since"), limit=r.int("limit", 50, 1, 5000)
+        agent=r.q("agent"),
+        note=r.q("note"),
+        kind=r.q("kind"),
+        since=r.q("since"),
+        limit=r.int("limit", 50, *mcp.BOUNDS["events"]["limit"]),
     )
 
 
@@ -410,10 +435,18 @@ class Engine:
         max_per_peer: int = MAX_PER_PEER,
         watch_interval: float = INTERVAL_S,
         quiet: bool = False,
+        git_sync: bool = False,
+        pull_every: float = PULL_EVERY_S,
+        commit_every: float = COMMIT_EVERY_S,
     ):
         self.vault = vault
         self.tokens = tokens
         self.quiet = quiet
+        # checked first, before anything is opened: asked to sync a repository unfit for it, the engine refuses
+        # to start (SyncError)
+        self.sync = (
+            SyncLoop(vault, pull_every=pull_every, commit_every=commit_every, log=self.log) if git_sync else None
+        )
         self.stopping = threading.Event()  # ends event streams and cancels waits
         self.events = Broadcaster(vault, max_streams=max_streams)
         self.watcher = Watcher(vault, interval=watch_interval, log=self.log)
@@ -426,6 +459,7 @@ class Engine:
         self._local = threading.local()
         self._apis: list[Api] = []
         self._apis_lock = threading.Lock()
+        self.mcp = mcp.Server(self.api, log=self.log)  # /mcp: tool calls run on the worker thread's Api
 
     def api(self) -> Api:
         """This worker thread's `Api`, opened on its first request and kept for the next, until the vault's schema
@@ -464,11 +498,16 @@ class Engine:
             else:
                 self._peers.pop(host, None)
 
+    def sync_status(self) -> dict:
+        return self.sync.status() if self.sync is not None else {"enabled": False}
+
     def close(self) -> None:
-        self.stopping.set()
+        self.stopping.set()  # waits are cancelled and event streams end, so the workers finish soon
         self.watcher.stop()
         self.events.stop()
-        self.pool.shutdown(wait=True, cancel_futures=True)
+        self.pool.shutdown(wait=True, cancel_futures=True)  # every request already taken is answered first
+        if self.sync is not None:
+            self.sync.stop()  # a last commit and push, holding every write an agent was told succeeded (audit 2e M3)
         self.refuser.stop()
         with self._apis_lock:
             for api in self._apis:
@@ -730,7 +769,8 @@ class Handler(BaseHTTPRequestHandler):
             while left > 0 and (chunk := self.rfile.read(min(65536, left))):
                 left -= len(chunk)
 
-    def _body(self) -> dict[str, Any]:
+    def _raw_body(self) -> bytes:
+        """The request body, read within its deadline. Chunked, oversized, short or late bodies are HTTP errors."""
         if self.headers.get("Transfer-Encoding"):
             self.close_connection = True
             raise HttpError(411, "length_required", "Send the body with a Content-Length, not chunked.")
@@ -739,7 +779,7 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             raise HttpError(400, "usage", "Bad Content-Length.")
         if not size:
-            return {}
+            return b""
         if size > MAX_BODY:
             self._skip_body(DRAIN_LIMIT)
             raise HttpError(413, "too_large", f"The body is over {MAX_BODY} bytes.")
@@ -752,6 +792,10 @@ class Handler(BaseHTTPRequestHandler):
         if len(raw) < size:
             self.close_connection = True
             raise HttpError(400, "usage", "The body ended before its Content-Length.")
+        return raw
+
+    def _body(self) -> dict[str, Any]:
+        raw = self._raw_body()
         if not raw.strip():
             return {}
         try:
@@ -790,8 +834,19 @@ class Handler(BaseHTTPRequestHandler):
         status = 500
         try:
             self._authorize()  # before the body: without a token nothing is parsed, and little is read (audit 2d L1)
+            if parts == ["mcp"]:
+                status, who, detail = self._mcp(method)
+                engine.log(f"{method} {shown} {status} {who['agent']}{detail}")
+                return
             body = self._body() if method in ("POST", "DELETE") else {}
             who = self._identity()
+            if parts == ["sync"]:  # the engine's own state, not an operation on the vault
+                if method != "GET":
+                    raise HttpError(405, "method_not_allowed", f"{method} isn't allowed on /sync.")
+                status, payload = 200, engine.sync_status()
+                self._send(status, payload)
+                engine.log(f"{method} {shown} {status} {who['agent']}")
+                return
             handler, status = match(method, parts)
             query = {k: v[-1] for k, v in parse_qs(url.query, keep_blank_values=True).items()}
             request = Request(method, parts, query, body)
@@ -809,6 +864,44 @@ class Handler(BaseHTTPRequestHandler):
             status, payload = err.status, {"error": err.code, "message": str(err), **err.extra}
         self._send(status, payload)
         engine.log(f"{method} {shown} {status} {who['agent']}")
+
+    def _mcp(self, method: str) -> tuple[int, dict[str, str], str]:
+        """Serve one MCP message (docs/mcp.md): its answer as JSON, or 202 for a notification. Returns the status,
+        who sent it and what to add to the log line (the method and tool, never their arguments)."""
+        if method != "POST":
+            self._skip_body(UNAUTH_DRAIN)
+            raise HttpError(405, "method_not_allowed", "/mcp takes POST: this server keeps no sessions or streams.")
+        if (origin := self.headers.get("Origin")) is not None and not origin_allowed(origin):
+            self._skip_body(UNAUTH_DRAIN)
+            raise HttpError(403, "forbidden", "/mcp answers pages on this machine or the tailnet only (Origin).")
+        raw = self._raw_body()
+        who = self._identity()
+        message: Any = None
+        reply: dict | None
+        try:
+            message = json.loads(raw)
+        except (ValueError, RecursionError):  # not UTF-8, not JSON, or nested too deep to parse
+            modern, reply = False, mcp.error(None, mcp.PARSE_ERROR, "Not valid JSON.")
+        else:
+            modern, reply = mcp.http_checks(message, self.headers.get)
+            if reply is None:
+                with acting_as(who), cancellable(self._client_gone):
+                    reply = self.server.engine.mcp.handle(message)
+        detail = f" ({described})" if (described := mcp.describe(message)) else ""
+        if reply is None:
+            self._send_empty(202)
+            return 202, who, detail
+        status = mcp.http_status(reply, modern)
+        self._send(status, reply)
+        return status, who, detail
+
+    def _send_empty(self, status: int) -> None:
+        try:
+            self.send_response(status)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        except OSError:
+            self.close_connection = True
 
     def _send(self, status: int, payload: dict) -> None:
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -949,6 +1042,8 @@ class Daemon:
     def start(self) -> None:
         self.engine.events.start()
         self.engine.watcher.start()
+        if self.engine.sync is not None:
+            self.engine.sync.start()
         for listener in self.listeners:
             t = threading.Thread(target=listener.serve_forever, kwargs={"poll_interval": 0.2}, daemon=True)
             t.start()
@@ -988,12 +1083,35 @@ def _serve(args: argparse.Namespace) -> int:
     if not tokens.entries():
         raise UsageError(f"No tokens in {args.token_file}. Make one first: praetoriumd token new --label NAME")
     listen = [parse_listen(spec, args.port) for spec in (args.listen or ["127.0.0.1"])]
-    daemon = Daemon(vault, tokens, listen, quiet=args.quiet)
+    for name in ("pull_every", "commit_every"):
+        if not MIN_EVERY_S <= getattr(args, name) <= MAX_EVERY_S:
+            flag = "--" + name.replace("_", "-")
+            raise UsageError(f"{flag} takes {MIN_EVERY_S:g} to {MAX_EVERY_S:g} seconds.")
+    try:
+        daemon = Daemon(
+            vault,
+            tokens,
+            listen,
+            quiet=args.quiet,
+            git_sync=args.git_sync,
+            pull_every=args.pull_every,
+            commit_every=args.commit_every,
+        )
+    except SyncError as exc:
+        raise UsageError(f"--git-sync: {exc}") from None
     stop = threading.Event()
     previous = {sig: signal.signal(sig, lambda signum, frame: stop.set()) for sig in STOP_SIGNALS}
     try:
         daemon.start()
         print(f"praetoriumd {__version__}: serving {vault} on {', '.join(daemon.urls)}", file=sys.stderr, flush=True)
+        if daemon.engine.sync is not None:
+            t = daemon.engine.sync.target
+            print(
+                f"praetoriumd: git sync with {t.remote} {t.merge}: pull every {args.pull_every:g} s, "
+                f"commit every {args.commit_every:g} s",
+                file=sys.stderr,
+                flush=True,
+            )
         while not stop.wait(0.5):  # timed: a wait without a timeout ignores Ctrl+C on Windows
             pass
         print("praetoriumd: stopping", file=sys.stderr, flush=True)
@@ -1029,6 +1147,41 @@ def _token(args: argparse.Namespace) -> int:
     return 0
 
 
+def _sync(args: argparse.Namespace) -> int:
+    import os
+
+    raw = args.vault or os.environ.get("PRAETORIUM_VAULT")
+    if not raw:
+        raise UsageError("No vault given. Set PRAETORIUM_VAULT or pass --vault PATH.")
+    sync = Sync(Path(raw).expanduser())
+    if args.action == "resume":
+        if sync.resume():
+            print("Sync resumed: a running engine tries again at its next pull (and halts again if still conflicting).")
+        else:
+            print("Sync isn't halted.")
+        return 0
+    try:
+        t = sync.check(repair=False)  # a status changes nothing
+        print(f"repository: branch {t.branch}, upstream {t.remote} {t.merge}")
+        if not sync.state_excluded:
+            print("note: .praetorium/ isn't excluded yet; the engine adds it to .git/info/exclude when sync starts")
+    except SyncError as exc:
+        print(f"repository: not fit for sync: {exc}")
+    state = sync.state()
+    halt = sync.halted()
+    if halt:
+        print(
+            f"halted since {halt.get('since')}: conflict in {', '.join(halt.get('files', []))}; merge the remote "
+            f"commit {str(halt.get('remote'))[:12]} by hand (docs/sync.md, Conflicts), or `praetoriumd sync resume`"
+        )
+    else:
+        print("not halted")
+    print(
+        f"last commit {str(state.get('last_commit') or '-')[:12]}, last push {str(state.get('last_push') or '-')[:12]}"
+    )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="praetoriumd", description="Praetorium's engine: the vault's HTTP API.")
     p.add_argument("--version", action="version", version=f"praetoriumd {__version__}")
@@ -1054,7 +1207,18 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"port for --listen addresses without one (default {DEFAULT_PORT})",
     )
     s.add_argument("--quiet", action="store_true", help="don't log requests")
+    s.add_argument("--git-sync", action="store_true", help="commit, push and pull the vault's git repository")
+    s.add_argument(
+        "--pull-every", type=float, default=PULL_EVERY_S, metavar="SECONDS", help="with --git-sync (default 60)"
+    )
+    s.add_argument(
+        "--commit-every", type=float, default=COMMIT_EVERY_S, metavar="SECONDS", help="with --git-sync (default 300)"
+    )
     s.set_defaults(func=_serve)
+    y = sub.add_parser("sync", help="git sync's state, or lift its halt after a conflict")
+    y.add_argument("action", choices=("status", "resume"))
+    y.add_argument("--vault", help="vault folder (default: $PRAETORIUM_VAULT)")
+    y.set_defaults(func=_sync)
     t = sub.add_parser("token", help="manage access tokens")
     t.add_argument("action", choices=("new", "list", "revoke"))
     t.add_argument("which", nargs="?", help="for revoke: the token's id or label")

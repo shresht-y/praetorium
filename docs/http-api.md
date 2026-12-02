@@ -10,10 +10,18 @@ praetoriumd token new --label "legion hub"     # prints a token once; store it a
 praetoriumd token list                         # id, created, label (never the token)
 praetoriumd token revoke <id-or-label>         # refused at once, no restart
 praetoriumd serve --vault PATH [--listen HOST[:PORT]]... [--port 7341] [--quiet]
+                  [--git-sync [--pull-every 60] [--commit-every 300]]
+praetoriumd sync status --vault PATH          # git sync: the repository, a halt, the last commit and push
+praetoriumd sync resume --vault PATH          # lift a halt after a conflict (see git sync)
 ```
-- **Stopping:** Ctrl+C, Ctrl+Break (Windows) or SIGTERM (a service manager's stop) stops the engine cleanly: it
-  stops accepting, answers every waiting request `503 cancelled`, ends event streams, closes its databases and
-  exits 0.
+- **Stopping:** Ctrl+C, Ctrl+Break (Windows) or SIGTERM (a service manager's stop) stops the engine cleanly: it stops
+  accepting, answers every waiting request `503 cancelled`, ends event streams, finishes the requests already taken,
+  makes git sync's last commit and push (with `--git-sync`; the push gets 20 s, and the engine waits up to 60 s for
+  both), closes its databases and exits 0.
+- **Git sync** (`--git-sync`, off by default): the engine commits, pushes and pulls the vault's git repository on
+  timers, pulling every `--pull-every` seconds (default 60) and committing every `--commit-every` (default 300;
+  both 5 to 86400). It checks the repository first and refuses to start if it isn't fit for sync, saying why.
+  See [git sync](sync.md).
 - **Listening:** loopback (`127.0.0.1`, `::1`, `localhost`) and the address ranges Tailscale uses
   (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`; this machine's are in `tailscale ip`) only. Anything else, wildcards
   included, is refused at start. `--listen` repeats; the default is `127.0.0.1:7341`. The check is by range only:
@@ -57,7 +65,8 @@ praetoriumd serve --vault PATH [--listen HOST[:PORT]]... [--port 7341] [--quiet]
   - requests without an agent are recorded as `guest`. Events, versions, leases and queue tickets carry the
     request's identity;
   - values are UTF-8 (the CLI sends them so). A value that isn't valid UTF-8 is taken as Latin-1;
-  - the agent `external` (any letter case) is refused with `400`: outside changes are recorded under it.
+  - the agents `external` and `praetorium` (any letter case) are refused with `400`: outside changes and the
+    engine's git sync are recorded under them.
 - **Trust:** the bearer token is the trust boundary. Identity headers are self-asserted: any token holder can name
   any agent and session, and so act as that agent, see its lease tokens and renew or release its leases. Leases,
   the holder checks and attribution guard against mistakes between cooperating agents, not against a token holder
@@ -70,6 +79,7 @@ praetoriumd serve --vault PATH [--listen HOST[:PORT]]... [--port 7341] [--quiet]
   | 400 | `usage` | a bad parameter, body or query (including JSON nested too deep to parse); a missing section or block |
   | 400 | `ambiguous` | the note reference matches several notes (`candidates` lists them) |
   | 401 | `unauthorized` | no token, or one not in the token file |
+  | 403 | `forbidden` | `/mcp` only: an `Origin` header naming a page that isn't on this machine or the tailnet ([MCP](mcp.md)) |
   | 404 | `not_found` | no such note, stored version or endpoint |
   | 405 | `method_not_allowed` | the path exists for another method |
   | 408 | `request_timeout` | the body didn't arrive in time (see Limits); the connection is closed |
@@ -84,9 +94,10 @@ praetoriumd serve --vault PATH [--listen HOST[:PORT]]... [--port 7341] [--quiet]
 - **Notes are addressed** by anything the CLI accepts (`id`, vault path, title or alias), URL-encoded as one path
   segment (`/notes/Knowledge%2FSQLite.md`), or with `path=` (`/notes?path=Knowledge/SQLite.md`), which wins.
 - **Flags** in query strings are `1` or `0` (a bare `?all` is `1`).
-- **Remote MCP** (slice 2e, not built yet): `/mcp` speaks MCP's streamable HTTP transport, with the same auth and
-  identity headers. Its tools mirror the CLI (`search`, `read`, `neighbors`, `backlinks`, `append`, `supersede`,
-  …) and call the operations below. Agents on other machines connect with just this URL and a token.
+- **Remote MCP** (slice 2e): `POST /mcp` speaks MCP's streamable HTTP transport, with the same auth, identity
+  headers and limits as the rest of the API (a tool's `limit`, `hops` and `budget` have the routes' bounds). Its tools mirror the CLI (`search`, `read`, `neighbors`, `backlinks`,
+  `append`, `supersede`, …) and run the same operations. Agents on other machines connect with just this URL and a
+  token. The tools, protocol versions and HTTP rules are in [MCP](mcp.md).
 
 ## Reading
 | Method and path | Query | Returns |
@@ -100,6 +111,7 @@ praetoriumd serve --vault PATH [--listen HOST[:PORT]]... [--port 7341] [--quiet]
 | `GET /versions/{note}` | `limit` | `{note, versions: [{seq, ts, op, hash, parent, agent, session, review, path}]}` |
 | `GET /versions/{note}/{hash}` | | `{note, hash, text}`: the note's text at that version |
 | `GET /leases` | `note` | `{leases: [...], waiting: [...]}`; a lease's `token` appears only for its holder |
+| `GET /sync` | | `{enabled: false}` without `--git-sync`; else `{enabled: true, branch, remote, upstream, pull_every, commit_every, halted, last_commit, last_push, last}`: `halted` is `null` or the conflict sync is halted on (`files`, `remote`, `local`, `since`), and `last` holds the latest `outcome` and `ts` of each of `pull`, `commit` and `push` ([git sync](sync.md)) |
 | `GET /events` | `agent`, `note`, `kind`, `since` (ISO time), `limit` | `{events: [...]}`, newest first, each with its `seq`. With `Accept: text/event-stream`, a live stream instead, filtered by `agent` and `note`, resumable with `Last-Event-ID` (or `last_id=<seq>` in the query, for clients that can't set headers) or `since` (see [events](events.md), "Streaming") |
 
 ## Writing
