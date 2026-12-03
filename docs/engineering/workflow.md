@@ -115,8 +115,18 @@ The next task starts in a new session unless the owner says otherwise.
 - Claude makes the commit, unless the owner says they will. Message: a summary line `Task <id>: <title>`, then a
   description (what was built, key decisions as bullets, anything deferred, `Refs #<issue>`). Nothing is pushed
   without the owner's go-ahead.
-- A phase is built on its own branch (`phase-2-engine`) and merges into `main` at the phase gate, with the
-  owner's approval, once the phase's done-when checks in `PLAN.md` pass.
+- Two long-lived branches (owner decision 2026-12-02):
+  - `develop` is where new work lands first, to be tried out;
+  - `main` is the release branch. It is the default branch, so it's what people clone. It only gets work that the
+    owner has tested on `develop`.
+- A phase is built on its own branch, started from `develop` (`phase-2-engine`). At the phase gate, once the
+  phase's done-when checks in `PLAN.md` pass and the owner approves, it merges into `develop` through a pull
+  request. Then tell the owner what is ready to try on `develop` and how to try it.
+- A release is a pull request from `develop` into `main`, opened only once the owner says they have tested it and
+  it works. Tag the merge (`v<major>.<minor>.<patch>`). The owner approves every release, and Claude never targets
+  `main` otherwise.
+- Both branches are protected: changes arrive only through pull requests, and nobody can force-push to them or
+  delete them, admins included.
 
 ## Subagents and other sessions
 The session that owns the task owns planning, review and the issue. Delegate a bounded piece only when the owner
