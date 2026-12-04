@@ -1,12 +1,14 @@
 """The CLI. Every test that uses a vault runs twice: in direct mode, and in client mode against an engine serving
 that vault (Task 2d), so both modes are held to the same output and exit codes."""
 
+import io
 import json
 
 import pytest
 
 from conftest import events
 from praetorium.cli import main
+from praetorium.parse import BOM
 
 
 @pytest.fixture(autouse=True, params=["direct", "client"])
@@ -58,6 +60,71 @@ def test_write_commands_and_exit_codes(vault, capsys, monkeypatch):
     assert code == 1 and "No note matches" in err
     code, out, _ = run(capsys, "supersede", "SQLite", "--match", "from the CLI", "now from the hub.")
     assert code == 0 and out.startswith("Superseded a bullet in")
+
+
+def test_append_and_supersede_take_their_text_from_a_file(vault, tmp_path, capsys, monkeypatch):
+    """Task 2f, G6: text holding backticks keeps a command inside an agent's sandbox, so it can come from a file. In
+    client mode the CLI reads the file and sends its text; the engine never sees the path."""
+    monkeypatch.setenv("PRAETORIUM_VAULT", str(vault))
+    bullet = tmp_path / "bullet.md"
+    text = "2026-12-03: `git merge-tree` needs git 2.38; $(not run) and 'quotes' stay text.\r\n"
+    bullet.write_text(BOM + text, encoding="utf-8")
+    code, out, _ = run(capsys, "append", "SQLite", "--section", "Gotchas", "--file", str(bullet), "--json")
+    assert code == 0
+    block = json.loads(out)["block"]
+    code, out, _ = run(capsys, "read", f"SQLite#^{block}")
+    assert out.startswith("- 2026-12-03: `git merge-tree` needs git 2.38; $(not run) and 'quotes' stay text. ^")
+    now = tmp_path / "now.txt"
+    now.write_text("use `git` 2.38 or newer.\n", encoding="utf-8")
+    code, _, _ = run(capsys, "supersede", "SQLite", "--match", "needs git 2.38", "--file", str(now))
+    assert code == 0
+    code, out, _ = run(capsys, "read", f"SQLite#^{block}")
+    assert code == 0 and "use `git` 2.38 or newer." in out and "**Superseded" in out
+
+
+def cp1252_stdin(text: str) -> io.TextIOWrapper:
+    """Standard input as Windows gives a pipe to Python: UTF-8 bytes under a code-page decoder."""
+    return io.TextIOWrapper(io.BytesIO(text.encode("utf-8")), encoding="cp1252")
+
+
+def test_m2_text_from_standard_input_is_utf8(vault, capsys, monkeypatch):
+    """Audit 2f M2: `--file -` and `--stdin` read the bytes as UTF-8, not with the console's code page."""
+    monkeypatch.setenv("PRAETORIUM_VAULT", str(vault))
+    bullet = "2026-12-03: café → naïve ✓, with `backticks`."
+    monkeypatch.setattr("sys.stdin", cp1252_stdin(bullet + "\n"))
+    code, out, _ = run(capsys, "append", "SQLite", "--section", "Gotchas", "--file", "-")
+    assert code == 0 and out.startswith("Appended to Knowledge/SQLite.md › Gotchas")
+    assert f"- {bullet} ^b-" in (vault / "Knowledge" / "SQLite.md").read_text(encoding="utf-8")
+    monkeypatch.setattr("sys.stdin", cp1252_stdin("# Café\n\n## Gotchas\n- 2026-12-03: naïve ✓.\n"))
+    code, _, _ = run(capsys, "create", "--type", "knowledge", "--title", "Cafe", "--prop", "summary=s", "--stdin")
+    assert code == 0 and "- 2026-12-03: naïve ✓. ^b-" in (vault / "Knowledge" / "Cafe.md").read_text(encoding="utf-8")
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(b"2026-12-03: \xff bad"), encoding="cp1252"))
+    code, _, err = run(capsys, "append", "SQLite", "--section", "Gotchas", "--file", "-")
+    assert code == 1 and "isn't UTF-8" in err
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        (("append", "SQLite", "--section", "Gotchas"), "not neither"),
+        (("append", "SQLite", "--section", "Gotchas", "2026-12-03: x.", "--file", "b.md"), "not both"),
+        (("supersede", "SQLite", "--match", "busy timeout"), "not neither"),
+        (("append", "SQLite", "--section", "Gotchas", "--file", "missing.md"), "Can't read missing.md"),
+        (("append", "SQLite", "--section", "Gotchas", "--file", "empty.md"), "empty.md holds no bullet"),
+    ],
+)
+def test_text_given_twice_or_not_at_all_is_a_usage_error(vault, tmp_path, capsys, monkeypatch, case):
+    argv, message = case
+    monkeypatch.setenv("PRAETORIUM_VAULT", str(vault))
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "b.md").write_text("2026-12-03: y.", encoding="utf-8")
+    (tmp_path / "empty.md").write_text("\n\n", encoding="utf-8")
+    before = (vault / "Knowledge" / "SQLite.md").read_bytes()
+    code, _, err = run(capsys, *argv)
+    assert code == 1 and message in err
+    assert (vault / "Knowledge" / "SQLite.md").read_bytes() == before
+    code, out, _ = run(capsys, "read", "SQLite#Gotchas")  # the vault still answers, unchanged
+    assert code == 0 and "y." not in out
 
 
 def test_missing_vault(capsys, monkeypatch):

@@ -83,6 +83,7 @@ EXCLUDE_LINE = "/.praetorium/"
 STATE_DIR = ".praetorium"
 PROBE = ".praetorium/__praetorium_probe__"  # a name in the state folder that no rule can single out (audit 2e H1)
 CREDENTIALS = re.compile(r"(\w+://)[^/@\s]+@")  # user:token@ in a URL
+MERGE_PROBE_GIT = (2, 38)  # `git merge-tree --write-tree`: a conflict found without touching the files (L1)
 
 
 OWN_GROUP: dict[str, Any]  # how each git is started: in a process group (POSIX: a session) of its own
@@ -90,6 +91,12 @@ if sys.platform == "win32":  # a console's Ctrl+C and Ctrl+Break go to the engin
     OWN_GROUP = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
 else:  # a terminal's Ctrl+C goes to the foreground process group, not to another session
     OWN_GROUP = {"start_new_session": True}
+
+
+def parse_git_version(text: str) -> tuple[int, ...] | None:
+    """The version in `git --version`'s answer ("git version 2.37.3.windows.1" -> (2, 37, 3)), or None."""
+    m = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", text)
+    return tuple(int(n) for n in m.groups() if n is not None) if m else None
 
 
 class SyncError(Exception):
@@ -208,6 +215,21 @@ class Sync:
         return done.stdout.strip() or None if done.returncode == 0 else None
 
     # --- checks --------------------------------------------------------------------------------------------------
+    def git_version(self) -> tuple[int, ...] | None:
+        """This git's version, as numbers (2, 37, 3); None when its answer has none."""
+        return parse_git_version(self.git("--version", check=False).stdout)
+
+    def old_git(self) -> str | None:
+        """A warning when this git can't find a conflict before merging (older than 2.38), else None. Sync still
+        works with it, but a conflicting pull then runs the merge and aborts it (docs/sync.md, Conflicts)."""
+        version = self.git_version()
+        if version is None or version >= MERGE_PROBE_GIT:
+            return None
+        return (
+            f"git {'.'.join(map(str, version))} is older than 2.38: a conflicting pull will run the merge and abort "
+            "it, so readers and Obsidian may see conflict markers in a note for an instant. Upgrade git."
+        )
+
     def check(self, *, repair: bool = True) -> Target:
         """What sync pushes to, after checking the repository is fit for it. Raises `SyncError` saying what to fix.
         With `repair` False (`praetoriumd sync status`) nothing is written: `.praetorium/` not yet excluded is only

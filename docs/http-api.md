@@ -102,7 +102,7 @@ praetoriumd sync resume --vault PATH          # lift a halt after a conflict (se
 ## Reading
 | Method and path | Query | Returns |
 |---|---|---|
-| `GET /search` | `q`, `unit` (`bullet`, `section`, `note`), `limit` (1–200, default 8), `budget`, `all` | `{results: [{unit, note, section, line, block, score, tokens, text}], tokens}` |
+| `GET /search` | `q`, `unit` (`bullet`, `section`, `note`), `limit` (1–200, default 8; with `recall`, the vault's), `budget`, `all`, `recall` (P2: `q` is a message; the bullets to attach, or none, as `prae search --recall`) | `{results: [{unit, note, section, line, block, score, tokens, text}], tokens}`; with `recall`, each result also has `strength` |
 | `GET /notes/{note}` | `tier` (`summary`, `section`, `full`), `section`, `block`, `wait` (seconds) | the note slice as `prae read --json` gives it: `tier` (which read it was), `hash` (and `section_hash` for a section) and `lease`, someone else's lease on what was read, else `null` |
 | `GET /notes/{note}/neighbors` | `hops` (1–5), `in`, `out`, `limit` | `{note, neighbors: [...]}` |
 | `GET /notes/{note}/backlinks` | `unlinked` | `{note, linked: [...], unlinked: [...]}` |
@@ -119,7 +119,7 @@ Writes that take `if_match` refuse with `409` when the note's hash differs, and 
 
 | Method and path | Body | Notes |
 |---|---|---|
-| `POST /ops/append` | `note`, `section`, `text`, `if_match`, `wait` | takes and drops its own lease |
+| `POST /ops/append` | `note`, `section`, `text`, `if_match`, `wait` | takes and drops its own lease; the response's `block` is the new bullet's block ID (P2) |
 | `POST /ops/supersede` | `note`, `match`, `text`, `if_match`, `wait` | same; `block` instead of `match` is not supported yet (`400`) |
 | `POST /ops/set-props` | `note`, `props` (`{key: string, [strings] or null}`), `if_match`, `wait` | edits only the changed frontmatter lines; `null` removes a key |
 | `POST /ops/replace-section` | `note`, `section`, `body`, `lease`, `if_match` | needs a lease covering the section and `if_match`: the `section_hash` (or the note's hash); flagged for review |

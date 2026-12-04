@@ -448,7 +448,7 @@ def test_h2_a_leased_write_survives_writes_elsewhere_in_the_note(vault, capsys, 
     code, _, err = run(capsys, *write, "--if-match", read["section_hash"])
     assert code == 0, err
     text = (vault / "Knowledge" / "SQLite.md").read_text(encoding="utf-8")
-    assert "- 2026-11-25: rewritten.\n" in text and "2026-11-25: elsewhere." in text and "owner: Wren" in text
+    assert "- 2026-11-25: rewritten. ^b-" in text and "2026-11-25: elsewhere." in text and "owner: Wren" in text
     code, _, err = run(capsys, *write, "--if-match", read["section_hash"])  # the section itself has changed now
     assert code == 2 and "Knowledge/SQLite.md#Gotchas changed since you read it" in err
 
@@ -498,7 +498,7 @@ def test_m3_same_named_sections_are_told_apart(vault, store, leases, index, monk
         lease=beta.token,
     )
     text = (vault / "Knowledge" / "Dup.md").read_text(encoding="utf-8")
-    assert text.endswith("## Beta\n### Notes\n- 2026-11-25: beta rewritten.\n")
+    assert "## Beta\n### Notes\n- 2026-11-25: beta rewritten. ^b-" in text and text.endswith("\n")
     assert "alpha note. **Superseded" in text and "so is its short name." in text
 
 
@@ -702,9 +702,7 @@ def test_write_needs_a_live_lease_covering_its_section(vault, store, index, cloc
         store.write_section("SQLite", "Gotchas", "- 2026-11-25: x.\n", h, lease=outer.token)
     outer = leases.acquire(scope_for(sqlite_note(index), "SQLite"), who=WREN)
     store.write_section("SQLite", "Gotchas", "- 2026-11-25: rewritten.\n", h, today=TODAY, lease=outer.token)
-    assert "## Gotchas\n- 2026-11-25: rewritten.\n\n## Reference" in (vault / "Knowledge" / "SQLite.md").read_text(
-        encoding="utf-8"
-    )
+    assert "## Gotchas\n- 2026-11-25: rewritten. ^b-" in (vault / "Knowledge" / "SQLite.md").read_text(encoding="utf-8")
 
 
 def test_rename_needs_every_note_it_touches_free_and_leases_follow(vault, store, leases, index, monkeypatch):

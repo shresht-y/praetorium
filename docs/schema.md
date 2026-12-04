@@ -22,12 +22,24 @@ superseded_marker = "**Superseded"
 [summary]
 max_chars = 200
 
+[recall]                              # what `search --recall` (the recall hook) attaches to a message, or nothing
+limit = 2                             # bullets attached at most
+min_words = 2                         # distinct message words the bullet's own text must contain
+min_strength = 1.6                    # those words' IDF, summed, over ln(1 + bullets): about 1 per rare word
+relative = 0.75                       # a runner-up must score at least this share of the best
+skip_types = ["moc"]                  # note types never attached (catalogs repeat their notes' summaries)
+
 [types.knowledge]
 folders = ["Knowledge"]               # a folder, "" for the vault root, or "Parent/*" for one folder inside Parent
 headings = ["Gotchas", "How-to", "Reference"]   # fixed headings, in order
 dated_bullets = true                  # default; catalogs (moc) set false because their bullets are links
 template = "Templates/Knowledge.md"   # optional; default Templates/<type>.md when it exists
 ```
+
+`[recall]` is checked when a recall search runs: `limit` and `min_words` at least 1, `min_strength` at least 0,
+`relative` from 0 to 1, `skip_types` type names; a bad value is a usage error (exit 1). Retune it from the
+retrieval eval ([eval](eval.md)) rather than from one message: `min_words` and `min_strength` mean the same in a
+vault of any size, so a vault rarely needs to change them.
 
 `headings` is used three ways:
 - `append` may create a missing section only if its heading is listed, and puts it in its listed position;

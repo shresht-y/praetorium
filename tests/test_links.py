@@ -66,7 +66,7 @@ def resolver():
     )
 
 
-# Expected results follow Obsidian 1.13's resolution rules (docs/research and PLAN.md, "Link resolution").
+# Expected results are what Obsidian 1.15.1 answered for the same files (tests/test_obsidian.py, audit 2a M9).
 @pytest.mark.parametrize(
     "target, source, expected",
     [

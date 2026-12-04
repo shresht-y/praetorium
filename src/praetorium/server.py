@@ -242,9 +242,10 @@ def r_search(api: Api, r: Request) -> dict:
     return api.search(
         r.q("q") or "",
         unit=unit,
-        limit=r.int("limit", 8, *mcp.BOUNDS["search"]["limit"]),
+        limit=r.int("limit", 0, *mcp.BOUNDS["search"]["limit"]) if r.q("limit") else None,
         budget=int(r.num("budget", 0, *mcp.BOUNDS["search"]["budget"])) if budget else None,
         include_all=r.flag("all"),
+        recall=r.flag("recall"),
     )
 
 
@@ -1105,13 +1106,8 @@ def _serve(args: argparse.Namespace) -> int:
         daemon.start()
         print(f"praetoriumd {__version__}: serving {vault} on {', '.join(daemon.urls)}", file=sys.stderr, flush=True)
         if daemon.engine.sync is not None:
-            t = daemon.engine.sync.target
-            print(
-                f"praetoriumd: git sync with {t.remote} {t.merge}: pull every {args.pull_every:g} s, "
-                f"commit every {args.commit_every:g} s",
-                file=sys.stderr,
-                flush=True,
-            )
+            for line in sync_start_lines(daemon.engine.sync, args.pull_every, args.commit_every):
+                print(line, file=sys.stderr, flush=True)
         while not stop.wait(0.5):  # timed: a wait without a timeout ignores Ctrl+C on Windows
             pass
         print("praetoriumd: stopping", file=sys.stderr, flush=True)
@@ -1147,6 +1143,18 @@ def _token(args: argparse.Namespace) -> int:
     return 0
 
 
+def sync_start_lines(loop: SyncLoop, pull_every: float, commit_every: float) -> list[str]:
+    """What `serve --git-sync` says at start: the target and timers, and a warning for a Git older than 2.38
+    (Task 2f gate, G1)."""
+    t = loop.target
+    lines = [
+        f"praetoriumd: git sync with {t.remote} {t.merge}: pull every {pull_every:g} s, commit every {commit_every:g} s"
+    ]
+    if warning := loop.sync.old_git():
+        lines.append(f"praetoriumd: warning: {warning}")
+    return lines
+
+
 def _sync(args: argparse.Namespace) -> int:
     import os
 
@@ -1163,6 +1171,8 @@ def _sync(args: argparse.Namespace) -> int:
     try:
         t = sync.check(repair=False)  # a status changes nothing
         print(f"repository: branch {t.branch}, upstream {t.remote} {t.merge}")
+        if warning := sync.old_git():  # also here: an engine run as a service has no one reading its start lines
+            print(f"warning: {warning}")
         if not sync.state_excluded:
             print("note: .praetorium/ isn't excluded yet; the engine adds it to .git/info/exclude when sync starts")
     except SyncError as exc:

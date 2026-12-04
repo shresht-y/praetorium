@@ -58,6 +58,7 @@ class Block:
     section: str
     text: str = ""
     block_id: str | None = None
+    id_line: int = -1  # the line its block ID goes on: a list item's own last line, before any child items
 
 
 @dataclass
@@ -333,8 +334,13 @@ def parse_note(path: str, text: str) -> Note:
     def close() -> None:
         nonlocal current
         if current is not None:
-            current.end = current.start + len(current.text.split("\n"))
-            if m := BLOCK_ID.search(current.text.split("\n")[-1]):
+            rows = current.text.split("\n")
+            current.end = current.start + len(rows)
+            own = len(rows)
+            if current.kind == "bullet":  # a child item's block ID is the child's own, as in Obsidian
+                own = next((k for k in range(1, len(rows)) if LIST_ITEM.match(rows[k].lstrip())), own)
+            current.id_line = current.start + own - 1
+            if m := BLOCK_ID.search(rows[own - 1]):
                 current.block_id = m.group(1)
             blocks.append(current)
             current = None

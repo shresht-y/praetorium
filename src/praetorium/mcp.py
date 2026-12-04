@@ -48,8 +48,11 @@ INSTRUCTIONS = (
     "Add knowledge with `append` (a bullet starting 'YYYY-MM-DD: ') and mark a bullet out of date with `supersede`; "
     "bullets are never rewritten or deleted. A refused write says how to fix it."
 )
-NOT_TOOLS = frozenset({"mcp"})  # CLI commands that aren't tools
-SKIPPED = frozenset({"help", "vault", "stdin"})  # CLI arguments that aren't tool arguments: fixed by the server
+NOT_TOOLS = frozenset({"mcp", "eval", "migrate"})  # not tools: eval reads a local file; migrate is the owner's
+# CLI arguments that aren't tool arguments: fixed by the server, or (`file`) naming a file on the CLI's machine
+SKIPPED = frozenset({"help", "vault", "stdin", "file"})
+# Optional on the CLI only because `--file` can give them instead; a tool call always gives them.
+TEXT_ARGS = frozenset({"bullet", "now_true"})
 READ_ONLY = frozenset({"search", "read", "neighbors", "backlinks", "leases", "versions", "events"})
 DESTRUCTIVE = frozenset({"write", "rename"})  # replace a section's text; move a note and rewrite links to it
 JSON_HELP = "return the result as JSON (the CLI's --json) instead of text"
@@ -97,6 +100,8 @@ def _is_flag(action: argparse.Action) -> bool:
 
 
 def _required(action: argparse.Action) -> bool:
+    if action.dest in TEXT_ARGS:
+        return True
     return bool(action.required) if action.option_strings else action.nargs in (None, "+")
 
 

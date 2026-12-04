@@ -9,6 +9,7 @@ nobody else holds or awaits their scope (queueing up to `wait` seconds first), a
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 import time
 import uuid
@@ -18,7 +19,7 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-from praetorium import events, frontmatter
+from praetorium import events, frontmatter, migrate
 from praetorium.checks import check_note, new_violations
 from praetorium.errors import LeaseHeld, LeaseRefused, LockTimeout, WriteRefused
 from praetorium.frontmatter import Value
@@ -50,6 +51,7 @@ class WriteResult:
     section: str
     line: int  # 1-based line that was added or changed
     hash: str
+    block: str | None = None  # append: the new bullet's block ID
 
 
 def atomic_write(path: Path, text: str) -> None:
@@ -63,7 +65,7 @@ def atomic_write(path: Path, text: str) -> None:
         except PermissionError:
             time.sleep(0.02 * (attempt + 1))
     tmp.unlink(missing_ok=True)
-    raise WriteRefused(f"{path.name} stayed locked by another program; nothing was written.")
+    raise WriteRefused(f"{path.name} stayed locked by another program, so it wasn't written.")
 
 
 def check_bullet(text: str, schema: Schema) -> str:
@@ -80,7 +82,7 @@ def check_bullet(text: str, schema: Schema) -> str:
             "A bullet must start with a date or task ID, e.g. '2026-11-24: ...' or 'Task 033: ...' "
             f"(pattern {schema.bullet_pattern.pattern})."
         )
-    words = len(text.split())
+    words = len(BLOCK_ID.sub("", text).split())  # a block ID isn't a word (audit 2f L3)
     if words > schema.max_words:
         raise WriteRefused(
             f"The bullet has {words} words; the limit is {schema.max_words}. "
@@ -109,6 +111,7 @@ REVIEW_POLICY: dict[str, bool] = {
     "create": True,
     "draft": False,  # promotion out of the drafts folder is the review
     "rename": True,
+    "migration": False,  # the owner approved its dry run, line by line, before it could run
 }
 PROTECTED_PROPS = ("id", "updated")  # the engine owns these
 TITLE_FORBIDDEN = set('\\/:*?"<>|#^[]')  # unsafe in file names, or meaningful inside Obsidian links
@@ -277,6 +280,15 @@ class Store:
         with self._op("append", ref, scopes, wait) as ticket:
             text = check_bullet(bullet, self.schema)
             note = self._locked_note(ref, if_match, scopes, ticket)
+            taken = {b.block_id.lower() for b in note.blocks if b.block_id}
+            if m := BLOCK_ID.search(text):
+                block = m.group(1)
+                if block.lower() in taken:
+                    raise WriteRefused(f"{note.path} already has a block ^{block}. Leave the ID off: append adds one.")
+                line_text, text = text, text[: m.start()].rstrip()
+            else:
+                block = migrate.new_block_id(taken)
+                line_text = f"{text} ^{block}"
             nl, lines = note.newline, list(note.lines)
             if lines and not lines[-1].endswith(("\n", "\r")):
                 lines[-1] += nl
@@ -284,13 +296,15 @@ class Store:
             if sec is not None:
                 last = max((i for i in range(sec.start + 1, sec.own_end) if lines[i].strip()), default=sec.start)
                 at = last + 1
-                lines.insert(at, f"- {text}{nl}")
+                lines.insert(at, f"- {line_text}{nl}")
                 name = sec.heading
             else:
-                at, name = self._new_section(note, lines, section, text)
+                at, name = self._new_section(note, lines, section, line_text)
             _set_updated(note, lines, today)
             shift = 1 if note.fm_close >= 0 and "updated" not in note.fm_keys else 0
-            return self._finish(note, "".join(lines), "append", name, at + 1 + shift, text=text)
+            result = self._finish(note, "".join(lines), "append", name, at + 1 + shift, text=text, block=block)
+            result.block = block
+            return result
 
     def _new_section(self, note: Note, lines: list[str], section: str, text: str) -> tuple[int, str]:
         fixed = self.schema.headings_for(note.prop("type"))
@@ -410,7 +424,11 @@ class Store:
         fill = {"title": title, "date": today}
         if template is not None:
             head = parse_note("new.md", _fill(template.slice(0, template.body_start), fill))
-            template_body = _fill(template.slice(template.body_start, len(template.lines)), fill)
+            # Only the template's headings: its body text (placeholders, example bullets, comments) is guidance for
+            # people, and an example bullet would break the schema or pass for knowledge (Task 2f gate, G7).
+            kept = [template.lines[s.start].rstrip("\r\n") for s in template.sections if s.level]
+            nl = template.newline
+            template_body = _fill((nl * 2).join(kept) + nl, fill) if kept else ""
         else:
             head, template_body = parse_note("new.md", ""), ""
         if body is None:
@@ -473,7 +491,7 @@ class Store:
                 "created": today,
                 "updated": today,
             }
-            text = self._render_new(note_type, clean, fm, body, today)
+            text = migrate.with_block_ids(path, self._render_new(note_type, clean, fm, body, today))
             return self._finish(None, text, op, "", 1, path=path, drafts_ok=draft, id=note_id, type=note_type)
 
     # --- whole-section writes ----------------------------------------------------------------------------------
@@ -527,7 +545,62 @@ class Store:
             lines[sec.start + 1 : sec.end] = new_lines
             _set_updated(note, lines, today)
             shift = 1 if note.fm_close >= 0 and "updated" not in note.fm_keys else 0
-            return self._finish(note, "".join(lines), "write", sec.heading, sec.start + 2 + shift)
+            first = sec.start + 1 + shift
+            text = migrate.with_block_ids(note.path, "".join(lines), within=(first, first + len(new_lines)))
+            return self._finish(note, text, "write", sec.heading, sec.start + 2 + shift)
+
+    # --- migrations --------------------------------------------------------------------------------------------
+    def migrate(self, kind: str, plan_hash: str) -> migrate.Plan:
+        """Apply a migration whose dry run gave `plan_hash` (migrate.py). It plans again under the vault lock and
+        refuses unless the plan is the same; refuses while anyone holds or awaits a lease on a note it changes;
+        and refuses before writing anything if any note would break a schema rule it doesn't break now. Each note
+        is then written, versioned and logged as a `migration`, one after the other. If a write fails partway (a
+        file another program holds open), the error names the notes already written (audit 2f M1)."""
+        with self._op("migration", kind):
+            self.index.refresh()
+            fresh = migrate.plan(kind, self.vault, self.index.meta)
+            if fresh.hash != plan_hash:
+                raise WriteRefused(
+                    f"The vault changed since that dry run: its plan was {plan_hash}, now it is {fresh.hash}. "
+                    f"Run `prae migrate {kind}` again and check the new plan."
+                )
+            befores = [parse_note(n.path, n.old) for n in fresh.notes]
+            afters = [parse_note(n.path, n.new) for n in fresh.notes]
+            self.leases.admit([scope_for(note) for note in befores])
+            for before, after in zip(befores, afters, strict=True):
+                self._check(before, after)
+            review = REVIEW_POLICY["migration"]
+            written: list[str] = []
+            try:
+                for n, before, after in zip(fresh.notes, befores, afters, strict=True):
+                    self._report_outside(before.path, before.hash)
+                    atomic_write(self.vault / after.path, after.text)
+                    written.append(after.path)
+                    self._version(after.path, after, before, "migration", review, migration=kind, plan=plan_hash)
+                    events.record(
+                        self.vault,
+                        "migration",
+                        n.path,
+                        None,
+                        hash=after.hash,
+                        review=review,
+                        migration=kind,
+                        plan=plan_hash,
+                        changes=len(n.changes),
+                    )
+            except (WriteRefused, OSError, sqlite3.Error) as exc:
+                if not written:
+                    raise
+                raise WriteRefused(
+                    f"The migration stopped partway: {exc} It had already written {len(written)} of "
+                    f"{len(fresh.notes)} notes: {', '.join(written)}. Run `prae migrate {kind}` again: its new "
+                    "plan covers only the notes still to do."
+                ) from None
+            finally:
+                if written:
+                    with suppress(OSError, sqlite3.Error):
+                        self.index.refresh(force=written)
+            return fresh
 
     # --- rename ------------------------------------------------------------------------------------------------
     def rename(self, ref: str, new_path: str, *, wait: float = 0.0) -> RenameResult:
@@ -600,8 +673,37 @@ def _one_bullet(note: Note, match: str) -> Block:
     return hits[0]
 
 
+TEMPLATE_DATE = re.compile(r"\{\{date:([^{}]*)\}\}")
+DATE_RUNS = re.compile(r"Y+|M+|D+|[-/._ ]+|.")  # a format's tokens, as moment.js reads them: runs of one letter
+DATE_SEPARATORS = frozenset("-/._ ")
+
+
+def _date_format(fmt: str, day: str) -> str:
+    """`day` (YYYY-MM-DD) in a `{{date:FORMAT}}` format made of `YYYY`, `YY`, `MM`, `M`, `DD`, `D` and the
+    separators `- / . _` and space. Anything else is refused: Obsidian's moment.js formats (`MMMM`, `Do`, `[text]`,
+    `HH:mm`, ...) would otherwise come out wrong without a word (audit 2f L2)."""
+    year, month, date_ = day.split("-")
+    parts = {"YYYY": year, "YY": year[-2:], "MM": month, "M": str(int(month)), "DD": date_, "D": str(int(date_))}
+    out = []
+    for run in DATE_RUNS.findall(fmt):
+        if run in parts:
+            out.append(parts[run])
+        elif set(run) <= DATE_SEPARATORS:
+            out.append(run)
+        else:
+            raise WriteRefused(
+                f"The template's {{{{date:{fmt}}}}} has '{run}', which Praetorium can't fill: a date format may hold "
+                "YYYY, YY, MM, M, DD and D, separated by - / . _ or spaces. Change the template, or pass --body."
+            )
+    return "".join(out)
+
+
 def _fill(text: str, values: dict[str, str]) -> str:
-    """Obsidian's core template variables."""
-    for key, value in values.items():
-        text = text.replace("{{" + key + "}}", value)
+    """Obsidian's core template variables: `{{date:FORMAT}}` (see `_date_format`; the vault's templates use
+    `{{date:YYYY-MM-DD}}`, Task 2f gate G7), `{{date}}`, then `{{title}}` last, so a title is never read as a
+    template."""
+    if "date" in values:
+        text = TEMPLATE_DATE.sub(lambda m: _date_format(m.group(1), values["date"]), text)
+    for key in sorted(values, key=lambda k: k == "title"):
+        text = text.replace("{{" + key + "}}", values[key])
     return text

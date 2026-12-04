@@ -61,9 +61,9 @@ def test_every_cli_command_is_a_tool_with_the_same_arguments():
     parser = build_parser()
     sub = next(a for a in parser._actions if a.dest == "command")
     tools = {t["name"]: t for t in mcp.tool_definitions(parser)}
-    assert set(tools) == set(sub.choices) - {"mcp"}
+    assert set(tools) == set(sub.choices) - mcp.NOT_TOOLS  # mcp itself, and eval (it reads a local file)
     for name, tool in tools.items():
-        dests = {a.dest for a in sub.choices[name]._actions} - {"help", "vault", "stdin"}
+        dests = {a.dest for a in sub.choices[name]._actions} - {"help", "vault", "stdin", "file"}
         assert set(tool["inputSchema"]["properties"]) == dests, name
         assert list(tool["inputSchema"]["properties"])[-1] == "json"
         assert tool["inputSchema"]["additionalProperties"] is False
@@ -71,14 +71,18 @@ def test_every_cli_command_is_a_tool_with_the_same_arguments():
     append = tools["append"]["inputSchema"]
     assert append["required"] == ["note", "section", "bullet"]
     assert append["properties"]["wait"]["type"] == "number"
+    # --file names a file on the CLI's machine: never a tool argument, and the text stays required (Task 2f, G6)
+    supersede = tools["supersede"]["inputSchema"]
+    assert "file" not in append["properties"] and "file" not in supersede["properties"]
+    assert supersede["required"] == ["note", "match", "now_true"]
     search = tools["search"]["inputSchema"]["properties"]
     assert search["unit"]["enum"] == ["bullet", "section", "note"] and search["limit"] == {
         "type": "integer",
-        "description": "at most this many results (default 8)",
-        "default": 8,
+        "description": "at most this many results (default 8; with --recall, the vault's)",
         "minimum": 1,
         "maximum": 200,
     }
+    assert search["recall"]["type"] == "boolean"
     assert tools["set-props"]["inputSchema"]["properties"]["unset"]["type"] == "array"
     assert tools["search"]["annotations"] == {"readOnlyHint": True, "openWorldHint": False}
     assert tools["write"]["annotations"]["destructiveHint"] is True

@@ -30,12 +30,13 @@ from praetorium.errors import LockTimeout, UsageError, WaitCancelled, WriteRefus
 from praetorium.frontmatter import Value
 from praetorium.identity import checked, identity
 from praetorium.leases import DEFAULT_TTL_S, MAX_HOLD_S
-from praetorium.parse import parse_value
+from praetorium.migrate import KINDS
+from praetorium.parse import BOM, parse_value
 from praetorium.search import UNITS
 
 __all__ = ["UsageError", "build_parser", "main"]
 
-EXIT_OK, EXIT_USAGE, EXIT_REFUSED, EXIT_LOCK, EXIT_ENGINE = 0, 1, 2, 3, 4
+EXIT_OK, EXIT_USAGE, EXIT_REFUSED, EXIT_LOCK, EXIT_ENGINE, EXIT_EVAL = 0, 1, 2, 3, 4, 5
 # Operations that only read: in client mode they fall back to the vault's files when the engine is down.
 READS = frozenset({"search", "read", "neighbors", "backlinks", "leases", "versions", "version_text", "events"})
 
@@ -76,7 +77,8 @@ class Remote:
             try:
                 vault = _vault(self.args)
             except UsageError:
-                raise EngineDown(f"{exc}, and no PRAETORIUM_VAULT is set to read from directly", sent=False) from None
+                message = f"{exc}, and no PRAETORIUM_VAULT is set to read from directly"
+                raise EngineDown(message, sent=False, unresolved=exc.unresolved, read=True) from None
             _note(self.args, f"{exc}; reading {vault} directly (read-only).")
             self.direct = Api(vault)
         return self.direct
@@ -132,7 +134,9 @@ def render_search(payload: dict) -> str:
 
 
 def cmd_search(args) -> int:
-    payload = _api(args).search(args.query, unit=args.unit, limit=args.limit, budget=args.budget, include_all=args.all)
+    payload = _api(args).search(
+        args.query, unit=args.unit, limit=args.limit, budget=args.budget, include_all=args.all, recall=args.recall
+    )
     _out(args, payload, render_search(payload))
     return EXIT_OK
 
@@ -216,17 +220,53 @@ def cmd_backlinks(args) -> int:
 # --- writing ---------------------------------------------------------------------------------------------------
 def _write_result(args, payload: dict, verb: str) -> int:
     where = payload["note"] + (f" › {payload['section']}" if payload["section"] else "")
-    _out(args, payload, f"{verb} {where} (line {payload['line']}); hash {payload['hash']}")
+    block = f", ^{payload['block']}" if payload.get("block") else ""
+    _out(args, payload, f"{verb} {where} (line {payload['line']}{block}); hash {payload['hash']}")
     return EXIT_OK
 
 
+def _stdin_text() -> str:
+    """Standard input as UTF-8 text. Read as bytes: on Windows Python decodes a pipe with the console's code page,
+    which garbles anything but ASCII (audit 2f M2)."""
+    stream = getattr(sys.stdin, "buffer", None)
+    if stream is None:  # already text, with no bytes underneath
+        return str(sys.stdin.read())
+    try:
+        return bytes(stream.read()).decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise UsageError("Standard input isn't UTF-8 text.") from None
+
+
+def _given_text(args, name: str, what: str) -> str:
+    """A write's text: its argument, or the file `--file` names (`-` for standard input). The file is read here, so
+    in client mode its text goes to the engine, never its path. A file keeps the text off the command line, which
+    is how an agent passes text holding backticks or other shell syntax (docs/cli.md)."""
+    text, path = getattr(args, name), getattr(args, "file", None)
+    if (text is None) == (path is None):
+        raise UsageError(f"Give the {what} as an argument or with --file, not {'both' if path else 'neither'}.")
+    if path is None:
+        return str(text)
+    try:
+        raw = _stdin_text() if path == "-" else Path(path).expanduser().read_text(encoding="utf-8-sig")
+    except OSError as exc:
+        raise UsageError(f"Can't read {path}: {exc.strerror or exc}.") from None
+    except UnicodeDecodeError:
+        raise UsageError(f"{path} isn't UTF-8 text.") from None
+    text = raw.removeprefix(BOM).rstrip("\r\n")
+    if not text.strip():
+        raise UsageError(f"{'Standard input' if path == '-' else path} holds no {what}.")
+    return text
+
+
 def cmd_append(args) -> int:
-    payload = _api(args).append(args.note, args.section, args.bullet, if_match=args.if_match, wait=args.wait)
+    bullet = _given_text(args, "bullet", "bullet")
+    payload = _api(args).append(args.note, args.section, bullet, if_match=args.if_match, wait=args.wait)
     return _write_result(args, payload, "Appended to")
 
 
 def cmd_supersede(args) -> int:
-    payload = _api(args).supersede(args.note, args.match, args.now_true, if_match=args.if_match, wait=args.wait)
+    now_true = _given_text(args, "now_true", "text of what is true now")
+    payload = _api(args).supersede(args.note, args.match, now_true, if_match=args.if_match, wait=args.wait)
     return _write_result(args, payload, "Superseded a bullet in")
 
 
@@ -245,7 +285,7 @@ def _body(args) -> str | None:
     if getattr(args, "body", None) is not None:
         return str(args.body)
     if getattr(args, "stdin", False):
-        return sys.stdin.read()
+        return _stdin_text()
     return None
 
 
@@ -356,6 +396,55 @@ def _lease_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def cmd_eval(args) -> int:
+    from praetorium import evaluation
+
+    cases = evaluation.load(Path(args.cases))
+    outcomes = evaluation.run(_api(args), cases)
+    summary = evaluation.summarize(outcomes)
+    failed = evaluation.gate_failures(summary, cases.gate)
+    payload = {
+        "summary": summary,
+        "gate": {"checked": cases.gate, "failed": failed},
+        "cases": [evaluation.to_json(o) for o in outcomes],
+    }
+    _out(args, payload, evaluation.render(cases, outcomes, summary, failed))
+    return EXIT_EVAL if failed else EXIT_OK
+
+
+def render_migration(p: dict) -> str:
+    c = p["counts"]
+    total = f"{c['changes']} changes in {c['notes']} notes; {c['done']} need nothing; {c['skipped']} skipped."
+    if p["applied"]:
+        return f"Migrated {p['kind']}: {total} Plan {p['plan']}. History and events record each note as a migration."
+    out = [f"migrate {p['kind']}: dry run, nothing written.", ""]
+    for n in p["notes"]:
+        out.append(f"{n['note']} ({len(n['changes'])})")
+        for ch in n["changes"]:
+            before = "(new line)" if ch["before"] is None else ch["before"]
+            after = ch["after"].replace("\n", "\n            ")
+            out += [f"  line {ch['line']}", f"    before: {before}", f"    after:  {after}"]
+    out += [f"Skipped {s['note']}: {s['why']}." for s in p["skipped"]]
+    out += [f"Id {i} is on {len(ps)} notes ({', '.join(ps)}); left as it is." for i, ps in p["duplicates"].items()]
+    out.append(total)
+    if c["changes"]:
+        out.append(f"Plan {p['plan']}. To apply it: prae migrate {p['kind']} --apply --plan {p['plan']}")
+    else:
+        out.append(f"Nothing to change. Plan {p['plan']}.")
+    return "\n".join(out)
+
+
+def cmd_migrate(args) -> int:
+    if args.apply != bool(args.plan):
+        raise UsageError("--apply needs --plan HASH from the dry run, and --plan goes with --apply.")
+    if os.environ.get("PRAETORIUM_URL", "").strip():
+        _note(args, "migrate works on the vault's files, under the vault lock the engine's writes take too.")
+    args.opened_api = Api(_vault(args))  # never through the engine: a migration is the owner's, on the hub
+    payload = args.opened_api.migrate(args.kind, plan=args.plan)
+    _out(args, payload, render_migration(payload))
+    return EXIT_OK
+
+
 def cmd_mcp(args) -> int:
     from praetorium.mcp import serve_stdio
 
@@ -377,9 +466,14 @@ def build_parser(parser_class: type[argparse.ArgumentParser] = argparse.Argument
     s = sub.add_parser("search", parents=[common], help="ranked search; returns bullets by default")
     s.add_argument("query", help="words to find; see docs/cli.md for the query grammar")
     s.add_argument("--unit", choices=UNITS, default="bullet", help="what each result is (default bullet)")
-    s.add_argument("--limit", type=int, default=8, help="at most this many results (default 8)")
+    s.add_argument("--limit", type=int, help="at most this many results (default 8; with --recall, the vault's)")
     s.add_argument("--budget", type=int, help="stop adding results past this many tokens")
     s.add_argument("--all", action="store_true", help="include non-active notes and superseded bullets")
+    s.add_argument(
+        "--recall",
+        action="store_true",
+        help="the query is a message: return the bullets worth attaching to it, or none (the vault's [recall] rule)",
+    )
     s.set_defaults(func=cmd_search)
 
     r = sub.add_parser("read", parents=[common], help="read a note's summary, one section, or all of it")
@@ -404,7 +498,8 @@ def build_parser(parser_class: type[argparse.ArgumentParser] = argparse.Argument
     a = sub.add_parser("append", parents=[common], help="add a dated bullet to a section")
     a.add_argument("note", help="the note: id, path, title or alias")
     a.add_argument("--section", required=True, help="the heading to add it under")
-    a.add_argument("bullet", help="the bullet's text, starting with its date: 'YYYY-MM-DD: ...'")
+    a.add_argument("bullet", nargs="?", help="the bullet's text, starting with its date: 'YYYY-MM-DD: ...'")
+    a.add_argument("--file", metavar="PATH", help="read the bullet from this file instead ('-': standard input)")
     a.add_argument("--if-match", help="refuse if the note's hash differs")
     _lease_args(a)
     a.set_defaults(func=cmd_append)
@@ -412,7 +507,10 @@ def build_parser(parser_class: type[argparse.ArgumentParser] = argparse.Argument
     x = sub.add_parser("supersede", parents=[common], help="mark one bullet superseded, saying what is true now")
     x.add_argument("note", help="the note: id, path, title or alias")
     x.add_argument("--match", required=True, help="text that appears in exactly one bullet")
-    x.add_argument("now_true", metavar="what-is-true-now", help="what is true now, added after **Superseded <date>:**")
+    x.add_argument(
+        "now_true", nargs="?", metavar="what-is-true-now", help="what is true now, added after **Superseded <date>:**"
+    )
+    x.add_argument("--file", metavar="PATH", help="read what is true now from this file instead ('-': standard input)")
     x.add_argument("--if-match", help="refuse if the note's hash differs")
     _lease_args(x)
     x.set_defaults(func=cmd_supersede)
@@ -487,6 +585,16 @@ def build_parser(parser_class: type[argparse.ArgumentParser] = argparse.Argument
     ev.add_argument("--limit", type=int, default=50, help="at most this many events (default 50)")
     ev.set_defaults(func=cmd_events)
 
+    e = sub.add_parser("eval", parents=[common], help="run a retrieval eval's cases through search and report")
+    e.add_argument("cases", help="the case file (TOML); see docs/eval.md")
+    e.set_defaults(func=cmd_eval)
+
+    mg = sub.add_parser("migrate", parents=[common], help="add note ids or block IDs everywhere: a dry run first")
+    mg.add_argument("kind", choices=KINDS, help="note-ids: an `id` on every note; block-ids: an ID on every bullet")
+    mg.add_argument("--apply", action="store_true", help="write the plan (needs --plan)")
+    mg.add_argument("--plan", metavar="HASH", help="the plan hash the dry run printed")
+    mg.set_defaults(func=cmd_migrate)
+
     m = sub.add_parser("mcp", help="serve these commands as MCP tools over stdio, for an MCP client")
     m.add_argument("--vault", help="vault folder (default: $PRAETORIUM_VAULT)")
     m.set_defaults(func=cmd_mcp, json=False)
@@ -506,6 +614,19 @@ def failure(exc: BaseException) -> tuple[int, str] | None:
     if isinstance(exc, EngineDown):
         if exc.sent:
             hint = "The write may or may not have landed: read the note to check before retrying."
+        elif exc.unresolved:  # audit 2f M3: reads too, with a way out that fits the command
+            way_out = (
+                "a backtick anywhere in the command keeps it inside: leave it out of the query"
+                if exc.read
+                else "text holding backticks keeps a command inside it: pass that text with --file"
+            )
+            hint = (
+                "Check the name in PRAETORIUM_URL. If it is right, this command most likely ran without a network, "
+                f"as in an agent's sandbox: use the Praetorium MCP tools instead, or run prae outside the sandbox "
+                f"({way_out})."
+            )
+        elif exc.read:
+            hint = "Start the engine (praetoriumd serve), retry later, or set PRAETORIUM_VAULT to read the files."
         else:
             hint = "With PRAETORIUM_URL set, writes go through the engine: start it (praetoriumd serve) or retry later."
         return EXIT_ENGINE, f"error: {exc}. {hint}"

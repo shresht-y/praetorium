@@ -11,18 +11,25 @@
 A query without a positive word part has no ranking: note-filter queries list notes newest first, and the others
 scan the units of the allowed notes, newest note first, skipping notes whose text can't match a top-level regex
 or scope before parsing them. Everything is read from one snapshot of the index.
+
+`recall` answers a different question: which bullets, if any, to attach to a message someone typed (the
+per-message recall hook). The message is plain words, never query grammar; chat words are dropped; only list items
+of allowed note types count; and a bullet must clear the vault's `[recall]` rule, or nothing is attached.
 """
 
 from __future__ import annotations
 
+import math
+import re
 import sqlite3
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Iterator
 from dataclasses import dataclass
 
 from praetorium.history import History
 from praetorium.index import NoteMeta, VaultIndex
 from praetorium.parse import Note, estimate_tokens
-from praetorium.query import Plan, Query, Term, Unit, agent_filters
+from praetorium.query import Plan, Query, Term, Unit, agent_filters, parse_query
+from praetorium.schema import RecallRule
 
 UNITS = ("bullet", "section", "note")
 # BM25 column weights. Each FTS table's columns: title, aliases, <third>, body. The third column is the heading for
@@ -35,6 +42,25 @@ WEIGHTS = {
 }
 PAGE = 200  # candidate rows fetched at a time
 
+# Recall: a message's words. Stop words are function words plus the words of asking for coding help ("fix",
+# "write", "file"), which say nothing about which bullet fits. Taken from the recall hook this replaces.
+WORD = re.compile(r"[a-z0-9][a-z0-9_.+#-]*[a-z0-9+#]|[a-z0-9]")
+STOP_WORDS = """
+a about above after again against all also am an and any are as at be because been before being below between both
+but by can could did do does doing down during each few for from further had has have having he her here hers him
+his how i if in into is it its itself just let lets like me more most my no nor not now of off on once only or other
+our out over own same she should so some such than that the their them then there these they this those through to
+too under until up us very was we were what when where which while who whom why will with would you your yours yes
+ok okay please thanks want need make get got use using used see look one two cant don't im i'm it's that's there's
+what's let's go going think know tell show give take work working way thing things something anything really still
+even new write add fix create update change remove rename function variable file files code button page explain
+decide decides clearer better help start stop run done isn aren wasn doesn didn don won wont shouldn couldn wouldn
+try trying summarize summary changes nothing
+"""
+STOP = frozenset(STOP_WORDS.split())
+MAX_MESSAGE = 4000  # characters of a message that count
+CANDIDATES = 60  # BM25 candidates examined per message, at most
+
 
 @dataclass
 class Hit:
@@ -45,6 +71,7 @@ class Hit:
     score: float
     line: int  # 1-based line in the file
     block_id: str | None = None
+    strength: float | None = None  # recall only: how much of the message's information the bullet holds
 
     @property
     def tokens(self) -> int:
@@ -85,6 +112,71 @@ def search(
         return fit(hits, limit, budget)
 
 
+def message_words(message: str) -> list[str]:
+    """A message's search words: lower-case, each once, in order, without stop words and one-letter words."""
+    words: list[str] = []
+    for w in WORD.findall(message[:MAX_MESSAGE].lower()):
+        if len(w) > 1 and w not in STOP and w not in words:
+            words.append(w)
+    return words
+
+
+def recall(index: VaultIndex, message: str, rule: RecallRule, *, limit: int | None = None) -> list[Hit]:
+    """The bullets to attach to a message, best first, or none.
+
+    Candidates come from BM25 over the message's words, from active notes outside `rule.skip_types`, skipping
+    superseded bullets and paragraphs. A candidate is attached when its own text holds at least `min_words` of the
+    words and their strength (summed IDF over ln(1 + bullets), so it means the same in any vault size) reaches
+    `min_strength`; runners-up also need `relative` of the best one's score.
+    """
+    words = message_words(message)
+    if not words:
+        return []
+    skip = " ".join(f"-type:{t}" for t in rule.skip_types)
+    query = parse_query(" ".join(f'"{w}"' for w in words) + (f" {skip}" if skip else ""))
+    terms = list({t.text.lower(): t for t in query.soft}.values())  # two spellings can make one FTS phrase
+    if not terms:
+        return []
+    want = limit or rule.limit
+    hits: list[Hit] = []
+    with index.snapshot():
+        n = index.db.execute("SELECT count(*) FROM units WHERE kind = 'bullet'").fetchall()[0][0]
+        scale = math.log(1 + n)
+        idf = {t.text: _idf(index, t, n) for t in terms}
+        best: float | None = None
+        candidates = _candidates(
+            index, query, query.plan(), unit="bullet", allowed=_allowed(index, query, False), all_=False
+        )
+        try:
+            for seen, (rowid, path, idx, score) in enumerate(candidates):
+                if seen >= CANDIDATES or (best is not None and score < rule.relative * best):
+                    break
+                note = index.note(path)
+                if note.blocks[idx].kind != "bullet":
+                    continue
+                has = _has_term(index, "bullet", rowid)
+                matched = [t for t in terms if has(t)]
+                strength = sum(idf[t.text] for t in matched) / scale
+                if len(matched) < rule.min_words or strength < rule.min_strength:
+                    continue
+                best = score if best is None else best
+                hit = _hit(note, "bullet", idx, score)
+                hit.strength = strength
+                hits.append(hit)
+                if len(hits) >= want:
+                    break
+        finally:
+            candidates.close()
+    return hits
+
+
+def _idf(index: VaultIndex, term: Term, n: int) -> float:
+    """BM25's IDF for a word over the bullets' own text."""
+    rows = index.db.execute("SELECT count(*) FROM bullet WHERE bullet MATCH ?", (f"body : {term.fts()}",)).fetchall()
+    df = rows[0][0]
+    return math.log(1 + (n - df + 0.5) / (df + 0.5))
+
+
 def _bind_agents(index: VaultIndex, query: Query) -> None:
     wanted = agent_filters(query)
     if not wanted:
@@ -122,7 +214,7 @@ def _restrict(index: VaultIndex, allowed: list[NoteMeta]) -> str:
 
 def _candidates(
     index: VaultIndex, query: Query, plan: Plan, *, unit: str, allowed: list[NoteMeta], all_: bool
-) -> Iterator[tuple[int, str, int, float]]:
+) -> Generator[tuple[int, str, int, float]]:
     """(rowid, path, idx, score), best first. The cursor is read in pages and always closed."""
     skip_superseded = "" if all_ else " AND u.superseded = 0"
     if plan.expr is not None:

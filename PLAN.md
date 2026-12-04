@@ -35,7 +35,7 @@ vault throughout.
 ## Where it fits in the legion (plan rev 9)
 | Legion piece | Praetorium piece |
 |---|---|
-| The hub (laptop, WSL): coordinator, foreman, timers | `praetoriumd` runs here, next to the vault clone the `vault` loop already uses |
+| The hub (the laptop; the legion in its WSL distro): coordinator, foreman, timers | `praetoriumd` runs here, natively on the laptop's Windows with the vault (decided 2026-12-03, Owner decisions); agents reach it over the tailnet |
 | Platform workers (Linux, Windows) | Their agents reach `praetoriumd` over the tailnet with a URL and token, through remote MCP or the CLI. No worker keeps a vault copy or its own Praetorium |
 | Legion state lives in git, so `legion resume --takeover` can move the fleet | The engine pushes the vault to GitHub. A takeover host clones it and starts its own `praetoriumd` |
 | Agent graph: nodes are roles (`plan`, `test`, `build`, `verify`, `live`, `research`, `vault`, `retro`), each run as a fresh agent per task | **A profile per role**, not per run. "Finch" is the `vault` role; each run of it is a session under that profile |
@@ -361,11 +361,20 @@ run alongside Phases 3–5, once Phase 2 is done.
        file's agents with `Praetorium-Agent:` trailers, pull and merge under the vault lock, conflicts found before
        merging and halted until merged by hand, a final commit and push on stop. Audit:
        `docs/reviews/2026-12-01-phase-2e-audit*.md`.
-     - **2f, migrations, recall hook on `/search`, the retrieval eval, the legion guardrail hook**, and the
-       done-when checks on the real hub.
+     - **2f, migrations, recall hook on `/search`, the retrieval eval, the legion guardrail hook** (built
+       2026-12-04): `prae migrate note-ids|block-ids` (dry run, then apply by plan hash; insertions only), run on the
+       real vault (16 note IDs, 434 block IDs); `search --recall`, the hook's attach rule in the vault's schema;
+       `prae eval` with the made-up set in `eval/` and the real-vault set in the vault's repo; `append`/`supersede
+       --file`; `create` from Obsidian templates; block IDs on every new bullet; the done-when checks on the real hub
+       (the engine natively on its Windows). The legion side (the vault guardrail, Praetorium's MCP tools for
+       agents) is in wire-legion PRs #7 and #8. Audit: `docs/reviews/2026-12-03-phase-2f-audit*.md`.
+     - **2g, shared names** (added 2026-12-03, owner decision, from 2f's Obsidian check): `rename`, `create` and
+       `draft` refuse a name another note already has, saying which note and which links it would make
+       ambiguous; an explicit flag goes ahead and qualifies those links as Obsidian does. Issue #9.
    - **Done when:**
-     - the retrieval eval matches or beats today's recall tests (18 of 18 intended hits, 0 of 5 false attaches),
-       with the median answer under 200 tokens;
+     - the retrieval eval matches or beats today's recall tests, with the median answer under 200 tokens: recall
+       beats the old recall hook on the same messages, with no false attaches (the bar as settled on 2026-12-02,
+       below);
      - 8 processes making 50 appends each lose nothing and leave no invalid note;
      - lease expiry and queue order pass under test;
      - the Obsidian fixtures resolve and rename identically.
@@ -466,8 +475,52 @@ Settled 2026-12-01:
   - Still open: whether the app lives in this repo or a small packaging repo (it installs both projects; it should
     not live in the `legion` CLI).
 
+Settled 2026-12-02:
+- **Phase 2's recall bar:** the done-when "matches or beats today's recall tests" means recall through `search
+  --recall` beats the old recall hook on the same messages, with no false attaches and the median answer under 200
+  tokens. It doesn't mean 18 of 18 on a new set: the old hook's own 25 test messages were never saved, and on the
+  real-vault set drafted for Task 2f it gets 9 of 19 first with 1 false attach, against recall's 12 first, 16 found
+  and none. Why: the misses left are word mismatches (a message and its bullet share almost no words), which BM25
+  can't reach; they are the trigger for the `semantic` extra (Phases, item 6), not a reason to hold Phase 2.
+
+Settled 2026-12-04 (owner decision, from Task 2f's gate, G2):
+- **The real-vault eval:** its 27 cases keep their labels as drafted, and its gate is the result on the migrated vault:
+  13 of 19 first, 15 found, no false attaches, median answer under 200 tokens. Why: bullets added since the draft
+  now outrank a few expected ones, which is the vault growing, not search getting worse. The file lives in the
+  vault's own repository as `eval/recall.toml`.
+
+Settled 2026-12-03 (owner decision, from Task 2f's increment 6):
+- **The engine runs natively, not in WSL.** On the hub (the laptop), `praetoriumd` runs on Windows, with the vault on
+  Windows' own disk next to Obsidian. The Tauri app installs it natively: Windows first, macOS and Linux later. The
+  legion's foreman, coordinator and Linux worker stay in the laptop's `legion` distro, and Windows projects keep going
+  to Windows workers.
+  - Why:
+    - the engine is standard-library Python that passes its tests on Windows, and it isn't an agent, so the Linux
+      sandbox gives it nothing;
+    - a product people install should run natively where they keep their vaults;
+    - Obsidian and the engine then share one disk, and nothing crosses WSL's `/mnt/c`, which is slow and passes no
+      file-change events.
+  - **Reaching it:**
+    - Tailscale on the laptop moves from the distro to Windows, as on the desktop;
+    - the engine listens on loopback and Windows' tailnet address;
+    - agents in the distro and on other workers reach it by the hub's tailnet name, on port 7341 (the address
+      itself belongs in the private config);
+    - a Task Scheduler task starts it at boot; the laptop already signs in automatically.
+  - **The vault fence moves below the agent tools.** It no longer depends on one agent CLI's hooks:
+    - the `legion` Windows account is denied the vault folder in its NTFS permissions;
+    - Linux agents can't see `C:` (automount is off in the distro);
+    - other workers hold no copy.
+    - The legion's vault guardrail hook (Task 2f) stays as a second layer, with its message pointing to `prae`.
+  - **Costs:**
+    - each `prae` call gains one hop, on the machine or over the tailnet: milliseconds, to be measured at 2f's gate;
+    - phone SSH into the distro goes through `tailscale serve`: SSH works, mosh doesn't, as on the desktop.
+  - **What this changes:**
+    - the "Engine host" default this replaced (removed);
+    - Task 2f's gate runs the engine on the laptop's Windows;
+    - wire-legion's `docs/host-setup.md`;
+    - the legion plan's hosts section (§1).
+
 Defaults in use until the owner says otherwise:
-- **Engine host:** the hub (laptop, WSL), next to the `vault` loop's clone.
 - **UI stack:** React.
 
 Still open:

@@ -1189,6 +1189,15 @@ def test_m2_an_agent_whose_change_was_undone_is_not_named(repo, api):
 
 
 # --- audit 2e: increment 11 --------------------------------------------------------------------------------------
+def installed_git() -> tuple[int, ...]:
+    done = subprocess.run(["git", "--version"], capture_output=True, text=True, check=False)
+    return sync_module.parse_git_version(done.stdout) or (0,)
+
+
+@pytest.mark.skipif(
+    installed_git() < sync_module.MERGE_PROBE_GIT,
+    reason="needs git 2.38+ (git merge-tree --write-tree); older git merges and aborts (Task 2f gate, G1)",
+)
 def test_l1_a_conflicting_pull_never_puts_markers_in_a_note(repo, desktop, api, monkeypatch):
     """After every git step of the pull, the note on disk is looked at: no `<<<<<<<` ever, and no merge was run."""
     edit(desktop, "Knowledge/SQLite.md", BULLET, BULLET + " (desktop wording)")
@@ -1228,6 +1237,52 @@ def test_l1_with_a_git_that_cannot_probe_the_merge_runs_and_is_aborted(repo, des
     assert s.pull() == "conflict"
     assert git(repo, "rev-parse", "--quiet", "--verify", "MERGE_HEAD", check=False) == ""
     assert "<<<<<<<" not in (repo / "Knowledge" / "SQLite.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("answer", "version"),
+    [
+        ("git version 2.37.3.windows.1\n", (2, 37, 3)),
+        ("git version 2.55.0\n", (2, 55, 0)),
+        ("git version 3.0\n", (3, 0)),
+        ("not git at all\n", None),
+    ],
+)
+def test_g1_git_versions_are_read_from_its_answer(answer, version):
+    assert sync_module.parse_git_version(answer) == version
+
+
+@pytest.mark.parametrize(("version", "warned"), [((2, 37, 3), True), ((2, 38, 0), False), (None, False)])
+def test_g1_a_git_older_than_2_38_is_warned_about(repo, monkeypatch, version, warned):
+    """Task 2f gate, G1: the hub had git 2.37.3, so `praetoriumd serve --git-sync` says what that means at start."""
+    s = Sync(repo)
+    monkeypatch.setattr(s, "git_version", lambda: version)
+    warning = s.old_git()
+    assert bool(warning) is warned
+    if warned:
+        assert "2.37.3 is older than 2.38" in warning and "conflict markers" in warning and "Upgrade git" in warning
+
+
+def test_g1_this_machines_git_version_is_found(repo):
+    assert Sync(repo).git_version() == installed_git()
+
+
+def test_l5_serve_and_sync_status_show_the_old_git_warning(repo, capsys, monkeypatch):
+    """Audit 2f L5: `serve --git-sync` printed the G1 warning untested, and only on standard error at start."""
+    from praetorium.server import main as daemon_main
+    from praetorium.server import sync_start_lines
+    from praetorium.sync import SyncLoop
+
+    monkeypatch.setattr(Sync, "git_version", lambda self: (2, 37, 3))
+    lines = sync_start_lines(SyncLoop(repo), 60, 300)
+    assert (
+        lines[0].startswith("praetoriumd: git sync with origin") and "pull every 60 s, commit every 300 s" in lines[0]
+    )
+    assert lines[1].startswith("praetoriumd: warning: git 2.37.3 is older than 2.38")
+    assert daemon_main(["sync", "status", "--vault", str(repo)]) == 0
+    assert "warning: git 2.37.3 is older than 2.38" in capsys.readouterr().out
+    monkeypatch.setattr(Sync, "git_version", lambda self: (2, 55, 0))
+    assert len(sync_start_lines(SyncLoop(repo), 60, 300)) == 1
 
 
 def test_l7_sync_status_changes_nothing(repo, capsys):

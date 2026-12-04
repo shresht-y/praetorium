@@ -20,7 +20,7 @@ def test_append_adds_to_end_of_section_and_changes_nothing_else(vault):
     before = read(path).split("\n")
     result = store(vault).append("SQLite", "gotchas", "2026-11-24: new gotcha.", today=TODAY)
     after = read(path).split("\n")
-    assert result.section == "Gotchas" and after[result.line - 1] == "- 2026-11-24: new gotcha."
+    assert result.section == "Gotchas" and after[result.line - 1] == f"- 2026-11-24: new gotcha. ^{result.block}"
     assert after[result.line - 2] == "  - Fix: run `PRAGMA wal_checkpoint(TRUNCATE)` before copying."
     diff = [(i, a) for i, a in enumerate(after) if i >= len(before) or before[i] != a]
     # only the updated date and the inserted bullet (which shifts the rest) differ
@@ -33,20 +33,20 @@ def test_append_creates_missing_fixed_section_in_schema_order(vault):
     result = store(vault).append("demo-app", "Gotchas", "2026-11-24: a project gotcha.", today=TODAY)
     lines = read(vault / "Projects" / "demo-app.md").split("\n")
     g, r = lines.index("## Gotchas"), lines.index("## Related")
-    assert lines.index("## Decisions") < g < r and lines[g + 1] == "- 2026-11-24: a project gotcha."
+    assert lines.index("## Decisions") < g < r and lines[g + 1] == f"- 2026-11-24: a project gotcha. ^{result.block}"
     assert result.line == g + 2 and lines[g + 2] == ""
 
 
 def test_append_creates_middle_section_before_later_heading(vault):
-    store(vault).append("SQLite", "How-to", "2026-11-24: how to vacuum.", today=TODAY)
+    block = store(vault).append("SQLite", "How-to", "2026-11-24: how to vacuum.", today=TODAY).block
     text = read(vault / "Knowledge" / "SQLite.md")
-    assert "\n## How-to\n- 2026-11-24: how to vacuum.\n\n## Reference\n" in text
+    assert f"\n## How-to\n- 2026-11-24: how to vacuum. ^{block}\n\n## Reference\n" in text
 
 
 def test_append_creates_last_section_at_end(vault):
-    store(vault).append("Old trick", "Reference", "2026-11-24: a reference.", today=TODAY)
+    block = store(vault).append("Old trick", "Reference", "2026-11-24: a reference.", today=TODAY).block
     text = read(vault / "Knowledge" / "Old trick.md")
-    assert text.endswith("busy timeout problems.\n\n## Reference\n- 2026-11-24: a reference.\n")
+    assert text.endswith(f"busy timeout problems.\n\n## Reference\n- 2026-11-24: a reference. ^{block}\n")
 
 
 @pytest.mark.parametrize(
@@ -68,8 +68,8 @@ def test_append_refusals(vault, section, bullet, message):
 
 
 def test_task_id_bullets_and_list_marker_are_accepted(vault):
-    store(vault).append("SQLite", "Gotchas", "- Task 033: from a task.", today=TODAY)
-    assert "\n- Task 033: from a task.\n" in read(vault / "Knowledge" / "SQLite.md")
+    block = store(vault).append("SQLite", "Gotchas", "- Task 033: from a task.", today=TODAY).block
+    assert f"\n- Task 033: from a task. ^{block}\n" in read(vault / "Knowledge" / "SQLite.md")
 
 
 def test_if_match(vault):
@@ -108,10 +108,10 @@ def test_crlf_notes_stay_crlf(vault):
     path.write_bytes(
         b"---\r\ntype: knowledge\r\nstatus: active\r\nupdated: 2026-01-01\r\n---\r\n## Gotchas\r\n- 2026-01-01: a.\r\n"
     )
-    store(vault).append("crlf", "Gotchas", "2026-11-24: b.", today=TODAY)
+    block = store(vault).append("crlf", "Gotchas", "2026-11-24: b.", today=TODAY).block
     assert path.read_bytes() == (
         b"---\r\ntype: knowledge\r\nstatus: active\r\nupdated: 2026-11-24\r\n---\r\n"
-        b"## Gotchas\r\n- 2026-01-01: a.\r\n- 2026-11-24: b.\r\n"
+        b"## Gotchas\r\n- 2026-01-01: a.\r\n- 2026-11-24: b. ^" + block.encode() + b"\r\n"
     )
 
 

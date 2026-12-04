@@ -30,9 +30,9 @@ Every read and write produces one event. Events feed the live graph, the agents 
 ## Kinds
 | Kind | Since | `detail` |
 |---|---|---|
-| `search` | P1 | `query`, `unit`, `results` (paths of the notes returned, in order), `hits` (`[path, line, block id]` per result, in rank order; P2) |
+| `search` | P1 | `query`, `unit`, `results` (paths of the notes returned, in order), `hits` (`[path, line, block id]` per result, in rank order; P2), `recall: true` for a recall search (P2) |
 | `read` | P1 | `tier` |
-| `append` | P1 | `hash` (new), `line`, `text` (the bullet as written), `review` |
+| `append` | P1 | `hash` (new), `line`, `text` (the bullet as written, without its block ID), `block` (its block ID; P2), `review` |
 | `supersede` | P1 | `hash` (new), `line`, `match`, `text` (what is true now), `review` |
 | `refused` | P1 | `op`, `reason`, `cause` (`check` for a refused write, `lease` when someone else's lease or an earlier waiter blocked it) |
 | `neighbors`, `backlinks` | P2 | `hops`, `results` |
@@ -44,6 +44,7 @@ Every read and write produces one event. Events feed the live graph, the agents 
 | `create`, `draft` | P2 | `hash`, `id`, `type`, `review` |
 | `write` | P2 | `hash`, `line` (first line of the new text), `review` |
 | `rename` | P2 | `hash`, `renamed_from`, `rewritten` (other notes whose links changed), `links` (how many), `review` |
+| `migration` | P2 | `hash` (new), `migration` (`note-ids` or `block-ids`), `plan` (the approved dry run's hash), `changes` (how many in this note), `review` (`false`). One per note changed, by `prae migrate --apply` ([CLI](cli.md#migrations)) |
 | `external_change` | P2 | `hash` (new; `null` with `deleted: true` when the file is gone), `source` (`watcher`; `write` when a write through Praetorium found the edit first, under the vault lock, and records it just before its own version; `git` from slice 2e). Recorded under agent `external`, role `watcher`, by the engine's file watcher or by that write, when a note's file doesn't hold what Praetorium last knew of it (its last stored version, its last `external_change`, or its move away by a rename, whichever is newest): an edit in Obsidian, a new note, a deleted or renamed one, a git pull, or one made while the engine was down (reported at start, once, for notes the history knows). Each change is reported once; going back to an earlier text is a change too. One exception: a note Praetorium has no record of at all, edited outside and then written through Praetorium before the watcher looks (about a second), keeps the outside text as that write's `baseline` version, with no event. Writes through Praetorium never produce one |
 | `conflict` | P2 | `source: git`, `files` (the conflicting paths), `local` and `remote` (the two commits, 12 characters), `aborted` (whether the vault was left with no merge in progress; it always should be: the conflict is usually
 found before merging). A pull's merge conflicted and git sync halted until it is merged by hand ([git sync](sync.md)). Recorded under the reserved agent `praetorium`, role `sync`. (A write refused because the note changed since it was read is a `refused` event, not a conflict) |

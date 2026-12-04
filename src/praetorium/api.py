@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from praetorium import events
+from praetorium import events, migrate
 from praetorium.errors import UsageError, WriteRefused
 from praetorium.frontmatter import Value
 from praetorium.history import History
@@ -22,7 +22,8 @@ from praetorium.leases import DEFAULT_TTL_S, MAX_HOLD_S, Lease, Leases, Scope, i
 from praetorium.parse import Note, estimate_tokens
 from praetorium.query import parse_query
 from praetorium.schema import load_schema
-from praetorium.search import UNITS, Hit, search
+from praetorium.search import UNITS, Hit, fit, search
+from praetorium.search import recall as recall_bullets
 from praetorium.store import Store, WriteResult
 from praetorium.vault import split_ref
 
@@ -44,6 +45,7 @@ def _hit_json(h: Hit) -> dict:
         "score": round(h.score, 2),
         "tokens": h.tokens,
         "text": h.text,
+        **({"strength": round(h.strength, 2)} if h.strength is not None else {}),
     }
 
 
@@ -82,7 +84,27 @@ def _read_scope(note: Note, heading: str | None, block_id: str | None, tier: str
 
 
 def _write_json(result: WriteResult) -> dict:
-    return {"note": result.path, "section": result.section, "line": result.line, "hash": result.hash}
+    payload = {"note": result.path, "section": result.section, "line": result.line, "hash": result.hash}
+    return {**payload, "block": result.block} if result.block else payload
+
+
+def _plan_json(plan: migrate.Plan, *, applied: bool) -> dict:
+    return {
+        "kind": plan.kind,
+        "plan": plan.hash,
+        "applied": applied,
+        "counts": {"notes": len(plan.notes), "changes": plan.changes, "done": plan.done, "skipped": len(plan.skipped)},
+        "notes": [
+            {
+                "note": n.path,
+                "hash": n.hash,
+                "changes": [{"line": c.line, "before": c.before, "after": c.after} for c in n.changes],
+            }
+            for n in plan.notes
+        ],
+        "skipped": [{"note": path, "why": why} for path, why in plan.skipped],
+        "duplicates": plan.duplicates,
+    }
 
 
 class Api:
@@ -116,14 +138,30 @@ class Api:
 
     # --- reading -----------------------------------------------------------------------------------------------
     def search(
-        self, query: str, *, unit: str = "bullet", limit: int = 8, budget: int | None = None, include_all: bool = False
+        self,
+        query: str,
+        *,
+        unit: str = "bullet",
+        limit: int | None = None,
+        budget: int | None = None,
+        include_all: bool = False,
+        recall: bool = False,
     ) -> dict:
+        """Ranked search (`limit` 8 by default), or with `recall` the bullets to attach to a message, if any: the
+        query is then plain words, and the vault's `[recall]` rule decides (its `limit` is the default)."""
         if unit not in UNITS:
             raise UsageError(f"unit must be one of {', '.join(UNITS)}.")
-        parsed = parse_query(query)
-        if parsed.is_empty:
-            raise UsageError("The query has no words or filters.")
-        hits = search(self.index, parsed, unit=unit, limit=limit, budget=budget, include_all=include_all)
+        if recall:
+            if unit != "bullet" or include_all:
+                raise UsageError("--recall attaches bullets of active notes: it takes no --unit or --all.")
+            index = self.index
+            attached = recall_bullets(index, query, index.schema.recall, limit=limit)
+            hits = fit(attached, len(attached), budget)
+        else:
+            parsed = parse_query(query)
+            if parsed.is_empty:
+                raise UsageError("The query has no words or filters.")
+            hits = search(self.index, parsed, unit=unit, limit=limit or 8, budget=budget, include_all=include_all)
         events.record(
             self.vault,
             "search",
@@ -131,6 +169,7 @@ class Api:
             None,
             query=query,
             unit=unit,
+            **({"recall": True} if recall else {}),
             results=list(dict.fromkeys(h.note.path for h in hits)),
             hits=[[h.note.path, h.line, h.block_id] for h in hits],
         )
@@ -320,6 +359,14 @@ class Api:
         if not heading:
             raise UsageError("write needs a section: 'Note#Heading'.")
         return _write_json(self._store().write_section(name, heading, body, if_match, lease=lease))
+
+    def migrate(self, kind: str, *, plan: str | None = None) -> dict:
+        """A migration's dry run (nothing written), or with `plan`, the hash a dry run gave, the migration itself.
+        Each note's `hash` is its hash before the migration."""
+        if plan is None:
+            self.index.refresh()
+            return _plan_json(migrate.plan(kind, self.vault, self.index.meta), applied=False)
+        return _plan_json(self._store().migrate(kind, plan), applied=True)
 
     def rename(self, ref: str, new_path: str, *, wait: float = 0.0) -> dict:
         r = self._store().rename(ref, new_path, wait=wait)

@@ -17,8 +17,9 @@ Every CLI command is a tool of the same name, so `prae <command> --help` documen
 - **Arguments** are the command's arguments, named as the CLI names them internally: `query`, `note`, `section`,
   `bullet`, `if_match`, `now_true` (supersede's what-is-true-now), `new_path`, `inbound` and `outbound`
   (neighbors' `--in` and `--out`), and so on. Flags are booleans, repeatable options and `set-props`' `key=value`
-  pairs are lists of strings. `vault` and `stdin` aren't tool arguments: the server fixes the vault, and `write`
-  takes its text in `body`. Unknown arguments, missing required ones and values of the wrong type fail the call
+  pairs are lists of strings. `vault`, `stdin` and `file` aren't tool arguments: the server fixes the vault,
+  `write` takes its text in `body`, and `append` and `supersede` always take theirs in `bullet` and `now_true` (a
+  tool's text is never shell syntax, so it needs no file). Unknown arguments, missing required ones and values of the wrong type fail the call
   with a message saying which. Numbers have the HTTP API's bounds, given in the tool's schema as `minimum` and
   `maximum` (`search` `limit` 1–200, `neighbors` `hops` 1–5, `events` `limit` 1–5000, …); a value outside them
   fails the call (exit 1), as the route answers `400`.

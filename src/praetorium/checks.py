@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from praetorium.parse import LIST_ITEM, Note
+from praetorium.parse import BLOCK_ID, LIST_ITEM, Note
 from praetorium.schema import Schema, folder_matches
 
 
@@ -75,7 +75,7 @@ def _bullets(note: Note, schema: Schema) -> list[Violation]:
         if block.kind != "bullet":
             continue
         first = block.text.split("\n")[0]
-        text = LIST_ITEM.sub("", first, count=1)
+        text = BLOCK_ID.sub("", LIST_ITEM.sub("", first, count=1))  # an ID is no word: adding one breaks no rule
         if not schema.bullet_pattern.match(text):
             found.append(
                 Violation(

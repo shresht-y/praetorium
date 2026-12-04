@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import socket
 from typing import Any
 from urllib.parse import quote, urlencode, urlsplit
 
@@ -25,11 +26,15 @@ TIMEOUT_S = 30.0  # how long a request may take beyond the `wait` it asks for
 
 
 class EngineDown(Exception):
-    """The engine didn't answer. `sent` says whether the request may have reached it (a write may have landed)."""
+    """The engine didn't answer. `sent` says whether the request may have reached it (a write may have landed);
+    `unresolved`, that its host name didn't resolve, which in an agent's sandbox usually means no network at all;
+    `read`, that a read failed (it had no vault to fall back to), so the hint is about reading."""
 
-    def __init__(self, message: str, *, sent: bool):
+    def __init__(self, message: str, *, sent: bool, unresolved: bool = False, read: bool = False):
         super().__init__(message)
         self.sent = sent
+        self.unresolved = unresolved
+        self.read = read
 
 
 class EngineError(Exception):
@@ -80,6 +85,9 @@ class Client:
         try:
             try:
                 conn.connect()
+            except socket.gaierror as exc:
+                message = f"the engine's host name {self.host!r} (from {self.url}) doesn't resolve ({exc})"
+                raise EngineDown(message, sent=False, unresolved=True) from None
             except OSError as exc:
                 raise EngineDown(f"the engine at {self.url} is not answering ({exc})", sent=False) from None
             try:
@@ -108,9 +116,16 @@ class Client:
 
     # --- reading -----------------------------------------------------------------------------------------------
     def search(
-        self, query: str, *, unit: str = "bullet", limit: int = 8, budget: int | None = None, include_all: bool = False
+        self,
+        query: str,
+        *,
+        unit: str = "bullet",
+        limit: int | None = None,
+        budget: int | None = None,
+        include_all: bool = False,
+        recall: bool = False,
     ) -> dict:
-        return self._get("/search", q=query, unit=unit, limit=limit, budget=budget, all=include_all)
+        return self._get("/search", q=query, unit=unit, limit=limit, budget=budget, all=include_all, recall=recall)
 
     def read(self, ref: str, *, tier: str | None = None, wait: float = 0.0) -> dict:
         name, heading, block = split_ref(ref)

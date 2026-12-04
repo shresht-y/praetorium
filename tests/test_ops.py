@@ -1,5 +1,7 @@
 """Phase 2b write operations: set-props, create, draft, write (replace a section), rename, history and review."""
 
+import re
+
 import pytest
 
 from conftest import events, read
@@ -94,6 +96,113 @@ def test_create_uses_the_template_and_fills_variables(vault, store):
     assert "Template." not in text
 
 
+# The vault's own templates (Task 2f gate, G7): Obsidian's {{date:FORMAT}}, and placeholders throughout the body.
+OBSIDIAN_TEMPLATE = """---
+type: knowledge
+status: active
+summary: <one sentence naming the tool>
+tags: [knowledge]
+created: {{date:YYYY-MM-DD}}
+updated: {{date:YYYY-MM-DD}}
+checked: {{date:D/M/YY}}
+---
+# {{title}}
+
+<One line: what this topic covers and where it applies.>
+
+## Gotchas
+- {{date:YYYY-MM-DD}}: <named subject>: <symptom> → <cause> → <fix>. <Source>
+
+## How-to
+<!-- yours: "- YYYY-MM-DD: <procedure>" -->
+
+## Reference
+- {{date:YYYY-MM-DD}}: <numbers, versions>
+"""
+
+
+def test_g7_a_template_gives_its_frontmatter_and_headings_never_its_placeholders(vault, store):
+    (vault / "Templates" / "Knowledge.md").write_text(OBSIDIAN_TEMPLATE, encoding="utf-8", newline="\n")
+    result = store.create("knowledge", "hcom", props={"summary": "hcom, the agents' messaging."}, today=TODAY)
+    text = read(vault / result.path)
+    assert "checked: 25/11/26\n" in text and "{{" not in text and "<" not in text
+    assert text.split("---\n", 2)[2] == "# hcom\n\n## Gotchas\n\n## How-to\n\n## Reference\n"
+    assert "summary: hcom, the agents' messaging.\n" in text and "created: 2026-11-25\n" in text
+
+
+def test_g8_bullets_in_a_new_notes_body_get_block_ids(vault, store):
+    body = "# hcom\n\n## Gotchas\n- 2026-11-25: one.\n- 2026-11-25: two. ^b-keep\n"
+    for draft in (False, True):
+        result = store.create("knowledge", f"hcom {draft}", props={"summary": "s"}, body=body, draft=draft)
+        bullets = [line for line in read(vault / result.path).splitlines() if line.startswith("- ")]
+        assert re.fullmatch(r"- 2026-11-25: one\. \^b-[0-9a-f]{4}", bullets[0])
+        assert bullets[1:] == ["- 2026-11-25: two. ^b-keep"]  # its own ID kept
+
+
+def test_l5_write_ids_land_in_the_section_when_updated_is_added(vault, store):
+    """Audit 2f L5: the G8 write test used a note that had `updated`. Without it, `write` inserts that line and every
+    line moves down one. The section written here is the note's last, so no blank line before a next heading can
+    hide an off-by-one: one line early misses the last new bullet, one line late misses the first."""
+    path = vault / "Knowledge" / "NoUpd.md"
+    path.write_text(
+        "---\ntype: knowledge\nstatus: active\nsummary: s\n---\n# NoUpd\n\n"
+        "## Reference\n- 2026-11-02: earlier section, no ID.\n\n## Gotchas\n- 2026-11-01: old.\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    store.index.refresh()
+    h = store.index.meta["Knowledge/NoUpd.md"].hash
+    token = lease(store, "NoUpd", "Gotchas")
+    store.write_section("NoUpd", "Gotchas", "- 2026-11-25: a.\n- 2026-11-25: b.", h, today=TODAY, lease=token)
+    text = read(path)
+    assert f"updated: {TODAY}\n" in text
+    gotchas = text.split("## Gotchas\n")[1].splitlines()
+    assert len(gotchas) == 2
+    assert all(re.fullmatch(r"- 2026-11-25: [ab]\. \^b-[0-9a-f]{4}", line) for line in gotchas)
+    assert "## Reference\n- 2026-11-02: earlier section, no ID.\n\n" in text
+
+
+@pytest.mark.parametrize("fmt", ["MMMM D, YYYY", "Do MMM", "[Day] D", "YYYY-MM-DDTHH:mm", "dddd"])
+def test_l2_a_date_format_it_cannot_fill_is_refused_not_mangled(vault, store, fmt):
+    """Audit 2f L2: moment.js formats came out wrong without a word ('MMMM D, YYYY' -> '0303 5, 2026')."""
+    template = "---\ntype: knowledge\nstatus: active\nsummary: s\n---\n# {{title}}\n\n## On {{date:" + fmt + "}}\n"
+    (vault / "Templates" / "Knowledge.md").write_text(template, encoding="utf-8", newline="\n")
+    with pytest.raises(WriteRefused, match="can't fill"):
+        store.create("knowledge", "Dated", props={"summary": "s"}, today=TODAY)
+    assert not (vault / "Knowledge" / "Dated.md").exists()
+
+
+def test_l2_a_title_is_never_read_as_a_template(vault, store):
+    (vault / "Templates" / "Knowledge.md").write_text(OBSIDIAN_TEMPLATE, encoding="utf-8", newline="\n")
+    result = store.create("knowledge", "Year {{date}}", props={"summary": "s"}, today=TODAY)
+    assert "\n# Year {{date}}\n" in read(vault / result.path)
+
+
+def test_l3_a_block_id_stays_unique_in_the_note(vault, store):
+    """Audit 2f L3: `write` and `create` kept an ID the note already had, which `append` refuses."""
+    with pytest.raises(WriteRefused, match=r"two blocks ending in \^b-bm25"):
+        store.create(
+            "knowledge",
+            "Twice",
+            props={"summary": "s"},
+            body="## Gotchas\n- 2026-11-25: a. ^b-bm25\n- 2026-11-25: b. ^b-bm25\n",
+        )
+    path = vault / "Knowledge" / "SQLite.md"
+    before = read(path)
+    h = store.index.meta["Knowledge/SQLite.md"].hash
+    token = lease(store, "SQLite", "Gotchas")
+    with pytest.raises(WriteRefused, match=r"two blocks ending in \^b-bm25"):
+        store.write_section("SQLite", "Gotchas", "- 2026-11-25: copied. ^b-bm25", h, today=TODAY, lease=token)
+    assert read(path) == before
+
+
+def test_l3_append_doesnt_count_a_block_id_as_a_word(vault, store):
+    limit = store.schema.max_words
+    bullet = "2026-11-25: " + " ".join(["word"] * (limit - 1))  # the date is one word: exactly at the limit
+    store.append("SQLite", "Gotchas", bullet + " ^b-own1", today=TODAY)
+    assert bullet + " ^b-own1" in read(vault / "Knowledge" / "SQLite.md")
+
+
 @pytest.mark.parametrize(
     "kwargs, message",
     [
@@ -135,6 +244,26 @@ def test_write_replaces_a_section_and_keeps_the_rest(vault, store):
     store.write_section("demo-app", "Summary", "A rewritten summary.\nTwo lines.", h, today=TODAY, lease=token)
     after = read(path)
     assert "## Summary\nA rewritten summary.\nTwo lines.\n\n## Decisions\n" in after
+    assert after.split("## Decisions")[1] == before.split("## Decisions")[1]
+
+
+def test_g8_bullets_a_write_adds_get_block_ids_and_the_rest_of_the_note_is_left_alone(vault, store):
+    """Task 2f gate, G8: only `append` gave a bullet an ID. A write's new bullets get one each; one that has an ID
+    keeps it; bullets outside the section are left as they are (demo-app's Decisions have none)."""
+    path = vault / "Projects" / "demo-app.md"
+    before = read(path)
+    h = store.index.meta["Projects/demo-app.md"].hash
+    token = lease(store, "demo-app", "Summary")
+    body = "A summary.\n- 2026-11-25: first new bullet.\n- 2026-11-25: second, with its ID. ^b-keep\n  - a child item"
+    store.write_section("demo-app", "Summary", body, h, today=TODAY, lease=token)
+    after = read(path)
+    summary = after.split("## Summary\n")[1].split("## Decisions")[0]
+    lines = summary.splitlines()
+    assert lines[0] == "A summary."
+    assert re.fullmatch(r"- 2026-11-25: first new bullet\. \^b-[0-9a-f]{4}", lines[1])
+    assert lines[2] == "- 2026-11-25: second, with its ID. ^b-keep"
+    assert lines[3] == "  - a child item"  # children aren't blocks: no ID, as in the migration
+    assert lines[1].rsplit("^", 1)[1] != "b-keep"
     assert after.split("## Decisions")[1] == before.split("## Decisions")[1]
 
 
@@ -245,6 +374,7 @@ def test_review_policy_is_recorded(vault, store):
         "create": True,
         "draft": False,
         "rename": True,
+        "migration": False,  # the approved dry run is the review
     }
     store.set_props("SQLite", {"owner": "x"}, today=TODAY)
     assert versions(vault, "Knowledge/SQLite.md")[0].review is False

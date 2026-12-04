@@ -28,6 +28,10 @@ the legion can be written against them.
     `release`) fail with exit code 4 and never go around the engine. If the engine stopped answering after the
     request was sent, the message says the write may have landed: read the note before retrying.
   - On Windows, finding out that nothing listens takes about 2 seconds (the OS retries the connection).
+  - When the engine's host name doesn't resolve, the message says so, for reads and writes alike. If the name is
+    right, that most likely means the command ran without a network, as in an agent's sandbox: use the Praetorium MCP
+    tools there, or run `prae` outside the sandbox (a backtick anywhere in a command keeps it inside: pass a write's
+    text with `--file`, and leave backticks out of a query).
 
 ## Addressing notes
 `<note>` is any of these, case-insensitive:
@@ -42,13 +46,22 @@ a heading path names the other, as Obsidian does: `Note#Beta#Notes`. Each headin
 around the next, in that order, but needn't be its direct parent.
 
 ## Reading
-**P1** `search "<query>" [--unit bullet|section|note] [--limit 8] [--budget TOKENS] [--all] [--json]`
+**P1** `search "<query>" [--unit bullet|section|note] [--limit 8] [--budget TOKENS] [--all] [--recall] [--json]`
 - Ranked BM25 search. The default unit is `bullet`: each list item, with its nested children, or paragraph.
   Code in fenced blocks belongs to no bullet; it is found at `--unit section` or `--unit note`.
 - Each result shows `note › section`, its score, its token cost and its full text.
 - `--budget` stops adding results once their tokens would pass the budget; the first result is always shown.
 - By default, only notes whose `status` is active are searched, and superseded bullets are skipped. `--all`
   includes both.
+- **P2** `--recall`: the query is a message someone typed, and the result is the bullets worth attaching to it, or
+  none (what the per-message recall hook asks). The message is plain words, never the grammar below: chat words
+  ("the", "please", "fix", "file") are dropped, and only list items of active notes count, never paragraphs,
+  superseded bullets or the types in the vault's `[recall] skip_types` (catalogs). A bullet is attached when its own
+  text holds at least `min_words` of the message's words and their strength (summed IDF over ln(1 + bullets), about
+  1 per rare word, the same in any vault size) reaches `min_strength`; a runner-up also needs `relative` of the
+  best one's score. Each result carries its `strength`. `--limit` defaults to `[recall] limit` (2). It takes no
+  `--unit` or `--all`. The rule is the vault's `[recall]` table ([schema](schema.md)), tuned with the retrieval eval
+  ([eval](eval.md)).
 - Query syntax (Obsidian's grammar plus fleet filters; `src/praetorium/query.py`):
   - `word` and `"exact phrase"`. In a plain list of words, the words **rank**: a result needs at least one of
     them, and BM25 orders results by how many match and how well. **This differs from Obsidian**, which requires
@@ -131,21 +144,31 @@ section of the bullet, `set-props` the frontmatter (only a whole-note lease cont
 the note and of every note whose links it rewrites. `write` needs a lease of its own.
 
 **Review policy** (in code: `REVIEW_POLICY` in `store.py`): `write`, `create` and `rename` are flagged for a
-person to review; `append`, `supersede`, `set-props` and `draft` are not (promoting a draft is its review). The
-flag is stored on each version and event; Phase 4's review queue reads it.
+person to review; `append`, `supersede`, `set-props` and `draft` are not (promoting a draft is its review), nor
+is a `migration` (its dry run, approved before it could run, is its review). The flag is stored on each version and
+event; Phase 4's review queue reads it.
 
-**P1** `append <note> --section <heading> "<bullet>" [--if-match HASH]`
+**P1** `append <note> --section <heading> ("<bullet>" | --file PATH) [--if-match HASH]`
 - Adds one bullet at the end of the section.
+- **P2** `--file PATH` reads the bullet from a UTF-8 file instead (`-`: standard input, read as UTF-8 too);
+  trailing line breaks and a byte-order mark are dropped. In client mode the CLI reads the file and sends its text. A file keeps the
+  text off the command line, so nothing in it is shell syntax: an agent in Claude Code's sandbox needs it for text
+  holding backticks, since a backtick anywhere in a command keeps the command inside the sandbox, with no
+  network. Give the text or `--file`, not both (exit 1).
 - The bullet must:
   - start with a date or task ID (`2026-11-24:` or `Task 033:`);
   - be one line;
-  - stay within the schema's word limit.
+  - stay within the schema's word limit (a block ID isn't a word).
 - If the section is missing but is one of the note type's fixed headings, it is created in its schema position.
+- **P2** The bullet gets a block ID, `^b-` and 4 hex digits, unique in the note, so it can be linked
+  (`[[Note#^b-7f3a]]`) and read (`read 'Note#^b-7f3a'`). The output and `--json` (`block`) name it. A bullet that
+  already ends in a block ID keeps it, unless the note has that ID already (refused, code 2).
 
-**P1** `supersede <note> --match "<text>" "<what is true now>" [--if-match HASH]`
+**P1** `supersede <note> --match "<text>" ("<what is true now>" | --file PATH) [--if-match HASH]`
 - Appends ` **Superseded YYYY-MM-DD:** <what is true now>` to the one bullet containing `<text>`.
 - It fails if no bullet or more than one matches, or if the bullet is already superseded.
 - Bullets are never deleted or rewritten.
+- **P2** `--file PATH` gives what is true now from a file, as for `append`.
 
 **P2** `set-props <note> key=value… [--unset KEY]… [--if-match HASH]`
 - Changes frontmatter keys, editing only their lines; every other byte, comments included, stays as it was.
@@ -156,8 +179,13 @@ flag is stored on each version and event; Phase 4's review queue reads it.
 **P2** `create --type T --title "…" [--folder F] [--prop key=value]… [--body TEXT | --stdin]`
 - Writes `<folder>/<title>.md`. The folder is the type's only folder, or `--folder` when the type allows several
   (such as `Projects/*`).
-- Starts from the type's template (`template` in the schema, else `Templates/<type>.md`, with `{{title}}` and
-  `{{date}}` filled in), or from the type's fixed headings when there is none. `--body` replaces the template's body.
+- Starts from the type's template (`template` in the schema, else `Templates/<type>.md`), or from the type's fixed
+  headings when there is none. From a template it takes the frontmatter and the headings, with `{{title}}`,
+  `{{date}}` and Obsidian's `{{date:FORMAT}}` filled in (`YYYY`, `YY`, `MM`, `M`, `DD`, `D`). The template's other
+  body text (placeholders, example bullets, comments) is guidance for people and is left out. `--body` gives the
+  body instead.
+- **P2** Each bullet in the body gets a block ID, as `append` gives one. A bullet that has one keeps it; a nested
+  item gets none, as with `migrate block-ids`.
 - Sets a new `id` (`n-` and 8 hex digits), `type`, `status: active`, `created` and `updated`. Needs a `summary`.
 - Refused if the note exists, the title holds `\ / : * ? " < > | # ^ [ ]` or starts with `.`, or the schema fails.
 
@@ -171,6 +199,7 @@ flag is stored on each version and event; Phase 4's review queue reads it.
   `hash`. With the section's hash, other writers' changes elsewhere in the note (appends to other sections,
   properties) don't make your write stale; only a change to the section itself does.
 - The new text may hold only subsections of the heading (deeper `#` levels).
+- Each bullet in the new text gets a block ID, as with `create`; bullets elsewhere in the note are left as they are.
 - It also needs `--lease TOKEN`: a live lease on that section, a section around it, or the whole note.
 
 **P2** `rename <note> <new path>`
@@ -246,6 +275,42 @@ A lease says "I am editing this; wait for me" (PLAN.md, "Leases"; the code is `s
 **P2** `events [--agent A] [--note N] [--kind K] [--since ISO-TIME] [--limit 50]`
 - Recent events, newest first ([events](events.md)). With `--json`, each carries its `seq`.
 
+## Eval
+**P2** `eval <cases.toml> [--vault PATH] [--json]`
+- Runs a retrieval eval's cases through `search`, as an agent's call would, and reports each case's verdict, hits,
+  false attaches, tokens per answer and latency, then checks the file's gate ([eval](eval.md)). Exit `5` when the
+  gate is missed. Each search is logged as a `search` event, like any other. Not an MCP tool: it reads a local file.
+
+## Migrations
+**P2** `migrate note-ids|block-ids [--apply --plan HASH] [--vault PATH] [--json]`
+- One-time changes across the vault (PLAN.md, owner decision 2): `note-ids` gives every note without one an `id`
+  (`n-` and 8 hex digits), as the first frontmatter key, and a note without frontmatter a frontmatter block holding
+  it; `block-ids` gives every list item without one a block ID (`^b-` and 4 hex digits, unique in the note), at the
+  end of the item's own last line, before any child items, superseded and archived bullets included. Empty list
+  items, child items and paragraphs get none.
+- Without `--apply` it is a dry run that writes nothing: each note, then each line it would change with the line
+  as it is (`before`) and as it would be (`after`), then the counts and the plan's hash. `--json` gives the same as
+  `{kind, plan, applied, counts: {notes, changes, done, skipped}, notes: [{note, hash, changes: [{line, before,
+  after}]}], skipped: [{note, why}], duplicates}`. A change's `line` is 1-based in the file as it is; `before` is
+  `null` when the change inserts lines there.
+- IDs come from each note's path and text, so the same files always give the same plan and the same hash.
+- `--apply --plan HASH` plans again under the vault write lock and writes only if that gives the same hash: a note
+  changed since the dry run, or one that now needs a change, refuses the whole migration (code 2), and nothing is
+  written. It also refuses while someone else holds or awaits a lease on a note it would change (code 3), and before
+  writing anything if a note would break a schema rule it doesn't break now. Each note is then written, stored as a
+  version and logged as a `migration` event, neither flagged for review, one note after the other.
+- If a write fails partway (on Windows, a file another program holds open), the migration stops (code 2). The notes
+  before it stay migrated, each with its version and event, and the message names them. Run the dry run again: its
+  new plan covers only the notes still to do.
+- Changes only insert: an `id:` line, or ` ^b-…` at the end of a line. Every other byte of the file stays as it was.
+  A file that isn't valid UTF-8 is skipped and named; so is a note whose `id:` is empty or a list. An `id` that
+  several notes carry is reported (`duplicates`) and left for a person to settle.
+- Running it again finds nothing to change. Always on the vault's files, never through the engine, even with
+  `PRAETORIUM_URL` set (it says so): it takes the same vault write lock as the engine's writes. Not an MCP tool.
+- It holds that lock for the whole apply, so every other write waits, then fails `busy` (code 3), until it ends:
+  well under a second on a vault of a few dozen notes, but tens of seconds on thousands. Run it while agents are
+  idle.
+
 ## MCP
 **P2** `mcp [--vault PATH]`
 - Serves these commands as MCP tools over stdio, for clients that speak MCP: one tool per command, with the same
@@ -258,4 +323,5 @@ A lease says "I am editing this; wait for me" (PLAN.md, "Leases"; the code is `s
 | `1` | usage error or note not found |
 | `2` | write refused (schema, mismatch, ambiguity) |
 | `3` | busy: someone else holds a lease on the target or is queued for it ahead of you (and `--wait` ran out), or the vault write lock or a database stayed locked |
-| `4` | client mode: the engine isn't answering (or failed), so a write wasn't made, or a read had no vault to fall back to |
+| `4` | client mode: the engine isn't answering (or failed, or its host name doesn't resolve), so a write wasn't made, or a read had no vault to fall back to |
+| `5` | `eval`: the run missed its gate |

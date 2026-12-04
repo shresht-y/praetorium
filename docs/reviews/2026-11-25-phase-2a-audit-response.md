@@ -33,7 +33,7 @@ The build is linear now (about 3.3 ms per note); 4,000 notes took 48 s before.
 | M6 scope phrases lose punctuation | Fixed | Inside a scope, words and quoted text are raw lower-case substrings; no tokenising, no stopwords. |
 | M7 supersede breaks block IDs | Fixed | The marker goes before a trailing `^id`. |
 | M8 BOM hides frontmatter | Fixed | The parser ignores a leading BOM for structure but keeps it in `lines`, so writes stay byte-exact; adding frontmatter to a BOM note keeps the BOM first. |
-| M9 resolution unchecked in Obsidian | **Open** | Needs a person with Obsidian: run `app.metadataCache.getFirstLinkpathDest(target, source)?.path` for each case in `tests/test_links.py` and commit the outputs. The two cases the audit doubts (equal-length tie-break; `sub/Deep` relative versus suffix) stay as they are until then. The `..notes.md` edge case is fixed. |
+| M9 resolution unchecked in Obsidian | **Done 2026-12-03** (Task 2f) | Checked in Obsidian 1.15.1 by `tools/obsidian_probe/probe.py`: all 32 link cases (the audit's doubtful ones among them: equal lengths go alphabetically, the shorter path beats the shallower one, `sub/Rel` resolves relative to the source) give Obsidian's answer, and every rename reaches the same notes. Obsidian's answers are test expectations (`tests/fixtures/obsidian/`, `tests/test_obsidian.py`), with the link texts Praetorium writes differently on purpose listed there. The `..notes.md` edge case is fixed. |
 
 ## Efficiency
 | Finding | Status | What changed |

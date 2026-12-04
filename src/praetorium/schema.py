@@ -9,6 +9,19 @@ from functools import cached_property
 from importlib import resources
 from pathlib import Path
 
+TYPE_NAME = re.compile(r"[A-Za-z0-9_-]+")
+
+
+@dataclass(frozen=True)
+class RecallRule:
+    """When `search --recall` attaches bullets to a message, and when it attaches nothing (docs/schema.md)."""
+
+    limit: int = 2  # bullets attached at most
+    min_words: int = 2  # distinct message words the bullet's own text must contain
+    min_strength: float = 1.6  # the IDF of those words, summed, over ln(1 + bullets): about 1 per rare word
+    relative: float = 0.75  # a runner-up must score at least this share of the best
+    skip_types: tuple[str, ...] = ("moc",)  # note types never attached (catalogs repeat their notes' summaries)
+
 
 @dataclass(frozen=True)
 class Schema:
@@ -58,6 +71,26 @@ class Schema:
     def template_for(self, note_type: str) -> str | None:
         value = self._type(note_type).get("template")
         return str(value) if value else None
+
+    @cached_property
+    def recall(self) -> RecallRule:
+        raw = dict(self.raw.get("recall", {}))
+        default = RecallRule()
+        rule = RecallRule(
+            limit=int(raw.get("limit", default.limit)),
+            min_words=int(raw.get("min_words", default.min_words)),
+            min_strength=float(raw.get("min_strength", default.min_strength)),
+            relative=float(raw.get("relative", default.relative)),
+            skip_types=tuple(str(t) for t in raw.get("skip_types", default.skip_types)),
+        )
+        if rule.limit < 1 or rule.min_words < 1 or rule.min_strength < 0 or not 0 <= rule.relative <= 1:
+            raise ValueError(
+                "schema [recall]: limit and min_words must be at least 1, min_strength at least 0, "
+                "relative from 0 to 1."
+            )
+        if bad := [t for t in rule.skip_types if not TYPE_NAME.fullmatch(t)]:
+            raise ValueError(f"schema [recall]: skip_types must be note type names, not {bad}.")
+        return rule
 
     @property
     def drafts_folder(self) -> str:

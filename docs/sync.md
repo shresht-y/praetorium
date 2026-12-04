@@ -125,7 +125,8 @@ is aborted and it is tried again next time).
 ## Conflicts
 When the same lines changed on both sides, sync finds it before merging, without touching the files
 (`git merge-tree`, git 2.38 or later), so no conflict marker ever reaches a note, not even for a moment. (With an
-older git the merge runs and is aborted at once, which leaves markers in the file for that instant.) Nothing is lost: this clone's side is in its commit (and its
+older git the merge runs and is aborted at once, which leaves markers in the file for that instant;
+`praetoriumd serve --git-sync` warns about that at start.) Nothing is lost: this clone's side is in its commit (and its
 files), the remote's in the remote's commit. Then:
 - a `conflict` event names the files and both commits;
 - sync **halts**: no commit, push or pull until the conflict is merged by hand. Its state is in

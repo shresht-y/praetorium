@@ -144,6 +144,64 @@ def test_engine_down_writes_fail_clearly(down, capsys, monkeypatch, argv):
     assert (down / "Knowledge" / "SQLite.md").read_bytes() == before
 
 
+def test_an_engine_name_that_does_not_resolve_says_so_and_names_the_sandbox(vault, capsys, monkeypatch):
+    """Task 2f, G6: a `prae` run inside an agent's sandbox has no DNS. The error says that, not only "not answering",
+    and points at the MCP tools and --file."""
+    monkeypatch.setenv("PRAETORIUM_URL", "http://hub.example.invalid:7341")
+    monkeypatch.setenv("PRAETORIUM_TOKEN", "prae_whatever")
+
+    def no_dns(*args, **kw):
+        raise socket.gaierror(socket.EAI_NONAME, "Temporary failure in name resolution")
+
+    monkeypatch.setattr(socket, "getaddrinfo", no_dns)
+    before = (vault / "Knowledge" / "SQLite.md").read_bytes()
+    code, _, err = run(capsys, "append", "SQLite", "--section", "Gotchas", "2026-12-03: nowhere.")
+    assert code == 4 and "'hub.example.invalid'" in err and "doesn't resolve" in err
+    assert "sandbox" in err and "MCP tools" in err and "--file" in err
+    assert (vault / "Knowledge" / "SQLite.md").read_bytes() == before
+
+
+def test_l5_file_in_client_mode_sends_the_text_and_never_the_path(vault, engine_env, capsys, monkeypatch, tmp_path):
+    """Audit 2f L5: `--file` was only tested in direct mode. Against an engine, the CLI reads the file and the
+    request holds its text alone."""
+    from praetorium.client import Client
+
+    sent: list[dict] = []
+    real = Client._post
+
+    def recording(self, path, body):
+        sent.append({"path": path, **body})
+        return real(self, path, body)
+
+    monkeypatch.setattr(Client, "_post", recording)
+    bullet_file = tmp_path / "bullet-from-a-file.md"
+    bullet_file.write_text("2026-12-03: through the engine, with `backticks` and $(not run).\n", encoding="utf-8")
+    code, _, err = run(capsys, "append", "SQLite", "--section", "Gotchas", "--file", str(bullet_file))
+    assert code == 0, err
+    (append,) = [b for b in sent if b["path"] == "/ops/append"]
+    assert "through the engine, with `backticks` and $(not run)." in json.dumps(append)
+    assert "bullet-from-a-file" not in json.dumps(sent) and "file" not in append
+    assert "with `backticks` and $(not run). ^b-" in (vault / "Knowledge" / "SQLite.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("argv", [("search", "sqlite"), ("read", "SQLite")])
+def test_m3_a_read_with_an_unresolved_engine_names_the_sandbox(capsys, monkeypatch, argv):
+    """Audit 2f M3: with no vault to fall back to (an agent in the distro), a read lost the hint and said "start
+    praetoriumd serve". The live check's failing command was a search."""
+    monkeypatch.setenv("PRAETORIUM_URL", "http://hub.example.invalid:7341")
+    monkeypatch.setenv("PRAETORIUM_TOKEN", "prae_whatever")
+    monkeypatch.delenv("PRAETORIUM_VAULT", raising=False)
+
+    def no_dns(*args, **kw):
+        raise socket.gaierror(socket.EAI_NONAME, "Temporary failure in name resolution")
+
+    monkeypatch.setattr(socket, "getaddrinfo", no_dns)
+    code, _, err = run(capsys, *argv)
+    assert code == 4 and "doesn't resolve" in err and "no PRAETORIUM_VAULT" in err
+    assert "sandbox" in err and "MCP tools" in err and "leave it out of the query" in err
+    assert "praetoriumd serve" not in err and "--file" not in err
+
+
 def test_engine_down_without_a_vault(down, capsys):
     code, _, err = run(capsys, "search", "wal")
     assert code == 4 and "no PRAETORIUM_VAULT" in err
