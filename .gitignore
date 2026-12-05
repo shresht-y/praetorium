@@ -12,3 +12,5 @@ node_modules/
 .coverage
 # live-check reports from real vaults (docs/engineering/workflow.md); private, never committed
 local/
+# Serena's per-machine project config (code navigation for Claude Code); not part of this repo
+.serena/
