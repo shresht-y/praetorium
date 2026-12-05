@@ -556,3 +556,25 @@ def test_l2_a_body_over_the_drain_limit_is_not_read(daemon, token):
 def test_l2_identity_headers_must_be_printable(client, daemon, token):
     status, body = Client(daemon.urls[0], token, agent="a\x1bb").get("/search?q=wal")
     assert status == 400 and "printable" in body["message"]  # no terminal escapes in the engine's log
+
+
+def test_shared_names_over_http(client, vault):
+    """Task 2g: the refusal's details in the 409 body; `shared_name` lets the write through."""
+    body = {"type": "project", "title": "SQLite", "props": {"summary": "s"}}
+    status, answer = client.post("/ops/create", body)
+    assert (status, answer["error"]) == (409, "refused")
+    assert answer["path"] == "Projects/SQLite.md" and answer["shared_with"] == ["Knowledge/SQLite.md"]
+    assert {(ln["note"], ln["line"], ln["change"]) for ln in answer["links"]} == {
+        ("Home.md", 11, "captured"),
+        ("Projects/demo-app.md", 19, "captured"),
+    }
+    status, answer = client.post("/ops/create", {**body, "shared_name": "yes"})
+    assert status == 400 and "'shared_name' must be true or false" in answer["message"]
+    status, answer = client.post("/ops/draft", {**body, "shared_name": True})
+    assert status == 201 and answer["note"] == "Inbox/drafts/SQLite.md" and answer["links"] == 2
+    status, answer = client.post("/ops/rename", {"note": "Old trick", "path": "Knowledge/Home"})
+    assert status == 409 and answer["links"] == [] and answer["shared_with"] == ["Home.md"]
+    status, answer = client.post("/ops/rename", {"note": "Old trick", "path": "Knowledge/Home", "shared_name": True})
+    assert status == 200 and answer["shared_with"] == ["Home.md"]
+    status, answer = client.post("/ops/create", {**body, "title": "Fresh", "shared_name": False})
+    assert status == 201 and "shared_with" not in answer

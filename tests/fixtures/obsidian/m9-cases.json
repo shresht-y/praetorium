@@ -203,6 +203,19 @@
     "Projects/demo-app.md",
     "Archive/demo-app.md"
    ]
+  },
+  {
+   "name": "a shared name deeper in the folders",
+   "files": {
+    "Archive/Old/Notes.md": "# old notes\n",
+    "Projects/app/Plan.md": "# plan\n",
+    "Projects/app/Log.md": "- [[Notes]] from next door\n",
+    "Ref.md": "- see [[Notes]], [[Old/Notes]], [[Notes#Part|old]] and [[Plan]]\n"
+   },
+   "rename": [
+    "Projects/app/Plan.md",
+    "Projects/app/Notes.md"
+   ]
   }
  ]
 }

@@ -45,7 +45,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from praetorium import __version__, mcp
 from praetorium.api import TIERS, Api
-from praetorium.errors import LeaseHeld, LockTimeout, UsageError, WaitCancelled, WriteRefused
+from praetorium.errors import LeaseHeld, LockTimeout, SharedName, UsageError, WaitCancelled, WriteRefused
 from praetorium.history import History
 from praetorium.identity import MAX_ID_LEN, acting_as, checked, make
 from praetorium.leases import DEFAULT_TTL_S, MAX_WAIT_S, cancellable, lease_ref
@@ -149,6 +149,8 @@ def error_for(exc: BaseException) -> HttpError:
         return HttpError(503, "busy", str(exc))
     if isinstance(exc, WaitCancelled):
         return HttpError(503, "cancelled", str(exc))
+    if isinstance(exc, SharedName):  # Task 2g: the notes with the name and the links it would affect
+        return HttpError(409, "refused", str(exc), **exc.to_json())
     if isinstance(exc, WriteRefused):
         return HttpError(409, "refused", str(exc))
     if isinstance(exc, AmbiguousNote):
@@ -209,6 +211,15 @@ class Request:
             return None
         if not isinstance(value, str):
             raise UsageError(f"'{name}' must be a string.")
+        return value
+
+    def switch(self, name: str) -> bool:
+        """A true/false field of the body; missing or null is false."""
+        value = self.body.get(name)
+        if value is None:
+            return False
+        if not isinstance(value, bool):
+            raise UsageError(f"'{name}' must be true or false.")
         return value
 
     def wait(self, src: str = "query") -> float:
@@ -351,6 +362,7 @@ def _create(api: Api, r: Request, draft: bool) -> dict:
         body=r.text("body", required=False),
         folder=r.text("folder", required=False),
         draft=draft,
+        shared_name=r.switch("shared_name"),
     )
 
 
@@ -363,7 +375,9 @@ def r_draft(api: Api, r: Request) -> dict:
 
 
 def r_rename(api: Api, r: Request) -> dict:
-    return api.rename(r.text("note") or "", r.text("path") or "", wait=r.wait("body"))
+    return api.rename(
+        r.text("note") or "", r.text("path") or "", wait=r.wait("body"), shared_name=r.switch("shared_name")
+    )
 
 
 def r_lease(api: Api, r: Request) -> dict:

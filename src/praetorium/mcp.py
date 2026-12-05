@@ -324,10 +324,13 @@ class Server:
             args.opened_api, args.out, args.err = self.api(), out, err
             args.func(args)
         except Exception as exc:
-            known = failure(exc)
+            as_json = arguments.get("json") is True
+            known = failure(exc, as_json)
             if known is None:  # a bug: the CLI would crash with a traceback
                 self.log(f"mcp: unexpected error in tool {name}: {traceback.format_exc()}")
                 line = "error: Praetorium hit an unexpected error; its log has the details."
+            elif as_json and known[1].startswith("{"):  # details as JSON (a shared name): the code on its own line
+                line = f"{known[1]}\n(exit {known[0]})"
             else:
                 line = f"{known[1]} (exit {known[0]})"
             return (err.getvalue() + line).strip(), True

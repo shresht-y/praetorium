@@ -307,8 +307,11 @@ def test_rename_keeps_links_that_the_new_name_would_capture(vault, store):
     (vault / "Archive" / "Notes.md").write_text("# archived notes\n", encoding="utf-8")
     (vault / "Ref.md").write_text("- see [[Notes]]\n", encoding="utf-8")
     store.index.refresh()
-    # renaming SQLite to Knowledge/Notes would make [[Notes]] ambiguous; it must keep pointing at Archive/Notes
-    store.rename("SQLite", "Knowledge/Notes")
+    # renaming SQLite to Knowledge/Notes would make [[Notes]] ambiguous: refused unless asked (Task 2g); when
+    # asked, it must keep pointing at Archive/Notes
+    with pytest.raises(WriteRefused, match=r"share its name with Archive/Notes\.md"):
+        store.rename("SQLite", "Knowledge/Notes")
+    store.rename("SQLite", "Knowledge/Notes", shared_name=True)
     store.index.refresh()
     assert [ln.dest for ln in store.index.outlinks("Ref.md")] == ["Archive/Notes.md"]
 

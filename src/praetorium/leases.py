@@ -63,6 +63,9 @@ WAIT_BEAT_S = 10.0  # a waiter logs a `wait` event this often, so presence (late
 WAITER_STALE_S = 60.0  # a waiter on another machine that hasn't polled for this long has gone (> busy_timeout)
 LOCK_GRACE_S = 60.0  # how long past MAX_WAIT_S a ticket may live: the vault-lock wait and the write itself
 HOST = socket.gethostname()
+# The end of a "being edited" refusal. Operations without `--wait` (`create`, `draft`) give NO_WAIT_HINT instead.
+WAIT_HINT = "Retry with --wait SECONDS, or re-read the note and try again later."
+NO_WAIT_HINT = "Try again once it is free."
 FRONTMATTER = "\x00properties"  # the frontmatter's pseudo-section: no heading can produce it
 
 Who = Mapping[str, str]
@@ -527,7 +530,7 @@ class Leases:
             parts.append(f"{blockers[0].scope.label} is being edited by {blockers[0].describe()}.")
         if queued:
             parts.append(f"{queued} {'writer is' if queued == 1 else 'writers are'} queued ahead of you.")
-        parts.append("Retry with --wait SECONDS, or re-read the note and try again later.")
+        parts.append(WAIT_HINT)
         return LeaseHeld(" ".join(parts), [x.to_json() for x in blockers], queued, waited)
 
     # --- queries -----------------------------------------------------------------------------------------------

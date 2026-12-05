@@ -13,22 +13,32 @@ import re
 import sqlite3
 import time
 import uuid
+from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-from praetorium import events, frontmatter, migrate
+from praetorium import events, frontmatter, migrate, names
 from praetorium.checks import check_note, new_violations
-from praetorium.errors import LeaseHeld, LeaseRefused, LockTimeout, WriteRefused
+from praetorium.errors import LeaseHeld, LeaseRefused, LockTimeout, StoppedPartway, WriteRefused
 from praetorium.frontmatter import Value
 from praetorium.history import History
 from praetorium.index import VaultIndex, open_index
-from praetorium.leases import MIN_WAIT_S, Leases, Scope, frontmatter_scope, scope_for, scope_of
+from praetorium.leases import (
+    MIN_WAIT_S,
+    NO_WAIT_HINT,
+    WAIT_HINT,
+    Leases,
+    Scope,
+    frontmatter_scope,
+    scope_for,
+    scope_of,
+)
 from praetorium.locks import LOCK_TIMEOUT_S, vault_lock
 from praetorium.parse import BLOCK_ID, Block, Note, parse_note
-from praetorium.rename import RenameResult, plan_rename
+from praetorium.rename import LinkPlan, RenameResult, plan_new_note, plan_rename, qualify_own_links
 from praetorium.schema import Schema
 from praetorium.vault import read_text
 
@@ -52,6 +62,11 @@ class WriteResult:
     line: int  # 1-based line that was added or changed
     hash: str
     block: str | None = None  # append: the new bullet's block ID
+    # create --shared-name, when other notes have the name: those notes, the notes whose links were qualified, how many
+    shared_with: list[str] | None = None
+    rewritten: list[str] | None = None
+    links: int = 0
+    own_links: int = 0  # links in the new note's own text given their note's full path (audit 2g, L3)
 
 
 def atomic_write(path: Path, text: str) -> None:
@@ -214,7 +229,8 @@ class Store:
             )
 
     def _refuse(self, op: str, ref: str, exc: Exception, cause: str = "check") -> None:
-        events.record(self.vault, "refused", ref, None, op=op, reason=str(exc), cause=cause)
+        extra = {"rewritten": exc.rewritten} if isinstance(exc, StoppedPartway) else {}
+        events.record(self.vault, "refused", ref, None, op=op, reason=str(exc), cause=cause, **extra)
 
     @contextmanager
     def _op(self, op: str, ref: str, scopes: Scopes | None = None, wait: float = 0.0) -> Iterator[int | None]:
@@ -452,10 +468,12 @@ class Store:
         folder: str | None = None,
         draft: bool = False,
         today: str | None = None,
+        shared_name: bool = False,
     ) -> WriteResult:
         """A new note from the type's template (`Templates/<Type>.md`) or its fixed headings, with a fresh `id`.
 
-        Drafts go to the schema's drafts folder with `status: draft`; everything else needs a summary.
+        Drafts go to the schema's drafts folder with `status: draft`; everything else needs a summary. A title
+        another note already has is refused (`names.py`) unless `shared_name` is set.
         """
         today = today or date.today().isoformat()
         op = "draft" if draft else "create"
@@ -479,6 +497,8 @@ class Store:
             taken = {p.lower() for p in self.index.file_paths()}
             if path.lower() in taken or (self.vault / path).exists():
                 raise WriteRefused(f"{path} already exists. Pick another title, or append to that note.")
+            if not shared_name:
+                names.check(self.index, path)
             ids = {m.id for m in self.index.meta.values() if m.id}
             note_id = new_note_id()
             while note_id in ids:
@@ -492,7 +512,85 @@ class Store:
                 "updated": today,
             }
             text = migrate.with_block_ids(path, self._render_new(note_type, clean, fm, body, today))
-            return self._finish(None, text, op, "", 1, path=path, drafts_ok=draft, id=note_id, type=note_type)
+            links = plan_new_note(self.index, path) if shared_name else LinkPlan()
+            own = 0
+            if links.shared_with:  # its own links to the notes with the name, too (audit 2g, L3)
+                text, own = qualify_own_links(self.index, path, text)
+            detail: dict[str, object] = {}
+            if links.shared_with:
+                detail = {"shared_name": True, "rewritten": sorted(links.rewrites), "links": links.link_count}
+                if own:
+                    detail["own_links"] = own
+            if links.rewrites:
+                self._qualify_links(path, links, op, drafts_ok=draft, new_text=text)
+            result = self._finish(
+                None, text, op, "", 1, path=path, drafts_ok=draft, id=note_id, type=note_type, **detail
+            )
+            if links.rewrites:
+                with suppress(OSError, sqlite3.Error):
+                    self.index.refresh(force=sorted(links.rewrites))
+            if links.shared_with:
+                result.shared_with, result.rewritten = links.shared_with, sorted(links.rewrites)
+                result.links, result.own_links = links.link_count, own
+            return result
+
+    def _qualify_links(self, path: str, links: LinkPlan, op: str, *, drafts_ok: bool, new_text: str) -> None:
+        """Before a note with a shared name is created at `path`: rewrite the other notes' links to the notes with
+        that name to their full paths (`create --shared-name`), so that none of them moves to the new note. The new
+        note is checked first, so a create the schema refuses rewrites nothing; every rewritten note must be free
+        of other agents' leases. The links are rewritten before the note exists, and reach the same notes either
+        way.
+
+        Every rewritten note is checked before anything is written (audit 2g, L1), then written and versioned one
+        after the other. If a write fails partway, the error names the notes already rewritten, and so does the
+        `refused` event (audit 2g, M2)."""
+        self._check(None, parse_note(path, new_text), drafts_ok)
+        befores = [parse_note(p, t) for p, t in sorted(links.originals.items())]
+        afters = [parse_note(note.path, links.rewrites[note.path]) for note in befores]
+        for before, after in zip(befores, afters, strict=True):
+            self._check_rewrite(before, after)
+        try:
+            self.leases.admit([scope_for(note) for note in befores])
+        except LeaseHeld as exc:  # create and draft take no --wait (audit of the 2g live check, G2)
+            message = str(exc).replace(WAIT_HINT, NO_WAIT_HINT)
+            raise LeaseHeld(message, exc.holders, exc.queued, exc.waited) from None
+        review = REVIEW_POLICY[op]
+        written: list[str] = []
+        try:
+            for before, after in zip(befores, afters, strict=True):
+                self._report_outside(before.path, before.hash)
+                atomic_write(self.vault / after.path, after.text)
+                written.append(after.path)
+                self._version(after.path, after, before, op, review, links_to=path)
+        except (WriteRefused, OSError, sqlite3.Error) as exc:
+            if not written:
+                raise
+            with suppress(OSError, sqlite3.Error):  # on success, create refreshes them once the new note exists
+                self.index.refresh(force=written)
+            raise StoppedPartway(
+                f"The {op} stopped partway: {exc} It had already qualified the links in {len(written)} of "
+                f"{len(befores)} notes: {', '.join(written)}. Those links still reach the same notes, and {path} "
+                "wasn't written, so running it again is safe: it qualifies only the links still to do.",
+                written,
+            ) from None
+
+    def _check_rewrite(self, before: Note, after: Note, shown: str | None = None) -> None:
+        """A note whose links a write rewrites must not break a schema rule it keeps now (audit 2g, L1): a qualified
+        link is longer, and may push a summary past its limit. `shown` names the note in the refusal (default: its
+        path).
+
+        A link rewrite adds or moves no bullet, heading or property, so a rule is broken anew only if the note breaks
+        it more often than before. Comparing the violations themselves, as `_check` does, would count a bullet that
+        already broke a rule as new, since its text (the violation's key) changes with the link."""
+        old = check_note(before, self.schema)
+        new = check_note(after, self.schema)
+        grew = Counter(v.code for v in new) - Counter(v.code for v in old)
+        if grew:
+            broken = " ".join(v.message for v in new_violations(old, new) if v.code in grew)
+            raise WriteRefused(
+                f"Rewriting the links in {shown or before.path} would break a schema rule there: {broken} Nothing "
+                "was written. Make room in that note, or give the link its full path yourself, then try again."
+            )
 
     # --- whole-section writes ----------------------------------------------------------------------------------
     def write_section(
@@ -603,19 +701,20 @@ class Store:
             return fresh
 
     # --- rename ------------------------------------------------------------------------------------------------
-    def rename(self, ref: str, new_path: str, *, wait: float = 0.0) -> RenameResult:
-        """Move a note and rewrite every link to it, as Obsidian does (see rename.py).
+    def rename(self, ref: str, new_path: str, *, wait: float = 0.0, shared_name: bool = False) -> RenameResult:
+        """Move a note and rewrite every link to it, as Obsidian does (see rename.py). A name another note already
+        has is refused (`names.py`) unless `shared_name` is set.
 
         Its lease scopes are the whole of the note and of every note whose links it rewrites."""
 
         def scopes(note: Note) -> list[Scope]:
-            plan = plan_rename(self.index, note.path, new_path)
+            plan = plan_rename(self.index, note.path, new_path, shared_name=shared_name)
             return [scope_for(self.index.note(p)) for p in [note.path, *sorted(plan.rewrites)]]
 
         with self._op("rename", ref, scopes, wait) as ticket:
             self.index.refresh()
             old = self.index.resolve(ref)
-            plan = plan_rename(self.index, old, new_path)
+            plan = plan_rename(self.index, old, new_path, shared_name=shared_name)
             before = parse_note(old, read_text(self.vault / old))
             originals = [parse_note(p, t) for p, t in sorted(plan.originals.items())]
             for seen in [before, *originals]:
@@ -623,7 +722,14 @@ class Store:
             others = [scope_for(note) for note in originals]
             self.leases.admit([scope_for(before), *others], ticket=ticket)
             moved = parse_note(plan.new, plan.moved_text)
-            self._check(before, moved)
+            # the move, then the moved note's own links (adjusted to its new place, or qualified): every note is
+            # checked before anything moves (audit 2g, L1)
+            unchanged = parse_note(plan.new, before.text)
+            self._check(before, unchanged)
+            self._check_rewrite(unchanged, moved, shown=old)
+            afters = [parse_note(note.path, plan.rewrites[note.path]) for note in originals]
+            for prior, after in zip(originals, afters, strict=True):
+                self._check_rewrite(prior, after)
             target = self.vault / plan.new
             target.parent.mkdir(parents=True, exist_ok=True)
             # leases follow the note *before* it moves (M6). Nobody can be granted one meanwhile: grants take the
@@ -631,20 +737,29 @@ class Store:
             self.leases.moved(old, plan.new)
             try:
                 os.replace(self.vault / old, target)  # atomic, and changes letter case on case-insensitive disks too
-            except OSError:
+                if plan.moved_text != before.text:
+                    try:
+                        atomic_write(target, plan.moved_text)
+                    except (WriteRefused, OSError):
+                        os.replace(target, self.vault / old)  # nothing else is written yet: undo the move
+                        raise
+            except (WriteRefused, OSError):
                 self.leases.moved(plan.new, old)
                 raise
-            if plan.moved_text != before.text:
-                atomic_write(target, plan.moved_text)
-            for src, text in plan.rewrites.items():
-                atomic_write(self.vault / src, text)
             with suppress(OSError, sqlite3.Error), History(self.vault) as history:
                 history.record_move(old, plan.new)
             review = REVIEW_POLICY["rename"]
             self._version(plan.new, moved, before, "rename", review, renamed_from=old)
-            for src, text in plan.rewrites.items():
-                prior = parse_note(src, plan.originals[src])
-                self._version(src, parse_note(src, text), prior, "rename", review, links_to=plan.new)
+            # each note is versioned as soon as it is written: a failure partway leaves no note without its version
+            written: list[str] = []
+            stopped: Exception | None = None
+            try:
+                for prior, after in zip(originals, afters, strict=True):
+                    atomic_write(self.vault / after.path, after.text)
+                    written.append(after.path)
+                    self._version(after.path, after, prior, "rename", review, links_to=plan.new)
+            except (WriteRefused, OSError, sqlite3.Error) as exc:
+                stopped = exc
             with suppress(OSError, sqlite3.Error):
                 self.index.refresh()
             events.record(
@@ -655,10 +770,21 @@ class Store:
                 hash=moved.hash,
                 review=review,
                 renamed_from=old,
-                rewritten=sorted(plan.rewrites),
+                rewritten=written,
                 links=plan.link_count,
+                **({"shared_name": True} if plan.shared_with else {}),
+                **({"stopped_partway": True} if stopped else {}),
             )
-            return RenameResult(old, plan.new, moved.hash, sorted(plan.rewrites), plan.link_count)
+            if stopped is not None:
+                left = [note.path for note in originals[len(written) :]]
+                raise WriteRefused(
+                    f"The rename stopped partway: {stopped} {old} is now {plan.new}, and the links in "
+                    f"{len(written)} of {len(originals)} notes were rewritten"
+                    f"{': ' + ', '.join(written) if written else ''}. The links in {', '.join(left)} weren't: "
+                    f'rename it back with `prae rename "{plan.new}" "{old}"` (the links already rewritten follow it '
+                    "back), then try again."
+                )
+            return RenameResult(old, plan.new, moved.hash, written, plan.link_count, plan.shared_with)
 
 
 def _one_bullet(note: Note, match: str) -> Block:

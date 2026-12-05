@@ -60,3 +60,21 @@ class Resolver:
             if candidates:
                 return min(candidates, key=lambda p: (_folder(p) != folder, len(p), p.count("/"), p))
         return None
+
+    def ambiguous(self, target: str) -> bool:
+        """Whether `target` names more than one file: no file has that path from the vault root, and several
+        files' paths end with it (two notes called Notes). Such a link reaches its note only through the
+        tie-break above, wherever it is written from. A path relative to the source (`./x`, `../x`) is never
+        ambiguous."""
+        target = target.strip().replace("\\", "/").lstrip("/")
+        if not target or target.startswith(("./", "../")):
+            return False
+        keys = self._keys(target)
+        if any(key in self.exact for key in keys):
+            return False
+        for key in keys:
+            suffix = "/" + key
+            found = [p for p in self.by_name.get(key.rsplit("/", 1)[-1], []) if ("/" + p.lower()).endswith(suffix)]
+            if found:
+                return len(found) > 1
+        return False

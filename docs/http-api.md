@@ -83,7 +83,7 @@ praetoriumd sync resume --vault PATH          # lift a halt after a conflict (se
   | 404 | `not_found` | no such note, stored version or endpoint |
   | 405 | `method_not_allowed` | the path exists for another method |
   | 408 | `request_timeout` | the body didn't arrive in time (see Limits); the connection is closed |
-  | 409 | `refused` | a write refused by the schema, a hash that doesn't match (`if_match`), a lease request refused (bad TTL, over the cap, not the holder, lapsed) |
+  | 409 | `refused` | a write refused by the schema, a hash that doesn't match (`if_match`), a lease request refused (bad TTL, over the cap, not the holder, lapsed), a name another note has (P2: `path`, `shared_with`, `links`: [{`note`, `line`, `target`, `dest`, `change`}], where `note` is the note the link is written in and `dest` the note it reaches now; `moved_from` when the note being moved already has the name; see [CLI](cli.md#shared-names)) |
   | 411 | `length_required` | a chunked body |
   | 413 | `too_large` | a body over 1 MB |
   | 423 | `lease_held` | someone else holds a lease on the target, or queued first (`holders`, never their tokens; `queued`) |
@@ -123,9 +123,9 @@ Writes that take `if_match` refuse with `409` when the note's hash differs, and 
 | `POST /ops/supersede` | `note`, `match`, `text`, `if_match`, `wait` | same; `block` instead of `match` is not supported yet (`400`) |
 | `POST /ops/set-props` | `note`, `props` (`{key: string, [strings] or null}`), `if_match`, `wait` | edits only the changed frontmatter lines; `null` removes a key |
 | `POST /ops/replace-section` | `note`, `section`, `body`, `lease`, `if_match` | needs a lease covering the section and `if_match`: the `section_hash` (or the note's hash); flagged for review |
-| `POST /ops/create` | `type`, `title`, `props`, `body`, `folder` | `201`; schema-checked; adds an `id` |
-| `POST /ops/rename` | `note`, `path`, `wait` | rewrites every link; leases all affected notes; returns `{old, new, hash, rewritten, links}` |
-| `POST /ops/draft` | `type`, `title`, `props`, `body` | `201`; written under `Inbox/drafts/` |
+| `POST /ops/create` | `type`, `title`, `props`, `body`, `folder`, `shared_name` | `201`; schema-checked; adds an `id`. A name another note has is refused (`409`) unless `shared_name` is `true`; then the response adds `shared_with`, `rewritten` and `links`, and `own_links` when links in the new note's own text were qualified ([shared names](cli.md#shared-names)) |
+| `POST /ops/rename` | `note`, `path`, `wait`, `shared_name` | rewrites every link; leases all affected notes; returns `{old, new, hash, rewritten, links}`, plus `shared_with` when `shared_name` let it take a name other notes have |
+| `POST /ops/draft` | `type`, `title`, `props`, `body`, `shared_name` | `201`; written under `Inbox/drafts/`; a shared name as for `create` |
 | `POST /leases` | `note`, `section` or `block`, `ttl`, `wait` (seconds) | `201` `{token, lease, scope, expires, …}`; `423` if held (its body names the holders, never their tokens), `504` if `wait` ran out |
 | `POST /leases/{token}/renew` | `ttl` | only the lease's holder (same agent and session), else `409`; never past 30 minutes after the lease was taken (`limit: true` when that capped it) |
 | `DELETE /leases/{token}` | | only the lease's holder, else `409` |

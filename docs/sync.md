@@ -80,7 +80,9 @@ Praetorium-Events: 4120..4182
 ```
 - One line per changed file (50 at most; the rest are counted), with each agent whose writes changed it and what
   they did: the write operations, `edit` or `delete` for an outside change (agent `external`), and for a rename,
-  the old path, the new one and every note whose links it rewrote. A file no event explains is said to be so.
+  the old path and the new one. Every note whose links a write rewrote is listed under it too: a rename's, and a
+  `create` or `draft` with `--shared-name`. One that stopped partway still names the notes it had rewritten, as
+  `create stopped partway`. A file no event explains is said to be so.
 - A `Praetorium-Agent:` trailer for every agent, role and session with a write in the batch, so
   `git log --grep "Praetorium-Agent: Finch"` finds the commits an agent took part in, and
   `git log --format="%(trailers:key=Praetorium-Agent)"` lists them.

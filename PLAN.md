@@ -368,9 +368,13 @@ run alongside Phases 3–5, once Phase 2 is done.
        --file`; `create` from Obsidian templates; block IDs on every new bullet; the done-when checks on the real hub
        (the engine natively on its Windows). The legion side (the vault guardrail, Praetorium's MCP tools for
        agents) is in wire-legion PRs #7 and #8. Audit: `docs/reviews/2026-12-03-phase-2f-audit*.md`.
-     - **2g, shared names** (added 2026-12-03, owner decision, from 2f's Obsidian check): `rename`, `create` and
-       `draft` refuse a name another note already has, saying which note and which links it would make
-       ambiguous; an explicit flag goes ahead and qualifies those links as Obsidian does. Issue #9.
+     - **2g, shared names** (added 2026-12-03, owner decision, from 2f's Obsidian check; built 2026-12-05):
+       `rename`, `create` and `draft` refuse a name another note already has, saying which notes have it and which
+       links it would capture or make ambiguous (`--json` lists every link); `--shared-name` (MCP and HTTP
+       `shared_name`) goes ahead and gives every ambiguous link its note's full vault path, as Obsidian does,
+       checked against Obsidian 1.15.1. Each rewritten note is schema-checked first and versioned as it is
+       written; a write that stops partway says what it rewrote. Issue #9. Audit:
+       `docs/reviews/2026-12-05-phase-2g-audit*.md`.
    - **Done when:**
      - the retrieval eval matches or beats today's recall tests, with the median answer under 200 tokens: recall
        beats the old recall hook on the same messages, with no false attaches (the bar as settled on 2026-12-02,

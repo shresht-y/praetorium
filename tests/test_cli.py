@@ -219,3 +219,62 @@ def test_l6_a_busy_database_is_exit_code_3(vault, capsys, monkeypatch):
     monkeypatch.setattr(api, "search", busy)
     code, _, err = run(capsys, "search", "x", "--vault", str(vault))
     assert code == 3 and err.startswith("busy:")
+
+
+# --- shared names (Task 2g) --------------------------------------------------------------------------------------
+def test_a_shared_name_is_refused_with_its_links_and_goes_through_with_the_flag(vault, capsys):
+    create = ("create", "--type", "project", "--title", "SQLite", "--prop", "summary=s", "--vault", str(vault))
+    code, _, err = run(capsys, *create)
+    assert code == 2 and err.startswith("refused: Projects/SQLite.md would share its name with Knowledge/SQLite.md")
+    assert "Home.md (1), Projects/demo-app.md (1)" in err and "--shared-name" in err
+    code, _, err = run(capsys, *create, "--json")
+    refusal = json.loads(err)
+    assert code == 2 and refusal["error"] == "refused" and refusal["shared_with"] == ["Knowledge/SQLite.md"]
+    assert {(ln["note"], ln["change"]) for ln in refusal["links"]} == {
+        ("Home.md", "captured"),
+        ("Projects/demo-app.md", "captured"),
+    }
+    assert not (vault / "Projects" / "SQLite.md").exists()
+    code, out, _ = run(capsys, *create, "--shared-name")
+    assert code == 0
+    assert out.startswith("Created Projects/SQLite.md, sharing its name with Knowledge/SQLite.md; qualified 2 links")
+    assert "[[Knowledge/SQLite]]" in (vault / "Home.md").read_text(encoding="utf-8")
+
+    code, _, err = run(capsys, "rename", "Old trick", "Knowledge/Home", "--vault", str(vault))
+    assert code == 2 and "No link would change today" in err
+    code, out, _ = run(
+        capsys, "rename", "Old trick", "Knowledge/Home", "--shared-name", "--json", "--vault", str(vault)
+    )
+    assert code == 0 and json.loads(out)["shared_with"] == ["Home.md"]
+
+
+def test_draft_takes_the_flag_too(vault, capsys):
+    draft = ("draft", "--type", "knowledge", "--title", "SQLite", "--body", "# SQLite", "--vault", str(vault))
+    code, _, err = run(capsys, *draft)
+    assert code == 2 and "Inbox/drafts/SQLite.md would share its name" in err
+    code, out, _ = run(capsys, *draft, "--shared-name", "--json")
+    payload = json.loads(out)
+    assert code == 0 and payload["note"] == "Inbox/drafts/SQLite.md"
+    assert payload["rewritten"] == ["Home.md", "Projects/demo-app.md"] and payload["links"] == 2
+
+
+def test_l3_the_output_counts_the_new_notes_own_qualified_links(vault, capsys):
+    body = "# SQLite\n\n- 2026-12-04: see [[SQLite]].\n"
+    create = ("create", "--type", "project", "--title", "SQLite", "--prop", "summary=s", "--body", body)
+    code, out, _ = run(capsys, *create, "--shared-name", "--vault", str(vault))
+    assert code == 0 and "; qualified 2 links in 2 other notes and 1 in its own text; hash " in out
+    code, out, _ = run(
+        capsys,
+        "draft",
+        "--type",
+        "knowledge",
+        "--title",
+        "SQLite",
+        "--body",
+        body,
+        "--shared-name",
+        "--json",
+        "--vault",
+        str(vault),
+    )
+    assert code == 0 and json.loads(out)["own_links"] == 1

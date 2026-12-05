@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from praetorium.links import Resolver
+from praetorium.names import SharedName, same_name
 from praetorium.schema import load_schema
 from praetorium.store import Store
 
@@ -25,10 +26,6 @@ DIFFERENCES = {
     ("every kind of link", "Knowledge/SQLite.md"): (
         "Obsidian doesn't see this note's frontmatter links at all (the list holds an alias, `[[Home|the "
         'catalog]]`), so it leaves `related: ["[[demo-app]]", ...]` pointing at the old name; Praetorium fixes it'
-    ),
-    ("a link the new name would capture", "Ref.md"): (
-        "Obsidian qualifies `[[Notes]]` as `[[Archive/Notes]]` once two notes are called Notes; Praetorium leaves "
-        "it, as it still resolves to Archive/Notes.md (the shorter path)"
     ),
     ("relative links inside the moved note", "Knowledge/Sub/Deep.md"): (
         "Obsidian rewrites `[up](../Home.md)` as `[up](Home.md)`; Praetorium keeps the link relative: `../../Home.md`"
@@ -61,7 +58,12 @@ def rename(tmp_path: Path, scenario: dict) -> tuple[dict[str, str], set[tuple[st
     store = Store(vault, load_schema(vault))
     try:
         old, new = scenario["rename"]
-        store.rename(old, new)
+        try:
+            store.rename(old, new)  # the default path, for the scenarios that share no name (audit 2g, L5)
+        except SharedName:
+            new_path = new if new.lower().endswith(".md") else f"{new}.md"
+            assert same_name(store.index.file_paths(), new_path, moving=store.index.resolve(old))
+            store.rename(old, new, shared_name=True)  # the ones that share a name on purpose
         store.index.refresh()
         links = [ln for ln in store.index.all_links() if ln.dest is not None and ln.dest != ln.src]
     finally:

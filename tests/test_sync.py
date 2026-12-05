@@ -310,6 +310,42 @@ def test_a_batch_commit_names_each_file_and_its_agents(repo, api):
     }
 
 
+def test_m1_a_shared_name_create_names_its_agent_on_every_rewritten_note(repo, api):
+    """Audit 2g, M1: `create --shared-name` qualifies links in other notes; the commit names its agent on each."""
+    with acting_as(FINCH):
+        api.create("project", "SQLite", props={"summary": "s"}, shared_name=True)
+    Sync(repo).commit()
+    lines = git(repo, "log", "-1", "--format=%B").strip().splitlines()
+    assert lines[0] == "praetorium: 3 files by Finch"
+    assert "Projects/SQLite.md (new): Finch (create)" in lines
+    assert "Home.md: Finch (create)" in lines and "Projects/demo-app.md: Finch (create)" in lines
+
+
+def test_m2_a_create_that_stopped_partway_still_names_its_agent(repo, api, monkeypatch):
+    """Audit 2g, M2: the notes a create rewrote before it stopped are named in its `refused` event, so the commit
+    names its agent on them. A plain refusal names no file, even one that changed."""
+    from praetorium import store as store_module
+    from praetorium.errors import StoppedPartway, WriteRefused
+
+    real = store_module.atomic_write
+
+    def write(path, text):
+        if path.name == "demo-app.md":
+            raise WriteRefused("demo-app.md stayed locked by another program, so it wasn't written.")
+        real(path, text)
+
+    monkeypatch.setattr(store_module, "atomic_write", write)
+    with acting_as(FINCH), pytest.raises(StoppedPartway):
+        api.create("project", "SQLite", props={"summary": "s"}, shared_name=True)
+    with acting_as(ROOK), pytest.raises(WriteRefused):
+        api.set_props("Home.md", {"id": "x"})  # refused: the engine manages `id`
+    Sync(repo).commit()
+    lines = git(repo, "log", "-1", "--format=%B").strip().splitlines()
+    assert lines[0] == "praetorium: 1 file by Finch"
+    assert "Home.md: Finch (create stopped partway)" in lines
+    assert not any("Rook" in line for line in lines)
+
+
 def test_nothing_changed_means_no_commit(repo):
     head = git(repo, "rev-parse", "HEAD")
     assert Sync(repo).commit() is None

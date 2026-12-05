@@ -16,7 +16,7 @@ import socket
 from typing import Any
 from urllib.parse import quote, urlencode, urlsplit
 
-from praetorium.errors import LeaseHeld, LockTimeout, UsageError, WriteRefused
+from praetorium.errors import LeaseHeld, LockTimeout, SharedName, UsageError, WriteRefused
 from praetorium.frontmatter import Value
 from praetorium.identity import identity
 from praetorium.leases import DEFAULT_TTL_S
@@ -170,8 +170,12 @@ class Client:
         body: str | None = None,
         folder: str | None = None,
         draft: bool = False,
+        shared_name: bool = False,
     ) -> dict:
-        payload = {"type": note_type, "title": title, "props": props or None, "body": body, "folder": folder}
+        payload: dict[str, Any] = {"type": note_type, "title": title, "props": props or None, "body": body}
+        payload["folder"] = folder
+        if shared_name:
+            payload["shared_name"] = True
         return self._post("/ops/draft" if draft else "/ops/create", payload)
 
     def write_section(self, ref: str, body: str, *, if_match: str, lease: str | None = None) -> dict:
@@ -181,8 +185,11 @@ class Client:
         payload = {"note": name, "section": heading, "body": body, "if_match": if_match, "lease": lease}
         return self._post("/ops/replace-section", payload)
 
-    def rename(self, ref: str, new_path: str, *, wait: float = 0.0) -> dict:
-        return self._post("/ops/rename", {"note": ref, "path": new_path, "wait": wait or None})
+    def rename(self, ref: str, new_path: str, *, wait: float = 0.0, shared_name: bool = False) -> dict:
+        body: dict[str, Any] = {"note": ref, "path": new_path, "wait": wait or None}
+        if shared_name:
+            body["shared_name"] = True
+        return self._post("/ops/rename", body)
 
     # --- leases ------------------------------------------------------------------------------------------------
     def lease(self, ref: str, *, ttl: float = DEFAULT_TTL_S, wait: float = 0.0) -> dict:
@@ -225,6 +232,11 @@ def _error(status: int, payload: dict) -> Exception:
         return LeaseHeld(message, payload.get("holders", []), int(payload.get("queued", 0)), payload.get("waited", 0))
     if status == 503:
         return LockTimeout(message)
+    if status == 409 and "shared_with" in payload:
+        try:
+            return SharedName.from_json(payload)
+        except (KeyError, TypeError, ValueError):
+            return WriteRefused(message)
     if status == 409:
         return WriteRefused(message)
     if status == 404:

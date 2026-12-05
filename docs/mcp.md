@@ -28,7 +28,9 @@ Every CLI command is a tool of the same name, so `prae <command> --help` documen
 - **Failures** are tool results with `isError: true`. Their text is the line the CLI prints on stderr, then the
   command's exit code ([exit codes](cli.md#exit-codes)), for example
   `refused: A bullet must start with a date … (exit 2)`. An agent fixes the call and retries as it would with the
-  CLI.
+  CLI. With `json: true`, a refusal that carries details (a shared name on `create`, `draft` or `rename`,
+  [CLI](cli.md#shared-names)) is its JSON line instead, then the exit code on a line of its own (`(exit 2)`). The
+  `shared_name` argument (the CLI's `--shared-name`) goes ahead.
 - **Annotations:** the reading tools (`search`, `read`, `neighbors`, `backlinks`, `leases`, `versions`, `events`)
   are marked `readOnlyHint`. `write` (it replaces a section's text) and `rename` (it moves a note and rewrites links
   to it) are marked `destructiveHint`; the other writes only add.

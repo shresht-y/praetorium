@@ -77,7 +77,8 @@ BATCH_SSH = "ssh -o BatchMode=yes"  # ssh never prompts (GIT_TERMINAL_PROMPT doe
 PULL_EVERY_S = 60.0  # the owner's choice (Task 2e planning)
 COMMIT_EVERY_S = 300.0
 MIN_EVERY_S, MAX_EVERY_S = 5.0, 86_400.0  # what --pull-every and --commit-every accept
-WRITE_KINDS = ("append", "supersede", "set-props", "write", "create", "draft", "rename", "external_change")
+# `refused` counts only for the notes a write rewrote before it stopped partway (`rewritten`, audit 2g M2)
+WRITE_KINDS = ("append", "supersede", "set-props", "write", "create", "draft", "rename", "external_change", "refused")
 MAX_LISTED = 50  # files named in one commit message; the rest are counted
 EXCLUDE_LINE = "/.praetorium/"
 STATE_DIR = ".praetorium"
@@ -718,16 +719,20 @@ def _kernel32() -> Any:
 
 # --- the commit message ----------------------------------------------------------------------------------------
 def _paths(event: dict) -> list[str]:
-    """The files an event changed: its note and, for a rename, the old path and every note whose links it rewrote."""
-    paths = [event["note"]]
+    """The files an event changed: its note; for a rename, the old path; and every note whose links it rewrote,
+    which a create or draft with `--shared-name` lists too (audit 2g, M1)."""
+    paths = [] if event["kind"] == "refused" else [event["note"]]  # a refusal's note is only what it was asked
     if event["kind"] == "rename":
-        paths += [event["detail"].get("renamed_from"), *(event["detail"].get("rewritten") or [])]
+        paths.append(event["detail"].get("renamed_from"))
+    paths += event["detail"].get("rewritten") or []
     return [p for p in paths if p]
 
 
 def _kind(event: dict) -> str:
     if event["kind"] == "external_change":
         return "delete" if event["detail"].get("deleted") else "edit"
+    if event["kind"] == "refused":
+        return f"{event['detail'].get('op')} stopped partway"
     return str(event["kind"])
 
 

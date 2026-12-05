@@ -1,6 +1,6 @@
 {
  "obsidian": "1.15.1 (installer 1.13.7), Windows, default settings except alwaysUpdateLinks",
- "recorded": "2026-12-03",
+ "recorded": "2026-12-04",
  "config": {
   "newLinkFormat": "shortest",
   "useMarkdownLinks": false,
@@ -290,6 +290,30 @@
     "Knowledge/SQLite.md": "---\ntype: knowledge\nstatus: active\nsummary: SQLite lessons: WAL mode, busy timeouts, FTS5 ranking and Windows file locking.\naliases: [sqlite3, FTS5]\ntags: [knowledge, database]\nrelated: [\"[[demo-app]]\", \"[[Home|the catalog]]\"]\ncreated: 2026-11-01\nupdated: 2026-11-01\napplies_to:\n  - all\n---\n# SQLite\n\nLessons that apply to any project using SQLite.\n\n## Gotchas\n- 2026-11-01: SQLite \"database is locked\" under parallel writers: the default busy timeout is 0. Set `PRAGMA busy_timeout = 5000`. Source: [[demo-app]]\n- 2026-11-02: WAL mode leaves `-wal` and `-shm` files next to the database; copying only the main file loses recent writes.\n  - Fix: run `PRAGMA wal_checkpoint(TRUNCATE)` before copying.\n\n## Reference\n- 2026-11-03: FTS5 `bm25()` returns negative scores; smaller is better. ^b-bm25\n\n```sql\n- 2026-01-01: this line is inside a code fence and is not a bullet\n```\n",
     "Knowledge/Old trick.md": "---\ntype: knowledge\nstatus: superseded\nsummary: An old SQLite trick that no longer applies.\nupdated: 2026-10-01\n---\n# Old trick\n\n## Gotchas\n- 2026-10-01: SQLite vacuum trick for busy timeout problems.\n",
     "Home.md": "---\ntype: moc\nstatus: active\nsummary: Catalog of every note in the demo vault.\ntags: [moc]\nupdated: 2026-11-01\n---\n# Home\n\n- [[demo-app]]: a demo web app.\n- [[SQLite]]: lessons about SQLite.\n"
+   }
+  },
+  {
+   "name": "a shared name deeper in the folders",
+   "rename": [
+    "Projects/app/Plan.md",
+    "Projects/app/Notes.md"
+   ],
+   "after": {
+    "Archive/Old/Notes.md": {},
+    "Projects/app/Log.md": {
+     "Archive/Old/Notes.md": 1
+    },
+    "Ref.md": {
+     "Archive/Old/Notes.md": 3,
+     "Projects/app/Notes.md": 1
+    },
+    "Projects/app/Notes.md": {}
+   },
+   "texts": {
+    "Ref.md": "- see [[Archive/Old/Notes]], [[Old/Notes]], [[Archive/Old/Notes#Part|old]] and [[Projects/app/Notes]]\n",
+    "Projects/app/Notes.md": "# plan\n",
+    "Projects/app/Log.md": "- [[Archive/Old/Notes]] from next door\n",
+    "Archive/Old/Notes.md": "# old notes\n"
    }
   }
  ]

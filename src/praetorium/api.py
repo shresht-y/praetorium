@@ -84,8 +84,14 @@ def _read_scope(note: Note, heading: str | None, block_id: str | None, tier: str
 
 
 def _write_json(result: WriteResult) -> dict:
-    payload = {"note": result.path, "section": result.section, "line": result.line, "hash": result.hash}
-    return {**payload, "block": result.block} if result.block else payload
+    payload: dict = {"note": result.path, "section": result.section, "line": result.line, "hash": result.hash}
+    if result.block:
+        payload["block"] = result.block
+    if result.shared_with:  # create --shared-name (Task 2g)
+        payload.update(shared_with=result.shared_with, rewritten=result.rewritten, links=result.links)
+        if result.own_links:
+            payload["own_links"] = result.own_links
+    return payload
 
 
 def _plan_json(plan: migrate.Plan, *, applied: bool) -> dict:
@@ -349,8 +355,11 @@ class Api:
         body: str | None = None,
         folder: str | None = None,
         draft: bool = False,
+        shared_name: bool = False,
     ) -> dict:
-        result = self._store().create(note_type, title, props=props, body=body, folder=folder, draft=draft)
+        result = self._store().create(
+            note_type, title, props=props, body=body, folder=folder, draft=draft, shared_name=shared_name
+        )
         return _write_json(result)
 
     def write_section(self, ref: str, body: str, *, if_match: str, lease: str | None = None) -> dict:
@@ -368,9 +377,10 @@ class Api:
             return _plan_json(migrate.plan(kind, self.vault, self.index.meta), applied=False)
         return _plan_json(self._store().migrate(kind, plan), applied=True)
 
-    def rename(self, ref: str, new_path: str, *, wait: float = 0.0) -> dict:
-        r = self._store().rename(ref, new_path, wait=wait)
-        return {"old": r.old, "new": r.new, "hash": r.hash, "rewritten": r.rewritten, "links": r.links}
+    def rename(self, ref: str, new_path: str, *, wait: float = 0.0, shared_name: bool = False) -> dict:
+        r = self._store().rename(ref, new_path, wait=wait, shared_name=shared_name)
+        payload = {"old": r.old, "new": r.new, "hash": r.hash, "rewritten": r.rewritten, "links": r.links}
+        return {**payload, "shared_with": r.shared_with} if r.shared_with else payload
 
     # --- leases ------------------------------------------------------------------------------------------------
     def lease(self, ref: str, *, ttl: float = DEFAULT_TTL_S, wait: float = 0.0) -> dict:

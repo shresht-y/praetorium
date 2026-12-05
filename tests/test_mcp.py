@@ -379,3 +379,19 @@ def test_l3_tool_calls_get_the_same_bounds_as_the_http_routes(server):
     assert not failed
     schema = {t["name"]: t["inputSchema"]["properties"] for t in server.tools}
     assert (schema["search"]["limit"]["minimum"], schema["search"]["limit"]["maximum"]) == (1, 200)
+
+
+def test_shared_names_through_tools(vault, server, capsys):
+    """Task 2g: `shared_name` is a tool argument; with `json: true` a refusal's details come as the CLI's JSON."""
+    schema = {t["name"]: t["inputSchema"]["properties"] for t in server.tools}
+    for tool in ("create", "draft", "rename"):
+        assert schema[tool]["shared_name"]["type"] == "boolean"
+    args = {"type": "project", "title": "SQLite", "prop": ["summary=s"]}
+    code, _, err = cli(capsys, vault, "create", "--type", "project", "--title", "SQLite", "--prop", "summary=s")
+    text, failed = call(server, "create", **args)
+    assert code == 2 and failed and text == f"{err} (exit 2)"
+    text, failed = call(server, "create", **args, json=True)
+    body, exit_line = text.rsplit("\n", 1)
+    assert failed and exit_line == "(exit 2)" and json.loads(body)["shared_with"] == ["Knowledge/SQLite.md"]
+    text, failed = call(server, "create", **args, shared_name=True)
+    assert not failed and text.startswith("Created Projects/SQLite.md, sharing its name with Knowledge/SQLite.md")

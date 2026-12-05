@@ -176,7 +176,7 @@ event; Phase 4's review queue reads it.
 - `id` and `updated` are the engine's and can't be set. Schema checks apply: a `summary` over the limit, or a
   `type` whose folders don't include the note's, is refused.
 
-**P2** `create --type T --title "…" [--folder F] [--prop key=value]… [--body TEXT | --stdin]`
+**P2** `create --type T --title "…" [--folder F] [--prop key=value]… [--body TEXT | --stdin] [--shared-name]`
 - Writes `<folder>/<title>.md`. The folder is the type's only folder, or `--folder` when the type allows several
   (such as `Projects/*`).
 - Starts from the type's template (`template` in the schema, else `Templates/<type>.md`), or from the type's fixed
@@ -188,10 +188,11 @@ event; Phase 4's review queue reads it.
   item gets none, as with `migrate block-ids`.
 - Sets a new `id` (`n-` and 8 hex digits), `type`, `status: active`, `created` and `updated`. Needs a `summary`.
 - Refused if the note exists, the title holds `\ / : * ? " < > | # ^ [ ]` or starts with `.`, or the schema fails.
+- **P2** Refused (code 2) if another note already has the title as its name; see [Shared names](#shared-names).
 
-**P2** `draft --type T --title "…" [--prop key=value]… [--body TEXT | --stdin]`
+**P2** `draft --type T --title "…" [--prop key=value]… [--body TEXT | --stdin] [--shared-name]`
 - Like `create`, but in the drafts folder (`Inbox/drafts` by default), with `status: draft`, no summary needed, and
-  no folder rule. A person promotes it.
+  no folder rule. A person promotes it. A name another note has is refused as for `create`.
 
 **P2** `write <note>#<heading> --if-match HASH (--body TEXT | --stdin)`
 - Replaces everything under the heading, subsections included; the heading line stays.
@@ -202,13 +203,61 @@ event; Phase 4's review queue reads it.
 - Each bullet in the new text gets a block ID, as with `create`; bullets elsewhere in the note are left as they are.
 - It also needs `--lease TOKEN`: a live lease on that section, a section around it, or the whole note.
 
-**P2** `rename <note> <new path>`
+**P2** `rename <note> <new path> [--shared-name]`
 - Moves the note (`.md` optional) and rewrites every link that would otherwise change where it points: links to
   the note, relative links inside it, and links elsewhere that the new name would capture. Only each link's target
   changes; headings, block references, aliases, embeds and escaped `\|` stay as written.
 - Wikilinks get the shortest target that still resolves (the bare name when it is unique); markdown links get the
   vault path, with spaces as `%20`. The note's history follows it.
-- Refused if the path exists, leaves the vault, is in a skipped folder, or breaks the type's folder rule.
+- Refused if the path exists, leaves the vault, is in a skipped folder, or breaks the type's folder rule; **P2**
+  also if another note already has the new name ([Shared names](#shared-names)). Changing only the letter case of
+  a note's own name is allowed, even when the name is already shared, unless it would change which note a link
+  reaches. Links that already depended on the tie-break are then left as they are.
+- Every note it would change is checked against the schema before anything moves; a rewritten link is longer, and
+  may push a summary past its limit. Each note is versioned as soon as it is written. If a rewrite fails after the
+  move (a file another program holds open), the refusal says where the note now is and which notes were and
+  weren't rewritten, and to rename it back: the links already rewritten follow it back.
+
+### Shared names
+**P2** (Task 2g) `create`, `draft` and `rename` refuse (code 2, nothing written) to give a note a name another
+note already has. (A write that fails partway through its rewrites is described below.) Names are compared ignoring case, as Obsidian does, over the notes the index sees: notes in
+skipped folders (`Templates/`), attachments and aliases don't count. A shared name makes every short link
+(`[[Notes]]`) depend on Obsidian's tie-break, so a later deletion or move can retarget it with no sign. The write is
+refused even when no link would change today.
+- The refusal names the notes that have the name. It counts the links to them that the write would **capture**
+  (reach the new note instead) or leave **ambiguous** (still reaching their note, only through the tie-break), per
+  note the links are written in: the first ten such notes, then how many more. With `--json` it is one JSON line on
+  stderr, shaped as the engine's error body, and lists every link:
+  `{"error": "refused", "message", "path", "shared_with": [notes], "links": [{note, line, target, dest, change}]}`.
+  `note` is the note the link is written in, `dest` the note it reaches now, and `change` is `captured` or
+  `ambiguous`.
+- A note at the vault root is reached by its path from anywhere, so `[[name]]` always means it and never becomes
+  ambiguous. When no link would change and one of the notes is at the root, the refusal says which note `[[name]]`
+  keeps reaching (or will reach) and that a link to the other note will need its full path. When the new note is the
+  one at the root, the `[[name]]` links to the others are captured, and the refusal lists them.
+- Moving a note that already shares its name to another folder is refused too, since it can change which note the
+  tie-break picks. The refusal says the move keeps the name shared and lists only the links it would capture (JSON:
+  `moved_from`). With `--shared-name`, the move qualifies every ambiguous link to those notes, which tidies the clash
+  up.
+- `--shared-name` goes ahead, as Obsidian does: every link to a note with that name that would name more than one
+  note gets the note's full vault path (`[[Notes]]` → `[[Archive/Notes]]`, `[[Notes#Part|x]]` →
+  `[[Archive/Notes#Part|x]]`), so every link reaches the same note as before. Only the target changes. Links
+  already written with a path that names one note (`[[Old/Notes]]`), relative links and unresolved links are left
+  alone. `create` and `draft` rewrite those links before the note is written: the new note is checked against the
+  schema first, and every note to rewrite must be free of other agents' leases (code 3 otherwise; neither takes
+  `--wait`). The output names the notes sharing the name and how many links were qualified (`--json`:
+  `shared_with`, `rewritten`, `links`); the event records `shared_name: true` ([events](events.md)).
+- Every note to rewrite is checked against the schema before anything is written: a qualified link is longer, and
+  may push a summary past its limit. Then nothing is written, and the refusal names the note and the rule. A
+  bullet that already broke a rule (`- [[Notes]]`, with no date) doesn't stop it.
+- Each rewritten note is versioned as soon as it is written. If a write fails partway (a file another program holds
+  open), the refusal names the notes already rewritten. Their links still reach the same notes, and the new note
+  wasn't written, so running the command again is safe: it qualifies only the links still to do.
+- `create` and `draft` with `--shared-name` also qualify the new note's own links, in its body or properties, that
+  reached a note with the name before the write: otherwise `[[name]]` written into the new note would reach the new
+  note itself, or reach its note only through the tie-break. The output says how many (`--json` and the event:
+  `own_links`).
+- On a name no other note has, `--shared-name` changes nothing.
 
 Phase 2, later:
 - `events --follow`.
@@ -321,7 +370,7 @@ A lease says "I am editing this; wait for me" (PLAN.md, "Leases"; the code is `s
 |---|---|
 | `0` | ok |
 | `1` | usage error or note not found |
-| `2` | write refused (schema, mismatch, ambiguity) |
+| `2` | write refused (schema, mismatch, ambiguity, a shared name) |
 | `3` | busy: someone else holds a lease on the target or is queued for it ahead of you (and `--wait` ran out), or the vault write lock or a database stayed locked |
 | `4` | client mode: the engine isn't answering (or failed, or its host name doesn't resolve), so a write wasn't made, or a read had no vault to fall back to |
 | `5` | `eval`: the run missed its gate |

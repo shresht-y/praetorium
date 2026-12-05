@@ -26,7 +26,7 @@ from typing import Any
 from praetorium import __version__
 from praetorium.api import TIERS, Api
 from praetorium.client import Client, EngineDown, EngineError
-from praetorium.errors import LockTimeout, UsageError, WaitCancelled, WriteRefused
+from praetorium.errors import LockTimeout, SharedName, UsageError, WaitCancelled, WriteRefused
 from praetorium.frontmatter import Value
 from praetorium.identity import checked, identity
 from praetorium.leases import DEFAULT_TTL_S, MAX_HOLD_S
@@ -299,9 +299,24 @@ def cmd_set_props(args) -> int:
 
 def cmd_create(args) -> int:
     payload = _api(args).create(
-        args.type, args.title, props=_props(args.prop), body=_body(args), folder=args.folder, draft=args.draft
+        args.type,
+        args.title,
+        props=_props(args.prop),
+        body=_body(args),
+        folder=args.folder,
+        draft=args.draft,
+        shared_name=args.shared_name,
     )
-    return _write_result(args, payload, "Drafted" if args.draft else "Created")
+    if not payload.get("shared_with"):
+        return _write_result(args, payload, "Drafted" if args.draft else "Created")
+    own = f" and {payload['own_links']} in its own text" if payload.get("own_links") else ""
+    text = (
+        f"{'Drafted' if args.draft else 'Created'} {payload['note']}, sharing its name with "
+        f"{', '.join(payload['shared_with'])}; qualified {payload['links']} links in {len(payload['rewritten'])} "
+        f"other notes{own}; hash {payload['hash']}"
+    )
+    _out(args, payload, text)
+    return EXIT_OK
 
 
 def cmd_write(args) -> int:
@@ -312,10 +327,20 @@ def cmd_write(args) -> int:
     return _write_result(args, payload, "Rewrote")
 
 
+def _shared_name_arg(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--shared-name",
+        action="store_true",
+        help="go ahead when another note already has this name, and qualify every link that would name both with "
+        "its note's full path, as Obsidian does (refused without it)",
+    )
+
+
 def cmd_rename(args) -> int:
-    r = _api(args).rename(args.note, args.new_path, wait=args.wait)
+    r = _api(args).rename(args.note, args.new_path, wait=args.wait, shared_name=args.shared_name)
+    shared = f", sharing its name with {', '.join(r['shared_with'])}" if r.get("shared_with") else ""
     text = (
-        f"Renamed {r['old']} → {r['new']}; rewrote {r['links']} links in {len(r['rewritten'])} other notes; "
+        f"Renamed {r['old']} → {r['new']}{shared}; rewrote {r['links']} links in {len(r['rewritten'])} other notes; "
         f"hash {r['hash']}"
     )
     _out(args, r, text)
@@ -534,6 +559,7 @@ def build_parser(parser_class: type[argparse.ArgumentParser] = argparse.Argument
         c.add_argument("--prop", action="append", metavar="key=value", help="a frontmatter key (repeatable)")
         c.add_argument("--body", help="the note's body; default: the template's")
         c.add_argument("--stdin", action="store_true", help="read the body from standard input")
+        _shared_name_arg(c)
         c.set_defaults(func=cmd_create, draft=is_draft)
 
     w = sub.add_parser("write", parents=[common], help="replace one section's text (body on stdin or --body)")
@@ -550,6 +576,7 @@ def build_parser(parser_class: type[argparse.ArgumentParser] = argparse.Argument
     rn.add_argument("note", help="the note: id, path, title or alias")
     rn.add_argument("new_path", metavar="new-path", help="vault path, e.g. Knowledge/New name (.md optional)")
     _lease_args(rn)
+    _shared_name_arg(rn)
     rn.set_defaults(func=cmd_rename)
 
     ls = sub.add_parser("lease", parents=[common], help="take a write lease on a note, section or block")
@@ -601,10 +628,14 @@ def build_parser(parser_class: type[argparse.ArgumentParser] = argparse.Argument
     return p
 
 
-def failure(exc: BaseException) -> tuple[int, str] | None:
-    """The exit code and message line for an error a command may raise, or None for an unexpected one (a bug)."""
+def failure(exc: BaseException, as_json: bool = False) -> tuple[int, str] | None:
+    """The exit code and message line for an error a command may raise, or None for an unexpected one (a bug).
+    With `as_json` (the command's `--json`), a refusal that carries details gives them as one JSON line instead,
+    shaped as the engine's error body: a shared name (Task 2g) lists the notes with the name and the links."""
     if isinstance(exc, (UsageError, LookupError, ValueError)):
         return EXIT_USAGE, f"error: {exc}"
+    if isinstance(exc, SharedName) and as_json:
+        return EXIT_REFUSED, json.dumps({"error": "refused", "message": str(exc), **exc.to_json()}, ensure_ascii=False)
     if isinstance(exc, WriteRefused):
         return EXIT_REFUSED, f"refused: {exc}"
     if isinstance(exc, sqlite3.OperationalError):  # the index or history stayed locked past its busy timeout
@@ -645,7 +676,7 @@ def main(argv: list[str] | None = None) -> int:
         code: int = args.func(args)
         return code
     except Exception as exc:
-        known = failure(exc)
+        known = failure(exc, bool(getattr(args, "json", False)))
         if known is None:
             raise
         print(known[1], file=sys.stderr)
