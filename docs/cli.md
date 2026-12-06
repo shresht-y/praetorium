@@ -124,7 +124,17 @@ timestamp resolution (FAT, some network shares) can be missed until the next cha
 Every write:
 - takes the vault write lock (an OS lock on `.praetorium/write.lock`, 10 s timeout). The OS releases it when
   its holder exits, so a crashed writer never blocks the next one, and a slow one is never pushed aside;
-- re-reads the note under the lock;
+- re-reads the note under the lock. A write that rewrites links in other notes (`rename`, `create --shared-name`)
+  makes its plan from one consistent view of the index, then compares every note it will change with the file on
+  disk:
+  - if an outside editor changed one since the index last saw it, the write re-reads it and plans again, so the
+    edit is kept. It is recorded as an `external_change` when Praetorium has a record of the note (see the exception
+    under [events](events.md)). A note deleted meanwhile drops out of the plan; if it is the note being renamed, the
+    rename is refused. A note still changing, or unreadable, after three plans is refused, with nothing written;
+  - just before the first change, every note is compared again, and an edit made since refuses the write with
+    nothing written; just before each later note is rewritten, that note is compared again, and an edit made since
+    is recorded and stops the write partway, as a failed write does. Outside editors don't take the vault lock, so
+    an edit in the instant between that last read and the write can still be lost;
 - checks the result against the schema, refusing only violations the write **adds** (a note that broke a rule
   before the engine existed can still take new bullets; see [schema](schema.md));
 - writes atomically, and bumps `updated` in the frontmatter (all but `rename`);

@@ -34,7 +34,7 @@ Every read and write produces one event. Events feed the live graph, the agents 
 | `read` | P1 | `tier` |
 | `append` | P1 | `hash` (new), `line`, `text` (the bullet as written, without its block ID), `block` (its block ID; P2), `review` |
 | `supersede` | P1 | `hash` (new), `line`, `match`, `text` (what is true now), `review` |
-| `refused` | P1 | `op`, `reason`, `cause` (`check` for a refused write, `lease` when someone else's lease or an earlier waiter blocked it); `rewritten` when a `create` or `draft` with `--shared-name` stopped partway: the notes whose links it had already qualified |
+| `refused` | P1 | `op`, `reason`, `cause` (`check` for a refused write, `lease` when someone else's lease or an earlier waiter blocked it; `check` also covers a note that changed since the caller read it (`--if-match`) or that an outside editor changed while a multi-note write was planned or written: the `reason` says which, and for these, reading again and retrying is the fix); `rewritten` when a `create` or `draft` with `--shared-name` stopped partway: the notes whose links it had already qualified |
 | `neighbors`, `backlinks` | P2 | `hops`, `results` |
 | `lease` | P2 | `lease` (a digest of the token, never the token), `scope` (e.g. `Knowledge/SQLite.md#Gotchas`), `expires`; `renewed: true` on a renewal, and `limit: true` when the 30-minute hold limit capped it |
 | `wait` | P2 | `scope`, and `queue_position` (1 = next) for a writer, or `read: true` for `read --wait`. Logged when the wait starts, every 10 s while it lasts (with `waited`, in seconds), and when it ends, with `outcome`: `in`, `timeout` or `left` (interrupted) |

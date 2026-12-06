@@ -1,6 +1,7 @@
 """Task 2g: a rename or a new note never takes a name another note already has, unless the caller asks."""
 
 import json
+import os
 
 import pytest
 
@@ -9,7 +10,7 @@ from praetorium import store as store_module
 from praetorium.client import _error as client_error
 from praetorium.errors import LeaseHeld, StoppedPartway, WriteRefused
 from praetorium.history import History
-from praetorium.index import open_index
+from praetorium.index import VaultIndex, open_index
 from praetorium.leases import scope_for
 from praetorium.links import Resolver
 from praetorium.names import SharedName
@@ -375,6 +376,341 @@ def test_m2_a_rename_that_fails_partway_says_what_it_rewrote(vault, shared, monk
     monkeypatch.setattr(store_module, "atomic_write", REAL_WRITE)
     shared.rename("Knowledge/Notes.md", "Knowledge/SQLite.md")
     assert reached(shared) == reach
+
+
+# --- issue #14: an outside edit after the index's refresh is kept, not written over -------------------------------
+OUTSIDE = "- 2026-12-06: edited in Obsidian while the write was planned.\n"
+
+
+def edit_after_planning(monkeypatch, name: str, path, times: int = 1) -> None:
+    """Make `store.<name>` (a planner) append a line to `path` once it has planned, the first `times` calls: an
+    outside editor saving the note between the index's refresh and the write."""
+    real = getattr(store_module, name)
+    calls = []
+
+    def planner(*args, **kwargs):
+        plan = real(*args, **kwargs)
+        calls.append(1)
+        if len(calls) <= times:
+            with open(path, "a", encoding="utf-8", newline="") as f:
+                f.write(OUTSIDE.replace("planned.", f"planned ({len(calls)})."))
+        return plan
+
+    monkeypatch.setattr(store_module, name, planner)
+
+
+def outside_changes(vault, path: str) -> list[dict]:
+    return [e for e in events(vault, limit=500) if e["kind"] == "external_change" and e["note"] == path]
+
+
+@pytest.mark.parametrize("op", ["rename", "create"])
+def test_issue14_an_outside_edit_made_while_links_are_planned_is_kept_and_recorded(vault, store, monkeypatch, op):
+    demo = vault / "Projects" / "demo-app.md"
+    store.append("demo-app", "Decisions", "2026-12-06: written through Praetorium.")  # so its history knows it
+    edit_after_planning(monkeypatch, "plan_rename" if op == "rename" else "plan_new_note", demo)
+    if op == "rename":
+        store.rename("SQLite", "Knowledge/Notes")
+        link = "- [[Notes]]\n"
+    else:
+        store.create("project", "SQLite", props={"summary": "s"}, today=TODAY, shared_name=True)
+        link = "- [[Knowledge/SQLite]]\n"
+    text = read(demo)
+    assert "edited in Obsidian while the write was planned (1)." in text  # the edit is kept
+    assert link in text  # and the link is rewritten all the same
+    recorded = outside_changes(vault, "Projects/demo-app.md")
+    assert len(recorded) == 1 and recorded[0]["detail"]["source"] == "write"  # before the write's own version
+    with History(vault) as history:
+        latest = history.versions("Projects/demo-app.md")[0]
+        assert latest.op == op and history.text(latest.hash) == text  # the version holds what is on disk
+
+
+def test_issue14_an_outside_edit_to_the_note_being_renamed_moves_with_it(vault, store, monkeypatch):
+    store.append("SQLite", "Reference", "2026-12-06: written through Praetorium.")
+    edit_after_planning(monkeypatch, "plan_rename", vault / "Knowledge" / "SQLite.md")
+    store.rename("SQLite", "Knowledge/Notes")
+    assert "edited in Obsidian while the write was planned (1)." in read(vault / "Knowledge" / "Notes.md")
+    assert len(outside_changes(vault, "Knowledge/SQLite.md")) == 1
+
+
+def test_issue14_a_note_that_keeps_changing_while_links_are_planned_is_refused(vault, store, monkeypatch):
+    demo = vault / "Projects" / "demo-app.md"
+    edit_after_planning(monkeypatch, "plan_rename", demo, times=store_module.PLAN_TRIES)
+    with pytest.raises(WriteRefused) as caught:
+        store.rename("SQLite", "Knowledge/Notes")
+    message = str(caught.value)
+    assert message == (
+        "Projects/demo-app.md kept changing on disk while the rename was planned. Nothing was written; try again."
+    )
+    assert (vault / "Knowledge" / "SQLite.md").exists() and not (vault / "Knowledge" / "Notes.md").exists()
+    assert "- [[SQLite]]\n" in read(demo)
+    assert refused(vault, "rename")["detail"]["reason"] == message
+
+
+# --- the Phase 2 gate audit (docs/reviews/2026-12-06-phase-2-gate-audit.md) ---------------------------------------
+def outside_edit(path, line: str = OUTSIDE) -> None:
+    with open(path, "a", encoding="utf-8", newline="") as f:
+        f.write(line)
+
+
+def rename_or_create(store, op: str) -> None:
+    if op == "rename":
+        store.rename("SQLite", "Knowledge/Notes")
+    else:
+        store.create("project", "SQLite", props={"summary": "s"}, today=TODAY, shared_name=True)
+
+
+def nothing_done(vault, op: str) -> None:
+    """The rename or create left no trace in the vault: nothing moved, nothing created, every link as it was."""
+    assert (vault / "Knowledge" / "SQLite.md").exists() and not (vault / "Knowledge" / "Notes.md").exists()
+    assert not (vault / "Projects" / "SQLite.md").exists()
+    assert "- [[SQLite]]: lessons about SQLite.\n" in read(vault / "Home.md")
+    assert "- [[SQLite]]\n" in read(vault / "Projects" / "demo-app.md")
+    assert refused(vault, op)
+
+
+@pytest.mark.parametrize("op", ["rename", "create"])
+def test_m1_an_edit_after_the_plan_was_checked_refuses_the_write_before_anything_is_written(
+    vault, store, monkeypatch, op
+):
+    demo = vault / "Projects" / "demo-app.md"
+    real = store.leases.admit  # runs after the plan's check, before the first write
+
+    def admit(*args, **kwargs):
+        outside_edit(demo)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(store.leases, "admit", admit)
+    with pytest.raises(WriteRefused) as caught:
+        rename_or_create(store, op)
+    assert str(caught.value) == (
+        f"Projects/demo-app.md changed on disk while the {op} was being written. Nothing was written; try again."
+    )
+    assert OUTSIDE in read(demo)
+    nothing_done(vault, op)
+
+
+@pytest.mark.parametrize("op", ["rename", "create"])
+def test_m1_an_edit_after_other_notes_were_rewritten_stops_the_write_partway_and_is_kept(vault, store, monkeypatch, op):
+    demo = vault / "Projects" / "demo-app.md"
+    store.append("demo-app", "Decisions", "2026-12-06: written through Praetorium.")  # so its history knows it
+
+    def write(path, text):
+        REAL_WRITE(path, text)
+        if path.name == "Home.md":  # rewritten first; demo-app.md is next
+            outside_edit(demo)
+
+    monkeypatch.setattr(store_module, "atomic_write", write)
+    with pytest.raises(WriteRefused) as caught:
+        rename_or_create(store, op)
+    message = str(caught.value)
+    assert message.startswith(
+        f"The {op} stopped partway: Projects/demo-app.md changed on disk just before it was rewritten, so it was "
+        "left as it is."
+    )
+    text = read(demo)
+    assert OUTSIDE in text and "- [[SQLite]]\n" in text  # kept, links untouched
+    assert len(outside_changes(vault, "Projects/demo-app.md")) == 1
+
+
+def test_m1_an_edit_to_the_note_being_renamed_after_the_check_moves_it_back_unchanged(vault, store, monkeypatch):
+    note = vault / "Knowledge" / "SQLite.md"
+    # a link to itself, which the move rewrites, so the moved note is written as well as moved
+    note.write_text(read(note) + "\nSee [[SQLite#Reference]].\n", encoding="utf-8", newline="")
+    store.index.refresh()
+    real = store.leases.moved
+
+    def moved(old, new):  # runs after the check, just before the move
+        if old == "Knowledge/SQLite.md":
+            outside_edit(note)
+        return real(old, new)
+
+    monkeypatch.setattr(store.leases, "moved", moved)
+    with pytest.raises(WriteRefused, match=r"^Knowledge/SQLite\.md changed on disk while the rename was being"):
+        store.rename("SQLite", "Knowledge/Notes")
+    assert OUTSIDE in read(note) and "See [[SQLite#Reference]]." in read(note)
+    assert not (vault / "Knowledge" / "Notes.md").exists()
+
+
+def test_m2_an_edit_the_watcher_indexed_while_the_rename_was_planned_is_kept(vault, store, monkeypatch):
+    note = vault / "Knowledge" / "SQLite.md"
+    store.append("SQLite", "Reference", "2026-12-06: written through Praetorium.")
+    watcher = open_index(vault, load_schema(vault))  # another connection to the same index: the engine's watcher
+    real, calls = store_module.plan_rename, []
+
+    def planner(*args, **kwargs):
+        plan = real(*args, **kwargs)
+        calls.append(1)
+        if len(calls) == 1:
+            outside_edit(note)
+            watcher.refresh()
+        return plan
+
+    monkeypatch.setattr(store_module, "plan_rename", planner)
+    try:
+        store.rename("SQLite", "Knowledge/Notes")
+    finally:
+        watcher.close()
+    assert OUTSIDE in read(vault / "Knowledge" / "Notes.md")
+    assert len(calls) == 2  # planned again on the edited text
+
+
+def test_m2_the_note_being_renamed_is_written_from_the_text_its_plan_was_checked_against(vault, store, monkeypatch):
+    note = vault / "Knowledge" / "SQLite.md"
+    note.write_text(read(note) + "\nSee [[SQLite#Reference]].\n", encoding="utf-8", newline="")  # rewritten on moving
+    store.index.refresh()
+    real, reads = store_module.read_text, []
+
+    def read_text(path):
+        if path.name == "SQLite.md":
+            reads.append(1)
+            if len(reads) == 2:  # the plan's check was the first read: an edit lands before the next one
+                outside_edit(note)
+        return real(path)
+
+    monkeypatch.setattr(store_module, "read_text", read_text)
+    with pytest.raises(WriteRefused, match=r"^Knowledge/SQLite\.md changed on disk while the rename was being written"):
+        store.rename("SQLite", "Knowledge/Notes")
+    assert OUTSIDE in read(note)
+
+
+def test_m3_a_plan_reads_link_positions_and_text_from_one_snapshot(vault, store, monkeypatch):
+    demo = vault / "Projects" / "demo-app.md"
+    watcher = open_index(vault, load_schema(vault))
+    real_note, done = VaultIndex.note, []
+
+    def note(self, path):
+        if path == "Projects/demo-app.md" and self is store.index and not done:
+            done.append(1)  # between reading the links and reading the text: a line above them, indexed elsewhere
+            text = read(demo).replace("# demo-app\n", "# demo-app\n\nA line added in Obsidian.\n", 1)
+            demo.write_text(text, encoding="utf-8", newline="")
+            watcher.refresh()
+        return real_note(self, path)
+
+    monkeypatch.setattr(VaultIndex, "note", note)
+    try:
+        result = store.rename("SQLite", "Knowledge/Notes")
+    finally:
+        watcher.close()
+    text = read(demo)
+    assert "A line added in Obsidian." in text and "- [[Notes]]\n" in text and "[[SQLite]]" not in text
+    assert "Projects/demo-app.md" in result.rewritten
+
+
+def test_l1_a_note_that_cannot_be_read_for_a_moment_is_planned_again(vault, store, monkeypatch):
+    real, refusals = store_module.read_text, []
+
+    def read_text(path):
+        if path.name == "demo-app.md" and len(refusals) < 1:
+            refusals.append(1)
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path)
+
+    monkeypatch.setattr(store_module, "read_text", read_text)
+    store.rename("SQLite", "Knowledge/Notes")
+    assert refusals and "- [[Notes]]\n" in read(vault / "Projects" / "demo-app.md")
+
+
+def test_l1_a_note_that_stays_unreadable_is_refused_with_an_event(vault, store, monkeypatch):
+    real = store_module.read_text
+
+    def read_text(path):
+        if path.name == "demo-app.md":
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path)
+
+    monkeypatch.setattr(store_module, "read_text", read_text)
+    with pytest.raises(WriteRefused, match=r"^Projects/demo-app\.md kept changing on disk while the rename"):
+        store.rename("SQLite", "Knowledge/Notes")
+    nothing_done(vault, "rename")
+
+
+def test_l2_an_edit_that_keeps_the_size_and_time_is_still_seen(vault, store, monkeypatch):
+    demo = vault / "Projects" / "demo-app.md"
+    stamp = demo.stat()
+    real, calls = store_module.plan_rename, []
+
+    def planner(*args, **kwargs):
+        plan = real(*args, **kwargs)
+        calls.append(1)
+        if len(calls) == 1:  # same length, same modification time: only a forced re-read finds it
+            demo.write_text(
+                read(demo).replace("concurrent writers", "concurrent readers"), encoding="utf-8", newline=""
+            )
+            os.utime(demo, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        return plan
+
+    monkeypatch.setattr(store_module, "plan_rename", planner)
+    store.rename("SQLite", "Knowledge/Notes")
+    text = read(demo)
+    assert "concurrent readers" in text and "- [[Notes]]\n" in text
+
+
+def test_l2_a_rewritten_note_deleted_while_planned_drops_out(vault, store, monkeypatch):
+    real, calls = store_module.plan_rename, []
+
+    def planner(*args, **kwargs):
+        plan = real(*args, **kwargs)
+        calls.append(1)
+        if len(calls) == 1:
+            (vault / "Projects" / "demo-app.md").unlink()
+        return plan
+
+    monkeypatch.setattr(store_module, "plan_rename", planner)
+    result = store.rename("SQLite", "Knowledge/Notes")
+    assert result.rewritten == ["Home.md"] and not (vault / "Projects" / "demo-app.md").exists()
+
+
+def test_l2_the_note_being_renamed_deleted_while_planned_is_refused(vault, store, monkeypatch):
+    real = store_module.plan_rename
+
+    def planner(*args, **kwargs):
+        plan = real(*args, **kwargs)
+        (vault / "Knowledge" / "SQLite.md").unlink(missing_ok=True)
+        return plan
+
+    monkeypatch.setattr(store_module, "plan_rename", planner)
+    with pytest.raises(LookupError, match=r"No note at 'Knowledge/SQLite\.md'"):
+        store.rename("SQLite", "Knowledge/Notes")
+    assert not (vault / "Knowledge" / "Notes.md").exists()
+    assert "- [[SQLite]]\n" in read(vault / "Projects" / "demo-app.md")
+    assert refused(vault, "rename")
+
+
+def test_l2_a_replan_that_adds_a_note_checks_its_lease(vault, store, monkeypatch):
+    trick = vault / "Knowledge" / "Old trick.md"
+    store.leases.acquire(scope_for(store.index.note("Knowledge/Old trick.md")), who=WREN)
+    real, calls = store_module.plan_rename, []
+
+    def planner(*args, **kwargs):
+        plan = real(*args, **kwargs)
+        calls.append(1)
+        if len(calls) == 1:  # one edit makes the plan stale, another gives a note it skipped a link to rewrite
+            outside_edit(vault / "Projects" / "demo-app.md")
+            outside_edit(trick, "\n- See [[SQLite]].\n")
+        return plan
+
+    monkeypatch.setattr(store_module, "plan_rename", planner)
+    with pytest.raises(LeaseHeld, match=r"Old trick\.md is being edited by Wren"):
+        store.rename("SQLite", "Knowledge/Notes")
+    assert (vault / "Knowledge" / "SQLite.md").exists() and "See [[SQLite]]." in read(trick)
+
+
+def test_l2_a_replan_that_drops_a_note_leaves_it_alone(vault, store, monkeypatch):
+    demo = vault / "Projects" / "demo-app.md"
+    real, calls = store_module.plan_rename, []
+
+    def planner(*args, **kwargs):
+        plan = real(*args, **kwargs)
+        calls.append(1)
+        if len(calls) == 1:  # the only link to the note goes
+            demo.write_text(
+                read(demo).replace("- [[SQLite]]\n", "- nothing linked here\n"), encoding="utf-8", newline=""
+            )
+        return plan
+
+    monkeypatch.setattr(store_module, "plan_rename", planner)
+    result = store.rename("SQLite", "Knowledge/Notes")
+    assert result.rewritten == ["Home.md"] and "- nothing linked here\n" in read(demo)
 
 
 @pytest.mark.parametrize("op", ["create", "rename"])

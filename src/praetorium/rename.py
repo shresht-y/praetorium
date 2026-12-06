@@ -47,6 +47,7 @@ class RenamePlan:
     originals: dict[str, str] = field(default_factory=dict)  # other notes: path -> text before
     link_count: int = 0
     shared_with: list[str] = field(default_factory=list)  # other notes with the new name (`--shared-name`)
+    moved_from: str = ""  # the moved note's text the plan was built from (gate audit M2)
 
 
 @dataclass
@@ -138,6 +139,7 @@ def plan_rename(index: VaultIndex, old: str, raw_new: str, *, shared_name: bool 
         names.check(index, new, moving=old)
     edits, shared = _plan_links(index, old, new, qualify=shared_name)
     plan = RenamePlan(old, new, _apply(index, edits, old), link_count=_count(edits), shared_with=shared)
+    plan.moved_from = index.note(old).text
     for src in edits:
         if src != old:
             plan.originals[src] = index.note(src).text

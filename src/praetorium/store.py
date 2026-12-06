@@ -19,6 +19,7 @@ from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
+from typing import TypeVar
 
 from praetorium import events, frontmatter, migrate, names
 from praetorium.checks import check_note, new_violations
@@ -130,6 +131,8 @@ REVIEW_POLICY: dict[str, bool] = {
 }
 PROTECTED_PROPS = ("id", "updated")  # the engine owns these
 TITLE_FORBIDDEN = set('\\/:*?"<>|#^[]')  # unsafe in file names, or meaningful inside Obsidian links
+PLAN_TRIES = 3  # plans a multi-note rewrite may make before a note that keeps changing on disk is refused
+PlanT = TypeVar("PlanT")
 
 
 def new_note_id() -> str:
@@ -173,6 +176,51 @@ class Store:
         if scopes is not None:
             self.leases.admit(scopes(fresh), ticket=ticket)
         return fresh
+
+    def _plan_on_disk(self, op: str, make: Callable[[], PlanT], planned: Callable[[PlanT], dict[str, str]]) -> PlanT:
+        """Under the vault lock: a plan for a write that rewrites several notes, made on their text as it is on
+        disk, not as the index last saw it (issue #14). `planned` gives the text the plan was built from for each
+        note it rewrites. A note an outside editor changed since the index's refresh is re-read and the plan made
+        again, so the write keeps the edit, and `_report_outside` then records it. A note that keeps changing, or
+        can't be read, is refused.
+
+        Each plan is made in one index snapshot (gate audit M3): another connection's refresh (the engine's watcher,
+        another worker) could otherwise pair link positions from one version of a note with the text of another.
+        The writes then check each note again just before writing it (`_unchanged`, gate audit M1)."""
+        stale: list[str] = []
+        for _ in range(PLAN_TRIES):
+            with self.index.snapshot():
+                plan = make()
+                base = planned(plan)
+            stale = sorted(path for path, text in base.items() if _on_disk(self.vault / path) != text)
+            if not stale:
+                return plan
+            self.index.refresh(force=stale)
+        raise WriteRefused(
+            f"{', '.join(stale)} kept changing on disk while the {op} was planned. Nothing was written; try again."
+        )
+
+    def _unchanged(self, op: str, planned: dict[str, str]) -> None:
+        """Just before a multi-note write's first change: refuse it, with nothing written, if an outside editor
+        changed one of its notes since the plan was checked (gate audit M1)."""
+        changed = sorted(path for path, text in planned.items() if _on_disk(self.vault / path) != text)
+        if changed:
+            raise WriteRefused(
+                f"{', '.join(changed)} changed on disk while the {op} was being written. Nothing was written; "
+                "try again."
+            )
+
+    def _still_as_planned(self, path: str, text: str) -> None:
+        """Just before one note of a multi-note write is rewritten, after others were: if an outside editor changed
+        it meanwhile, record the edit and refuse, so the caller stops partway instead of writing over it (gate audit
+        M1). What's left is the instant between this read and the write, which no lock shared with outside editors
+        can close."""
+        now = _on_disk(self.vault / path)
+        if now == text:
+            return
+        if now is not None:
+            self._report_outside(path, parse_note(path, now).hash)
+        raise WriteRefused(f"{path} changed on disk just before it was rewritten, so it was left as it is.")
 
     def _report_outside(self, path: str, digest: str) -> None:
         """Under the vault lock, before a write changes `path`: if the file holds text Praetorium doesn't know (an
@@ -512,7 +560,11 @@ class Store:
                 "updated": today,
             }
             text = migrate.with_block_ids(path, self._render_new(note_type, clean, fm, body, today))
-            links = plan_new_note(self.index, path) if shared_name else LinkPlan()
+            links = (
+                self._plan_on_disk(op, lambda: plan_new_note(self.index, path), lambda plan: plan.originals)
+                if shared_name
+                else LinkPlan()
+            )
             own = 0
             if links.shared_with:  # its own links to the notes with the name, too (audit 2g, L3)
                 text, own = qualify_own_links(self.index, path, text)
@@ -555,10 +607,12 @@ class Store:
             message = str(exc).replace(WAIT_HINT, NO_WAIT_HINT)
             raise LeaseHeld(message, exc.holders, exc.queued, exc.waited) from None
         review = REVIEW_POLICY[op]
+        self._unchanged(op, links.originals)
         written: list[str] = []
         try:
             for before, after in zip(befores, afters, strict=True):
                 self._report_outside(before.path, before.hash)
+                self._still_as_planned(before.path, before.text)
                 atomic_write(self.vault / after.path, after.text)
                 written.append(after.path)
                 self._version(after.path, after, before, op, review, links_to=path)
@@ -714,8 +768,14 @@ class Store:
         with self._op("rename", ref, scopes, wait) as ticket:
             self.index.refresh()
             old = self.index.resolve(ref)
-            plan = plan_rename(self.index, old, new_path, shared_name=shared_name)
-            before = parse_note(old, read_text(self.vault / old))
+            plan = self._plan_on_disk(
+                "rename",
+                lambda: plan_rename(self.index, old, new_path, shared_name=shared_name),
+                lambda plan: {old: plan.moved_from, **plan.originals},
+            )
+            # the text the plan was built from, which matched the disk (gate audit M2): not the index's text now,
+            # which another connection may have refreshed since, nor a second read of the disk
+            before = parse_note(old, plan.moved_from)
             originals = [parse_note(p, t) for p, t in sorted(plan.originals.items())]
             for seen in [before, *originals]:
                 self._report_outside(seen.path, seen.hash)
@@ -730,6 +790,7 @@ class Store:
             afters = [parse_note(note.path, plan.rewrites[note.path]) for note in originals]
             for prior, after in zip(originals, afters, strict=True):
                 self._check_rewrite(prior, after)
+            self._unchanged("rename", {old: before.text, **plan.originals})
             target = self.vault / plan.new
             target.parent.mkdir(parents=True, exist_ok=True)
             # leases follow the note *before* it moves (M6). Nobody can be granted one meanwhile: grants take the
@@ -739,6 +800,11 @@ class Store:
                 os.replace(self.vault / old, target)  # atomic, and changes letter case on case-insensitive disks too
                 if plan.moved_text != before.text:
                     try:
+                        if _on_disk(target) != before.text:  # edited since the check: move it back unchanged (M1)
+                            raise WriteRefused(
+                                f"{old} changed on disk while the rename was being written. Nothing was written; "
+                                "try again."
+                            )
                         atomic_write(target, plan.moved_text)
                     except (WriteRefused, OSError):
                         os.replace(target, self.vault / old)  # nothing else is written yet: undo the move
@@ -755,6 +821,7 @@ class Store:
             stopped: Exception | None = None
             try:
                 for prior, after in zip(originals, afters, strict=True):
+                    self._still_as_planned(prior.path, prior.text)
                     atomic_write(self.vault / after.path, after.text)
                     written.append(after.path)
                     self._version(after.path, after, prior, "rename", review, links_to=plan.new)
@@ -785,6 +852,16 @@ class Store:
                     "back), then try again."
                 )
             return RenameResult(old, plan.new, moved.hash, written, plan.link_count, plan.shared_with)
+
+
+def _on_disk(path: Path) -> str | None:
+    """A note's text as it is on disk, or None if it is gone or can't be read right now (on Windows, a file another
+    program is replacing can refuse to be read: gate audit L1). None never equals a text, so either counts as a
+    change."""
+    try:
+        return read_text(path)
+    except OSError:
+        return None
 
 
 def _one_bullet(note: Note, match: str) -> Block:
