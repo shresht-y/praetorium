@@ -1,8 +1,10 @@
-# Plan: Praetorium, the legion's knowledge hub (rev 2, 2026-11-30)
+# Plan: Praetorium, the legion's knowledge hub (rev 3, 2026-12-06)
 
-Status: **adopted 2026-11-24**; Phases 1 (contract) and 2 (engine) are done; Phase 3 (hub UI) is next. Rev 2 (2026-11-30) adds
-sources, a lint pass, a current-state view and a benchmark against the LLM Wiki pattern (see "Sources, lint and
-current state"). The name was chosen from a shortlist checked against
+Status: **adopted 2026-11-24**; Phases 1 (contract) and 2 (engine) are done; Phase 3 (hub UI) is planned and next.
+Rev 2 (2026-11-30) adds sources, a lint pass, a current-state view and a benchmark against the LLM Wiki pattern (see
+"Sources, lint and current state"). Rev 3 (2026-12-06) splits Phase 3 into tasks, follows the concept art in
+`docs/design/concept/`, and moves read-only agent profiles from Phase 4 into Phase 3 (see "Owner decisions"). The
+name was chosen from a shortlist checked against
 PyPI, npm and GitHub: a praetorium is the commander's headquarters in a legion camp. The CLI is `praetorium`, with
 `prae` as a short alias.
 
@@ -246,16 +248,20 @@ bypass the locks, presence and schema checks and turn every concurrent edit into
 - **The installable app (later, settled 2026-12-01):** a Tauri app with an installer, for the machine that becomes
   the hub (a server or a spare laptop). On first run it shows a setup wizard; after that, the same window is the hub
   UI. See "Owner decisions".
+- **Look:** the concept art in `docs/design/concept/` (six screens): a dark theme with a purple accent, monospace
+  for times, paths and roles, a breadcrumb bar that starts with the vault's name, and an avatar for every agent.
+  It is illustrative: written behaviour here, in the specs and in the issues wins over it. Dark comes first, with
+  colors as design tokens; a light theme is a later task.
 - **Screens**, matching the concept art's left rail:
 
 | Screen | Contents |
 |---|---|
-| **Live graph** | The vault graph with filters, color groups and local-graph mode. Live presence on nodes and edges. Side panel: each agent with its state and note, and the selected note's lease and queue |
-| **Search** | The query box with the grammar, results as bullets with breadcrumbs and token costs, and the "what an agent would get" toggle. The recall inspector lives here |
-| **Notes** | Reading view first (rendered markdown, backlinks, outline, hover preview, properties shown read-only); the editor in Phase 4 |
-| **Agents** | Profiles (avatar, color, role, what it does, who it reports to), the current activity and lease for each, its recent sessions and edits. The role graph with handoff edges, drawn from legion's graph definition |
-| **Inbox** (manager) | The foreman's reports and escalations, your replies, drafts waiting for promotion, and edits waiting for review, with diffs |
-| **Logs** | Vault events, filterable by agent, note and kind, with links out to legion run records and Grafana |
+| **Live graph** | The vault graph with filters, color groups and local-graph mode. Live presence: a note's ring shows its state (reading, editing, waiting), with a legend, and edges pulse when an agent walks them. Side panel: each agent with its avatar, state and note, and the selected note's lease and queue |
+| **Search** | The query box with the grammar and filter menus that add grammar terms, results with breadcrumbs, token costs and why each matched, a preview (summary, links, full note), and the "what an agent would get" toggle. The recall inspector lives here |
+| **Notes** | A folder tree and the reading view (rendered markdown, backlinks, outline, hover preview, properties shown read-only with the agents who wrote the note); the editor in Phase 5 |
+| **Agents** | Profiles (avatar, color, role, what it does, who it reports to), the current activity and lease for each, its recent sessions and edits. Read-only in Phase 3; editing and the role graph with handoff edges, drawn from legion's graph definition, in Phase 4 |
+| **Inbox** (manager) | The foreman's reports and escalations, your replies, drafts waiting for promotion, and edits waiting for review, with diffs (Phase 4) |
+| **Activity log** | Vault events in words ("Edit lock acquired", "Revision saved"), filterable by agent, note, kind and time, with links out to legion run records and Grafana |
 
 ## Profiles and the foreman inbox (vault conventions)
 - **`Agents/<Name>.md`**, one per legion role:
@@ -297,7 +303,8 @@ comparison and reasoning are in `docs/research/llm-wiki.md`.
   the lint role. Each of its lines links the active bullets it summarises by block ID, and the engine refuses it if a
   cited block is missing or superseded. This needs block IDs (owner decision 2).
 - **When.** These are separate tasks after Phase 2, alongside Phases 3–5. Sources and `read --active` come first,
-  then `praetorium lint`, then the lint role. The generated section waits for the benchmark (see Testing).
+  as the last two tasks of Phase 3 (3g and 3h, owner decision 2026-12-06), then `praetorium lint`, then the lint
+  role. The generated section waits for the benchmark (see Testing).
 
 ## Changes on the legion side (wire-legion)
 1. Launch sets the `PRAETORIUM_*` variables for every legionnaire.
@@ -394,9 +401,25 @@ run alongside Phases 3–5, once Phase 2 is done.
 3. **Hub UI, watch mode.**
    - Build the app shell, live graph with presence, search, the reading view (backlinks, outline, hover preview,
      callouts, embeds), quick switcher, command palette, split panes, the Agents list (read-only), and Logs.
-   - **Done when** you can watch a real legion run move through the vault, live.
+   - Built in tasks, in this order (planned 2026-12-06, milestone "Phase 3 — Hub UI", on the branch
+     `phase-3-hub-ui`):
+     - **3a, app shell, browser sign-in and the UI toolchain** (issue #24): `ui/` with Vite, React and TypeScript;
+       the engine serves the committed build in `src/praetorium/ui_dist/`; a token-for-cookie sign-in, good for
+       reads and the event stream only; the rail, breadcrumb bar, panes and dark design tokens from the concept art;
+       one event client; a Playwright harness on a recorded event stream.
+     - **3b, agent profiles (read-only) and vault files** (issue #25): `type: agent` profiles in `Agents/`, merged
+       into `/agents`; the engine serves vault images (avatars, images in notes); an avatar or initials badge.
+     - **3c, the live graph with presence** (issue #26).
+     - **3d, notes: the folder tree, the reading view and the quick switcher** (issue #27).
+     - **3e, the search screen and the recall inspector** (issue #28).
+     - **3f, agents, the activity log and the command palette** (issue #29).
+     - **3g, Sources** (issue #30) and **3h, `read --active` and the current-state toggle** (issue #31), from
+       "Sources, lint and current state".
+   - **Done when** you can watch a real legion run move through the vault, live, from a desktop browser and a phone
+     over the tailnet.
 4. **Fleet screens.**
-   - Profile editing (avatar, color, reports-to), the foreman inbox wired to legion's decision state, the review
+   - Profile editing (avatar, color, reports-to; profiles are shown read-only from Task 3b), the foreman inbox wired
+     to legion's decision state, the review
      queue with diff, accept and revert, per-bullet history, and saved views (drafts, stale notes, superseded
      bullets).
    - **Done when** you answer a real escalation and revert a real agent edit from the hub.
@@ -496,6 +519,19 @@ Settled 2026-12-02:
   and none. Why: the misses left are word mismatches (a message and its bullet share almost no words), which BM25
   can't reach; they are the trigger for the `semantic` extra (Phases, item 6), not a reason to hold Phase 2.
 
+Settled 2026-12-06 (owner decisions, from Phase 3's planning):
+- **The built UI is committed** under `src/praetorium/ui_dist/`, and CI fails if a fresh build differs. Why:
+  Praetorium is installed with `uv tool install git+…`, so the bundle must be in the tree; the hub then needs no
+  Node. Rejected: wheels on releases only (git installs would get no UI), a build at install (Node on every host).
+- **Devices:** built for a desktop browser; on a phone the screens stack and stay usable for watching (graph,
+  agents, activity), without split panes.
+- **The concept art** (six screens) is committed in `docs/design/concept/` and sets the look. Written behaviour
+  wins over it.
+- **Dark theme first**, from the art, with colors as design tokens; light is a later task (issue #32).
+- **Agent profiles move up, read-only:** Phase 3 reads `Agents/<Name>.md` (Task 3b), because every screen in the
+  art shows agents by avatar, title and color. Editing them stays in Phase 4.
+- **Sources and `read --active`** are Phase 3's last two tasks (3g, 3h), after the UI.
+
 Settled 2026-12-06 (owner decision, from Phase 2's gate):
 - **One `nothing` case in the real-vault eval is replaced.** The vault has since gained a note on that case's topic,
   so recall now attaches one of its bullets. The new case is a message nothing in the vault answers. Why: as with
@@ -555,3 +591,5 @@ Still open:
 4. **Manager models:** build the curator, reranker and update matcher as in `docs/research/scale-and-small-models.md`
    (taught by Claude, each shipped only when its benchmark beats the version without a model), and rule out direct
    weight editing?
+5. **Instructions to the foreman:** the manager-inbox concept has a box for giving the foreman an instruction, which
+   goes beyond Phase 4's "your replies". Settle it when Phase 4 is planned.
