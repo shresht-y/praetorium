@@ -368,7 +368,10 @@ def test_the_refuser_keeps_going_after_an_error(monkeypatch):
         while pairs[1][0].fileno() != -1:
             assert time.monotonic() < deadline, "the refuser stopped serving"
             time.sleep(0.05)
-        assert refuser._count == 0
+        # the refuser counts a socket out just after closing it, so wait for the count too (issue #13)
+        while refuser._count != 0:
+            assert time.monotonic() < deadline, f"the refuser still counts {refuser._count} open"
+            time.sleep(0.01)
     finally:
         refuser.stop()
         for pair in pairs:
@@ -584,6 +587,20 @@ def test_shared_names_over_http(client, vault):
 ABSENT = "100.127.255.254"  # in the tailnet's range, on no machine that runs these tests
 
 
+def _engine_info(vault) -> dict:
+    """engine.json, read while the engine may be replacing it: on Windows, a read that meets `os.replace` can be
+    refused for a moment, so it is tried again (the Phase 2 gate's flake of the 2h L3 test)."""
+    path = vault / ".praetorium" / "engine.json"
+    deadline = time.monotonic() + 5
+    while True:
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except OSError:
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.02)
+
+
 def _until(check, timeout: float = 10.0) -> None:
     deadline = time.monotonic() + timeout
     while not check():
@@ -623,8 +640,7 @@ def test_a_listen_address_this_machine_lacks_yet_is_tried_again_until_it_binds(v
         assert status == 200 and (health["listening"], health["waiting"]) == ([first], [late_url])
         assert health["git_sync"] is False and health["pid"] == os.getpid() and health["version"]
         assert health["started"].endswith("Z")
-        info = json.loads((vault / ".praetorium" / "engine.json").read_text(encoding="utf-8"))
-        assert info["urls"] == [first]
+        assert _engine_info(vault)["urls"] == [first]
         state["mode"] = "denied"  # another error meanwhile: said once, and tried again
         _until(lambda: state["denied"] >= 3)
         state["mode"] = "present"
@@ -632,8 +648,8 @@ def test_a_listen_address_this_machine_lacks_yet_is_tried_again_until_it_binds(v
         assert Client(late_url, token).get("/agents")[0] == 200
         assert Client(late_url, token).get("/health")[1]["listening"] == [first, late_url]
         assert Client(first, token).post("/health", {})[0] == 405
-        info = json.loads((vault / ".praetorium" / "engine.json").read_text(encoding="utf-8"))
-        assert info["urls"] == [first, late_url]
+        # the binder updates engine.json just after it stops waiting for the address
+        _until(lambda: _engine_info(vault)["urls"] == [first, late_url])
     finally:
         d.stop()
     err = capsys.readouterr().err
@@ -730,10 +746,8 @@ def test_l3_engine_json_keeps_the_start_time_after_a_late_bind(vault, tokens, mo
         time.sleep(1.1)  # past a second, so a new time would differ
         state["present"] = True
         _until(lambda: not d.addresses()["waiting"])
-        _until(
-            lambda: len(json.loads((vault / ".praetorium" / "engine.json").read_text(encoding="utf-8"))["urls"]) == 2
-        )
-        info = json.loads((vault / ".praetorium" / "engine.json").read_text(encoding="utf-8"))
+        _until(lambda: len(_engine_info(vault)["urls"]) == 2)
+        info = _engine_info(vault)
         assert info["started"] == Client(d.urls[0], token).get("/health")[1]["started"] == d.engine.started
     finally:
         d.stop()

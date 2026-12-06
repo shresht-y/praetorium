@@ -301,9 +301,15 @@ def test_writes_through_praetorium_are_not_external(vault):
     stop = threading.Event()
     flagged: list[str] = []
 
+    polled: list[int] = []
+
     def keep_polling() -> None:
         while not stop.is_set():
-            flagged.extend(w.poll())
+            try:
+                flagged.extend(w.poll())
+                polled.append(1)
+            except OSError:  # on Windows a read can meet a note mid-swap; the engine's loop retries too (issue #15)
+                time.sleep(0.01)
 
     poller = threading.Thread(target=keep_polling)
     poller.start()
@@ -313,10 +319,14 @@ def test_writes_through_praetorium_are_not_external(vault):
                 api.append("SQLite", "Gotchas", f"2026-11-25: write {n}.")
             api.set_props("demo-app", {"owner": "Finch"})
             api.rename("demo-app", "Projects/Web app")
+        stop.set()
+        poller.join()
+        assert w.poll() == []  # with no writer running, a poll succeeds: retrying can't hide one that always fails
     finally:
         stop.set()
         poller.join()
         w.stop()
+    assert polled, "no poll succeeded while the notes were written"
     assert flagged == [] and external(vault) == []
 
 
