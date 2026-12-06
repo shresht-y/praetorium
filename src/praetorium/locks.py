@@ -101,6 +101,25 @@ def file_lock(path: Path, timeout: float, busy_message: str = "") -> Iterator[No
         os.close(fd)
 
 
+def try_hold(path: Path) -> int | None:
+    """Take the lock on `path` (created if missing) without waiting, for as long as the caller likes: the open
+    descriptor that holds it, to give to `release`, or None if someone else holds it. The OS frees it when the
+    process exits, however it exits."""
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+    if _try_lock(fd):
+        return fd
+    os.close(fd)
+    return None
+
+
+def release(fd: int) -> None:
+    """Release a lock taken by `try_hold`."""
+    try:
+        _unlock(fd)
+    finally:
+        os.close(fd)
+
+
 @contextmanager
 def vault_lock(vault: Path, timeout: float = LOCK_TIMEOUT_S) -> Iterator[None]:
     """The vault-wide write lock: an OS lock on `.praetorium/write.lock`, released when the holder exits, however it

@@ -375,6 +375,15 @@ run alongside Phases 3–5, once Phase 2 is done.
        checked against Obsidian 1.15.1. Each rewritten note is schema-checked first and versioned as it is
        written; a write that stops partway says what it rewrote. Issue #9. Audit:
        `docs/reviews/2026-12-05-phase-2g-audit*.md`.
+     - **2h, the hub's engine native on Windows** (built 2026-12-06): `praetoriumd autostart install|status|remove`
+       registers a Task Scheduler task (at boot with your stored password, or at sign-in; a watchdog every 5
+       minutes); `praetoriumd stop` is the clean stop, with git sync's last commit and push (Task Scheduler's End
+       and a reboot are hard kills); one engine per vault through an OS lock; a tailnet address that comes up late is
+       bound when it appears; `GET /health`; `serve --log-file` with rotation; owner-only token, log and state
+       folders made atomically, and a warning for existing ones others may write. The vault fence for the agents'
+       account is documented in `docs/windows-hub.md`. Checked on the real hub: a reboot (serving on the tailnet 36 s
+       after boot, nobody signed in), sleep and resume, a Tailscale restart, the fence. Issue #10. Audit:
+       `docs/reviews/2026-12-05-phase-2h-audit*.md`.
    - **Done when:**
      - the retrieval eval matches or beats today's recall tests, with the median answer under 200 tokens: recall
        beats the old recall hook on the same messages, with no false attaches (the bar as settled on 2026-12-02,

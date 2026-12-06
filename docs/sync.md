@@ -14,10 +14,11 @@ repository (below) and refuses to start if it isn't fit, saying why. Then, in a 
   ahead of the remote: its own merge, a merge by hand after a conflict, or a commit made by hand;
 - commits a batch every `--commit-every` seconds (default 300) when anything changed, then pushes (which also
   retries a push that failed before). A rejected push is followed at once by a pull and a second push;
-- when the engine stops, makes a last commit and push, after the listeners and the file watcher have stopped and
-  every request already taken has been answered, so a write an agent was told succeeded is in it (the push gets
-  20 s, since a service manager won't wait long). Stopping waits up to 60 s for it, a step already in
-  progress included; past that the engine stops anyway and says so, and a git still running finishes on its own.
+- when the engine stops (Ctrl+C, Ctrl+Break, SIGTERM or `praetoriumd stop`), makes a last commit and push, after
+  the listeners and the file watcher have stopped and every request already taken has been answered, so a write
+  an agent was told succeeded is in it (the push gets 20 s, since a service manager won't wait long). Stopping
+  waits up to 60 s for it, a step already in progress included; past that the engine stops anyway and says so,
+  and a git still running finishes on its own.
 
 A failure is recorded as an event, logged, and tried again at the next turn; it never stops the loop, nor the
 engine. Both intervals take 5 to 86400 seconds.
@@ -52,6 +53,12 @@ own, so a Ctrl+C or Ctrl+Break meant for the engine doesn't kill git half-way th
 would leave `.git/index.lock` behind; the engine finishes its last commit and stops. Under systemd, use
 `KillMode=mixed`, so that the stop signal goes to the engine alone. Credentials in a remote's URL are masked in every
 message the engine keeps. Hooks run as git runs them; a hook that fails a commit fails that batch.
+
+**Line endings.** Writes keep each note's own line endings, so a note keeps the bytes it had. What git does with them
+on commit and checkout is git's own settings: Git for Windows' installer sets `core.autocrlf` for the whole machine,
+and an engine run under another account, or as a scheduled task, may see other settings than your shell. So
+`serve --git-sync` says at start, and `sync status` says, which `core.autocrlf` and `core.eol` git applies to the
+vault and where each is set (`core.autocrlf true (system), core.eol unset`). Check they match what you use by hand.
 
 ## Batch commits
 Everything that changed in the vault (agents' writes, edits made in Obsidian, files dropped in by hand) is staged

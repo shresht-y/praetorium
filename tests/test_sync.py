@@ -843,6 +843,55 @@ def test_the_engine_commits_and_pushes_once_more_when_it_stops(repo, remote, tok
     assert "written just before the stop." in on_remote(remote, "Knowledge/SQLite.md")
 
 
+def test_praetoriumd_stop_makes_the_last_commit_and_push_of_a_real_engine(repo, remote, tokens, capsys):
+    """Task 2h: Task Scheduler's own stop kills the engine outright (increment 1), so a scheduled engine stops through
+    `praetoriumd stop`. The request must stop a real `serve --git-sync` process exactly as Ctrl+Break does: git
+    sync's last commit and push, then exit 0."""
+    import socket
+
+    from conftest import Client
+    from praetorium.server import main as daemon_main
+
+    token, _ = tokens.new("t")
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    argv = ["--token-file", str(tokens.path), "serve", "--vault", str(repo), "--port", str(port), "--quiet"]
+    argv += ["--git-sync", "--pull-every", "1000", "--commit-every", "1000"]
+    serve = "import sys; from praetorium.server import main; sys.exit(main())"
+    proc = subprocess.Popen([sys.executable, "-c", serve, *argv], stderr=subprocess.PIPE, text=True)
+    try:
+        finch = Client(f"http://127.0.0.1:{port}", token, agent="Finch", session="s1")
+        body = {"note": "SQLite", "section": "Gotchas", "text": "2026-12-05: written before praetoriumd stop."}
+
+        def appended() -> bool:
+            assert proc.poll() is None, "praetoriumd exited"
+            try:
+                return finch.post("/ops/append", body)[0] == 200
+            except OSError:
+                return False
+
+        until(appended, timeout=30, what="the engine")
+        assert "before praetoriumd stop" not in on_remote(remote, "Knowledge/SQLite.md")
+        assert daemon_main(["stop", "--vault", str(repo)]) == 0
+        assert proc.wait(15) == 0  # it had already let the vault go when stop returned
+        out = capsys.readouterr().out
+        # (the pid is the interpreter's: under a venv launcher that is proc's child, not proc)
+        assert "Stopped the engine (pid " in out and f", on http://127.0.0.1:{port})." in out
+        head = git(repo, "rev-parse", "HEAD").strip()
+        assert f"git sync: last commit {head[:12]}, last push {head[:12]}" in out
+        assert "written before praetoriumd stop." in on_remote(remote, "Knowledge/SQLite.md")
+        err = proc.stderr.read() if proc.stderr else ""
+        assert "praetoriumd: stop requested by " in err and "praetoriumd: stopping" in err
+        assert not (repo / ".praetorium" / "stop").exists() and not (repo / ".praetorium" / "engine.json").exists()
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(10)
+        if proc.stderr:
+            proc.stderr.close()
+
+
 def test_a_conflict_shows_in_the_status_and_the_resume_command_lifts_it(repo, desktop, api, tokens, capsys):
     from conftest import Client
     from praetorium.server import Daemon
@@ -1314,11 +1363,27 @@ def test_l5_serve_and_sync_status_show_the_old_git_warning(repo, capsys, monkeyp
     assert (
         lines[0].startswith("praetoriumd: git sync with origin") and "pull every 60 s, commit every 300 s" in lines[0]
     )
-    assert lines[1].startswith("praetoriumd: warning: git 2.37.3 is older than 2.38")
+    assert lines[2].startswith("praetoriumd: warning: git 2.37.3 is older than 2.38")
     assert daemon_main(["sync", "status", "--vault", str(repo)]) == 0
     assert "warning: git 2.37.3 is older than 2.38" in capsys.readouterr().out
     monkeypatch.setattr(Sync, "git_version", lambda self: (2, 55, 0))
-    assert len(sync_start_lines(SyncLoop(repo), 60, 300)) == 1
+    assert len(sync_start_lines(SyncLoop(repo), 60, 300)) == 2
+
+
+def test_serve_and_sync_status_say_which_line_endings_git_applies(repo, capsys):
+    """Task 2h: Git for Windows sets `core.autocrlf` system-wide, and an engine run as a scheduled task may see other
+    settings than its owner's shell. Both say what git applies to the vault, and where it's set."""
+    from praetorium.server import main as daemon_main
+    from praetorium.server import sync_start_lines
+    from praetorium.sync import SyncLoop
+
+    assert Sync(repo).line_endings() == "core.autocrlf false (local), core.eol unset"  # the fixture's own setting
+    git(repo, "config", "core.eol", "lf")
+    git(repo, "config", "--unset", "core.autocrlf")
+    lines = sync_start_lines(SyncLoop(repo), 60, 300)
+    assert lines[1] == "praetoriumd: git line endings: core.autocrlf unset, core.eol lf (local)"
+    assert daemon_main(["sync", "status", "--vault", str(repo)]) == 0
+    assert "line endings: core.autocrlf unset, core.eol lf (local)" in capsys.readouterr().out
 
 
 def test_l7_sync_status_changes_nothing(repo, capsys):

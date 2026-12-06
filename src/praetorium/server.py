@@ -15,19 +15,24 @@
   same token, identity headers and limits; every answer is one JSON body (no event streams, no sessions).
 - **Git sync.** With `--git-sync`, a `SyncLoop` thread (sync.py) commits, pushes and pulls the vault on timers, and
   makes a last commit and push when the engine stops. `GET /sync` reports it.
+- **One engine per vault, and `praetoriumd stop`** (running.py): the engine holds an OS lock on the vault while it
+  serves, and stops cleanly on a stop request, the only clean stop for an engine run by Task Scheduler.
 """
 
 from __future__ import annotations
 
 import argparse
+import errno
 import io
 import ipaddress
 import json
+import os
 import queue
 import select
 import selectors
 import signal
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
@@ -43,12 +48,15 @@ from socket import AF_INET, AF_INET6, MSG_PEEK, SHUT_WR, socket
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from praetorium import __version__, mcp
+from praetorium import __version__, autostart, mcp
 from praetorium.api import TIERS, Api
 from praetorium.errors import LeaseHeld, LockTimeout, SharedName, UsageError, WaitCancelled, WriteRefused
-from praetorium.history import History
+from praetorium.history import History, now_iso
 from praetorium.identity import MAX_ID_LEN, acting_as, checked, make
 from praetorium.leases import DEFAULT_TTL_S, MAX_WAIT_S, cancellable, lease_ref
+from praetorium.logfile import RotatingLog
+from praetorium.private import open_warning
+from praetorium.running import STOP_POLL_S, STOP_WAIT_S, Claim, describe, engine_info, request_stop, running
 from praetorium.schema import schema_stamp
 from praetorium.search import UNITS
 from praetorium.stream import MAX_STREAMS, PAGE, Broadcaster, StreamsFull, Subscription
@@ -68,6 +76,7 @@ MAX_PER_PEER = 16  # connections served at once for one tailnet address; loopbac
 UNAUTH_DRAIN = 65_536  # bytes of a body read out (and discarded) to answer 401; a larger one closes the connection
 LINGER_S = 2.0  # a refused connection is kept open this long at most, to read out the client's request
 MAX_LINGERING = 256  # refused connections kept open at once; beyond it they are closed straight after the 503
+LATE_BIND_S = 2.0  # how often a listen address this machine doesn't have yet is tried again
 HEARTBEAT_S = 10.0  # an idle event stream sends a comment this often, so proxies and clients keep it open
 # Where the engine may listen: this machine, and the tailnet (Tailscale's CGNAT range and its IPv6 prefix).
 ALLOWED_NETS = (
@@ -100,6 +109,17 @@ def check_listen(host: str) -> str:
             "addresses (100.64.0.0/10, fd7a:115c:a1e0::/48). Find this machine's with `tailscale ip`."
         )
     return str(addr)
+
+
+def _url(address: tuple[Any, ...]) -> str:
+    host, port = str(address[0]), int(address[1])
+    return f"http://[{host}]:{port}" if ":" in host else f"http://{host}:{port}"
+
+
+def notice(line: str) -> None:
+    """A line about the engine itself on standard error, even with --quiet (which turns off the request log)."""
+    ts = datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+    print(f"{ts} praetoriumd: {line}", file=sys.stderr, flush=True)
 
 
 def parse_listen(spec: str, port: int) -> tuple[str, int]:
@@ -475,6 +495,19 @@ class Engine:
         self._apis: list[Api] = []
         self._apis_lock = threading.Lock()
         self.mcp = mcp.Server(self.api, log=self.log)  # /mcp: tool calls run on the worker thread's Api
+        self.started = now_iso()
+        # the daemon's listen addresses, for GET /health; set by Daemon
+        self.addresses: Callable[[], dict[str, list[str]]] = lambda: {"listening": [], "waiting": []}
+
+    def health(self) -> dict[str, Any]:
+        """`GET /health`: the engine itself, for a client or a person checking it came up."""
+        return {
+            "version": __version__,
+            "pid": os.getpid(),
+            "started": self.started,
+            **self.addresses(),
+            "git_sync": self.sync is not None,
+        }
 
     def api(self) -> Api:
         """This worker thread's `Api`, opened on its first request and kept for the next, until the vault's schema
@@ -720,6 +753,12 @@ class Listener(HTTPServer):
             self.engine.drop_peer(str(client_address[0]))
 
     def handle_error(self, request: Any, client_address: Any) -> None:
+        error = sys.exc_info()[1]
+        if isinstance(error, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError)):
+            # the client went away mid-request (a killed agent, a closed keep-alive connection): one line, not a
+            # traceback for every one of them (Task 2h live check, F1)
+            self.engine.log(f"connection from {client_address} closed by the client ({type(error).__name__})")
+            return
         self.engine.log(f"connection error from {client_address}: {traceback.format_exc(limit=3)}")
 
 
@@ -855,10 +894,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
             body = self._body() if method in ("POST", "DELETE") else {}
             who = self._identity()
-            if parts == ["sync"]:  # the engine's own state, not an operation on the vault
+            if parts in (["sync"], ["health"]):  # the engine's own state, not an operation on the vault
                 if method != "GET":
-                    raise HttpError(405, "method_not_allowed", f"{method} isn't allowed on /sync.")
-                status, payload = 200, engine.sync_status()
+                    raise HttpError(405, "method_not_allowed", f"{method} isn't allowed on /{parts[0]}.")
+                status, payload = 200, engine.sync_status() if parts == ["sync"] else engine.health()
                 self._send(status, payload)
                 engine.log(f"{method} {shown} {status} {who['agent']}")
                 return
@@ -1037,22 +1076,59 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class Daemon:
-    """The engine and its listeners; `start()` serves in background threads, `stop()` shuts everything down."""
+    """The engine and its listeners; `start()` serves in background threads, `stop()` shuts everything down.
+
+    A listen address this machine doesn't have yet (the tailnet's, before Tailscale is up) doesn't stop the engine:
+    it serves the others, and a background thread tries that one again every `LATE_BIND_S` until it binds (Task 2h).
+    Any other bind error (the port taken, say) fails at start, as before."""
 
     def __init__(self, vault: Path, tokens: TokenStore, listen: list[tuple[str, int]], **engine_options: Any):
-        self.engine = Engine(vault, tokens, **engine_options)
-        self.listeners = [Listener(addr, self.engine) for addr in listen]
+        self.claim = Claim(vault)  # one engine per vault: refused here, before anything is opened
+        try:
+            self.engine = Engine(vault, tokens, **engine_options)
+            self.listeners: list[Listener] = []
+            self.waiting: list[tuple[str, int]] = []  # addresses not on this machine yet
+            try:
+                for addr in listen:
+                    if (listener := self._bind(addr)) is None:
+                        self.waiting.append(addr)
+                    else:
+                        self.listeners.append(listener)
+            except BaseException:
+                for listener in self.listeners:  # the sockets already bound
+                    listener.server_close()
+                self.engine.close()
+                raise
+        except BaseException:
+            self.claim.release()
+            raise
+        self.engine.addresses = self.addresses
         self._threads: list[threading.Thread] = []
+        self._lock = threading.Lock()  # listeners and waiting: the late binder changes them while requests read them
+        self._stopping = threading.Event()
+        self._binder: threading.Thread | None = None
+
+    def _bind(self, addr: tuple[str, int]) -> Listener | None:
+        """A listener on `addr`, or None if this machine has no such address yet."""
+        try:
+            return Listener(addr, self.engine)
+        except OSError as exc:
+            if exc.errno == errno.EADDRNOTAVAIL:
+                return None
+            raise
 
     @property
     def urls(self) -> list[str]:
-        urls = []
-        for listener in self.listeners:
-            address = listener.server_address
-            host, port = str(address[0]), int(address[1])
-            host = f"[{host}]" if ":" in host else host
-            urls.append(f"http://{host}:{port}")
-        return urls
+        with self._lock:
+            return [_url(listener.server_address) for listener in self.listeners]
+
+    def addresses(self) -> dict[str, list[str]]:
+        """`listening` and `waiting` URLs, for `GET /health`."""
+        with self._lock:
+            return {
+                "listening": [_url(listener.server_address) for listener in self.listeners],
+                "waiting": [_url(addr) for addr in self.waiting],
+            }
 
     def start(self) -> None:
         self.engine.events.start()
@@ -1060,17 +1136,69 @@ class Daemon:
         if self.engine.sync is not None:
             self.engine.sync.start()
         for listener in self.listeners:
-            t = threading.Thread(target=listener.serve_forever, kwargs={"poll_interval": 0.2}, daemon=True)
-            t.start()
-            self._threads.append(t)
+            self._serve(listener)
+        self._announce()
+        if self.waiting:
+            self._binder = threading.Thread(target=self._bind_late, name="praetoriumd-bind", daemon=True)
+            self._binder.start()
+
+    def _serve(self, listener: Listener) -> None:
+        t = threading.Thread(target=listener.serve_forever, kwargs={"poll_interval": 0.2}, daemon=True)
+        t.start()
+        self._threads.append(t)
+
+    def _bind_late(self) -> None:
+        """Try each waiting address again every `LATE_BIND_S` until it binds or the engine stops. An error other
+        than a missing address (the port taken meanwhile, say) is said once and tried again too."""
+        said: dict[tuple[str, int], str] = {}
+        while self.waiting and not self._stopping.wait(LATE_BIND_S):
+            for addr in list(self.waiting):
+                try:
+                    listener = self._bind(addr)
+                except OSError as exc:
+                    if said.get(addr) != str(exc):
+                        said[addr] = str(exc)
+                        notice(f"can't listen on {_url(addr)} yet: {exc}; trying again every {LATE_BIND_S:g} s")
+                    continue
+                if listener is None:
+                    continue
+                with self._lock:
+                    if self._stopping.is_set():  # stop() began meanwhile: it won't see this listener
+                        listener.server_close()
+                        return
+                    self.listeners.append(listener)
+                    self.waiting.remove(addr)
+                    self._serve(listener)
+                notice(f"now listening on {_url(listener.server_address)}")
+                self._announce()
+
+    def _announce(self) -> None:
+        """Update engine.json. It only names the engine in messages, so a write that fails (a backup tool holding
+        the file, a full disk) is said and the engine carries on: never fatal at start, and never the end of the
+        late binder (audit 2h L4)."""
+        try:
+            self.claim.announce(self.urls, git_sync=self.engine.sync is not None, started=self.engine.started)
+        except (OSError, WriteRefused) as exc:
+            notice(f"can't update {self.claim.state / 'engine.json'}: {exc}; carrying on without it")
+
+    def stop_request(self) -> dict[str, Any] | None:
+        """A pending `praetoriumd stop` request (running.py), or None."""
+        return self.claim.stop_request()
 
     def stop(self) -> None:
-        for listener in self.listeners:
-            listener.shutdown()
-            listener.server_close()
-        for t in self._threads:
-            t.join()
-        self.engine.close()
+        try:
+            with self._lock:
+                self._stopping.set()  # the late binder adds no listener from now on
+            if self._binder is not None:
+                self._binder.join()
+            for listener in self.listeners:
+                listener.shutdown()
+                listener.server_close()
+            for t in self._threads:
+                t.join()
+            self.engine.close()
+        finally:
+            self.claim.release()  # last: a waiting `praetoriumd stop` returns once everything is closed
 
     def __enter__(self) -> Daemon:
         self.start()
@@ -1085,9 +1213,8 @@ class Daemon:
 STOP_SIGNALS = [getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGBREAK") if hasattr(signal, name)]
 
 
-def _serve(args: argparse.Namespace) -> int:
-    import os
-
+def _serve_checks(args: argparse.Namespace) -> tuple[Path, TokenStore, list[tuple[str, int]]]:
+    """What `serve` checks before it opens anything (and `autostart install` before it registers a task)."""
     raw = args.vault or os.environ.get("PRAETORIUM_VAULT")
     if not raw:
         raise UsageError("No vault given. Set PRAETORIUM_VAULT or pass --vault PATH.")
@@ -1097,11 +1224,36 @@ def _serve(args: argparse.Namespace) -> int:
     tokens = TokenStore(args.token_file)
     if not tokens.entries():
         raise UsageError(f"No tokens in {args.token_file}. Make one first: praetoriumd token new --label NAME")
+    _check_log_file(vault, getattr(args, "log_file", None))
+    for folder, what in (
+        (tokens.path.parent, "whoever can write the token file can add a token of their own"),
+        (vault / ".praetorium", "whoever can write it can stop the engine and read its history"),
+    ):
+        if folder.is_dir() and (warning := open_warning(folder, what)):  # audit 2h M1, L5
+            notice(warning)
     listen = [parse_listen(spec, args.port) for spec in (args.listen or ["127.0.0.1"])]
     for name in ("pull_every", "commit_every"):
         if not MIN_EVERY_S <= getattr(args, name) <= MAX_EVERY_S:
             flag = "--" + name.replace("_", "-")
             raise UsageError(f"{flag} takes {MIN_EVERY_S:g} to {MAX_EVERY_S:g} seconds.")
+    return vault, tokens, listen
+
+
+def _check_log_file(vault: Path, log_file: Path | None) -> None:
+    """Refuse a `--log-file` in the vault outside `.praetorium/`: git sync would commit and push it with every batch
+    (audit 2h L6)."""
+    if log_file is None:
+        return
+    log, state = log_file.expanduser().resolve(), (vault / ".praetorium").resolve()
+    if log.is_relative_to(vault.resolve()) and not log.is_relative_to(state):
+        raise UsageError(
+            f"--log-file {log_file} is inside the vault, where git sync would commit and push it. Put it outside "
+            f"the vault (the default is {autostart.default_log()}) or under {state}."
+        )
+
+
+def _serve(args: argparse.Namespace) -> int:
+    vault, tokens, listen = _serve_checks(args)
     try:
         daemon = Daemon(
             vault,
@@ -1118,12 +1270,23 @@ def _serve(args: argparse.Namespace) -> int:
     previous = {sig: signal.signal(sig, lambda signum, frame: stop.set()) for sig in STOP_SIGNALS}
     try:
         daemon.start()
-        print(f"praetoriumd {__version__}: serving {vault} on {', '.join(daemon.urls)}", file=sys.stderr, flush=True)
+        on = ", ".join(daemon.urls) or "no address yet"
+        print(f"praetoriumd {__version__}: serving {vault} on {on}", file=sys.stderr, flush=True)
+        for url in daemon.addresses()["waiting"]:
+            print(
+                f"praetoriumd: waiting for {url}: this machine doesn't have that address yet (is Tailscale up?); "
+                f"trying again every {LATE_BIND_S:g} s",
+                file=sys.stderr,
+                flush=True,
+            )
         if daemon.engine.sync is not None:
             for line in sync_start_lines(daemon.engine.sync, args.pull_every, args.commit_every):
                 print(line, file=sys.stderr, flush=True)
-        while not stop.wait(0.5):  # timed: a wait without a timeout ignores Ctrl+C on Windows
-            pass
+        while not stop.wait(STOP_POLL_S):  # timed: a wait without a timeout ignores Ctrl+C on Windows
+            if (request := daemon.stop_request()) is not None:  # `praetoriumd stop` (running.py)
+                who = f" by {request['user']}" if request.get("user") else ""
+                print(f"praetoriumd: stop requested{who}", file=sys.stderr, flush=True)
+                break
         print("praetoriumd: stopping", file=sys.stderr, flush=True)
     finally:
         daemon.stop()  # waits are answered 503 cancelled, streams end, connections close
@@ -1141,6 +1304,9 @@ def _token(args: argparse.Namespace) -> int:
             f"Stored token {entry.id} in {store.path}. It is shown only now: give it to clients as PRAETORIUM_TOKEN.",
             file=sys.stderr,
         )
+        warning = open_warning(store.path.parent, "whoever can write the token file can add a token of their own")
+        if warning:  # a folder that existed before, or one another account was given (audit 2h M1)
+            print(warning, file=sys.stderr)
     elif args.action == "list":
         entries = store.entries()
         for e in entries:
@@ -1157,12 +1323,124 @@ def _token(args: argparse.Namespace) -> int:
     return 0
 
 
+def _stop(args: argparse.Namespace) -> int:
+    raw = args.vault or os.environ.get("PRAETORIUM_VAULT")
+    if not raw:
+        raise UsageError("No vault given. Set PRAETORIUM_VAULT or pass --vault PATH.")
+    vault = Path(raw).expanduser()
+    if not vault.is_dir():
+        raise UsageError(f"Vault folder not found: {vault}")
+    if args.wait < 0:
+        raise UsageError("--wait takes a number of seconds, 0 or more.")
+    outcome, info = request_stop(vault, args.wait)
+    if outcome == "none":
+        print(f"No engine is serving {vault}.")
+        return 0
+    if outcome == "running" and args.wait == 0:  # asked not to wait: the request is the result (audit 2h L8)
+        print(f"Asked the engine{describe(info)} to stop. It stops once its last commit and push are done.")
+        return 0
+    if outcome == "running":
+        raise UsageError(
+            f"The engine{describe(info)} is still running {args.wait:g} s after the stop request. It may still be "
+            "making git sync's last commit and push; it stops by itself once that is done. See its log."
+        )
+    print(f"Stopped the engine{describe(info)}.")
+    if info and info.get("git_sync"):
+        state = Sync(vault).state()
+        print(
+            f"git sync: last commit {str(state.get('last_commit') or '-')[:12]}, "
+            f"last push {str(state.get('last_push') or '-')[:12]}"
+        )
+    return 0
+
+
+def _autostart(args: argparse.Namespace) -> int:
+    autostart.windows_only()
+    name = args.name
+    if args.action == "remove":
+        if autostart.remove(name):
+            print(f"Removed the task {name}. An engine it started keeps running: stop it with `praetoriumd stop`.")
+        else:
+            print(f"No task named {name}.")
+        return 0
+    if args.action == "status":
+        task = autostart.registered(name)
+        if task is None:
+            print(f"No task named {name}.")
+            return 0
+        state = "enabled" if task["enabled"] else "disabled"
+        print(f"task {name}: {state}, runs as {autostart.account_name(task['user'])} ({task['logon']})")
+        print(f"triggers: {', '.join(task['triggers'])}; watchdog every {task['watchdog'] or '-'}")
+        print(f"runs: {task['command']} {task['arguments']}")
+        vault = autostart.vault_of(task["arguments"])
+        if vault is not None:
+            serving = running(vault)
+            info = engine_info(vault) if serving else None
+            print(f"engine: serving {vault}{describe(info)}" if serving else f"engine: not running for {vault}")
+        return 0
+    vault, _, _ = _serve_checks(args)
+    if not 1 <= args.watchdog <= 60:
+        raise UsageError("--watchdog takes 1 to 60 minutes.")
+    if args.git_sync:
+        try:
+            Sync(vault).check(repair=False)
+        except SyncError as exc:
+            raise UsageError(f"--git-sync: {exc}") from None
+    log = (args.log_file or autostart.default_log()).expanduser()
+    arguments = autostart.serve_arguments(
+        args.token_file,
+        vault,
+        args.listen or [],
+        args.port,
+        log,
+        quiet=args.quiet,
+        git_sync=args.git_sync,
+        pull_every=args.pull_every,
+        commit_every=args.commit_every,
+    )
+    user = args.user or autostart.default_user()
+    xml = autostart.task_xml(
+        sys.executable, arguments, vault.resolve(), user, logon=args.logon, watchdog_minutes=args.watchdog, name=name
+    )
+    print(f"Task {name}: {sys.executable} {subprocess.list2cmdline(arguments)}")
+    if autostart.cached_python(sys.executable):  # audit 2h L8
+        print(
+            f"warning: {sys.executable} is in uv's cache, which `uv cache clean` deletes; the task would then fail "
+            "at every start. Install Praetorium with `uv tool install` and run autostart from there."
+        )
+    if args.logon == "password":
+        print(f"schtasks asks for {user}'s Windows password next. Task Scheduler stores it; Praetorium never sees it.")
+    autostart.install(xml, user, logon=args.logon, name=name)
+    when = "at boot" if args.logon == "password" else f"when {user} signs in"
+    print(f"Registered the task {name}: it starts the engine {when}, and again within {args.watchdog} min if it stops.")
+    if not args.no_start:
+        if autostart.start(name):
+            print("Started it now.")
+        else:
+            print(f"Couldn't start it now; the watchdog will, within {args.watchdog} min.")
+    print(f"Log: {log}. Stop the engine cleanly with `praetoriumd stop --vault {vault}`; to keep it stopped, ")
+    print(f"disable the task first: schtasks /Change /TN {name} /DISABLE")
+    if _elevated():  # an ordinary prompt can't change a task registered from an elevated one (seen on a hub)
+        print("Change or remove the task from an elevated prompt, as this one is.")
+    return 0
+
+
+def _elevated() -> bool:
+    """Whether this process runs elevated (Windows: an administrator's full token)."""
+    import ctypes
+
+    windll = getattr(ctypes, "windll", None)
+    return bool(windll and windll.shell32.IsUserAnAdmin())
+
+
 def sync_start_lines(loop: SyncLoop, pull_every: float, commit_every: float) -> list[str]:
     """What `serve --git-sync` says at start: the target and timers, and a warning for a Git older than 2.38
     (Task 2f gate, G1)."""
     t = loop.target
     lines = [
-        f"praetoriumd: git sync with {t.remote} {t.merge}: pull every {pull_every:g} s, commit every {commit_every:g} s"
+        f"praetoriumd: git sync with {t.remote} {t.merge}: pull every {pull_every:g} s, "
+        f"commit every {commit_every:g} s",
+        f"praetoriumd: git line endings: {loop.sync.line_endings()}",
     ]
     if warning := loop.sync.old_git():
         lines.append(f"praetoriumd: warning: {warning}")
@@ -1170,8 +1448,6 @@ def sync_start_lines(loop: SyncLoop, pull_every: float, commit_every: float) -> 
 
 
 def _sync(args: argparse.Namespace) -> int:
-    import os
-
     raw = args.vault or os.environ.get("PRAETORIUM_VAULT")
     if not raw:
         raise UsageError("No vault given. Set PRAETORIUM_VAULT or pass --vault PATH.")
@@ -1185,6 +1461,7 @@ def _sync(args: argparse.Namespace) -> int:
     try:
         t = sync.check(repair=False)  # a status changes nothing
         print(f"repository: branch {t.branch}, upstream {t.remote} {t.merge}")
+        print(f"line endings: {sync.line_endings()}")
         if warning := sync.old_git():  # also here: an engine run as a service has no one reading its start lines
             print(f"warning: {warning}")
         if not sync.state_excluded:
@@ -1206,6 +1483,37 @@ def _sync(args: argparse.Namespace) -> int:
     return 0
 
 
+def _serve_options(p: argparse.ArgumentParser) -> None:
+    """`serve`'s options, which `autostart install` takes too and passes on."""
+    p.add_argument("--vault", help="vault folder (default: $PRAETORIUM_VAULT)")
+    p.add_argument(
+        "--listen",
+        action="append",
+        metavar="HOST[:PORT]",
+        help="loopback or Tailscale address (repeatable; default 127.0.0.1)",
+    )
+    p.add_argument(
+        "--port",
+        type=int,
+        default=DEFAULT_PORT,
+        help=f"port for --listen addresses without one (default {DEFAULT_PORT})",
+    )
+    p.add_argument("--quiet", action="store_true", help="don't log requests")
+    p.add_argument(
+        "--log-file",
+        type=Path,
+        metavar="PATH",
+        help="write the log (standard error) to PATH, rotated at 10 MB to PATH.1",
+    )
+    p.add_argument("--git-sync", action="store_true", help="commit, push and pull the vault's git repository")
+    p.add_argument(
+        "--pull-every", type=float, default=PULL_EVERY_S, metavar="SECONDS", help="with --git-sync (default 60)"
+    )
+    p.add_argument(
+        "--commit-every", type=float, default=COMMIT_EVERY_S, metavar="SECONDS", help="with --git-sync (default 300)"
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="praetoriumd", description="Praetorium's engine: the vault's HTTP API.")
     p.add_argument("--version", action="version", version=f"praetoriumd {__version__}")
@@ -1217,28 +1525,38 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = p.add_subparsers(dest="command", required=True)
     s = sub.add_parser("serve", help="serve a vault")
-    s.add_argument("--vault", help="vault folder (default: $PRAETORIUM_VAULT)")
-    s.add_argument(
-        "--listen",
-        action="append",
-        metavar="HOST[:PORT]",
-        help="loopback or Tailscale address (repeatable; default 127.0.0.1)",
-    )
-    s.add_argument(
-        "--port",
-        type=int,
-        default=DEFAULT_PORT,
-        help=f"port for --listen addresses without one (default {DEFAULT_PORT})",
-    )
-    s.add_argument("--quiet", action="store_true", help="don't log requests")
-    s.add_argument("--git-sync", action="store_true", help="commit, push and pull the vault's git repository")
-    s.add_argument(
-        "--pull-every", type=float, default=PULL_EVERY_S, metavar="SECONDS", help="with --git-sync (default 60)"
-    )
-    s.add_argument(
-        "--commit-every", type=float, default=COMMIT_EVERY_S, metavar="SECONDS", help="with --git-sync (default 300)"
-    )
+    _serve_options(s)
     s.set_defaults(func=_serve)
+    a = sub.add_parser("autostart", help="Windows: run the engine at boot with Task Scheduler")
+    a.add_argument("action", choices=("install", "remove", "status"))
+    a.add_argument("--name", default=autostart.TASK_NAME, help=f"the task's name (default {autostart.TASK_NAME})")
+    a.add_argument("--user", help="for install: the account to run as (default: you)")
+    a.add_argument(
+        "--logon",
+        choices=tuple(autostart.LOGONS),
+        default="password",
+        help="for install: password (at boot, signed in or not; the default) or interactive (while signed in)",
+    )
+    a.add_argument(
+        "--watchdog",
+        type=int,
+        default=autostart.WATCHDOG_MIN,
+        metavar="MINUTES",
+        help=f"for install: start a stopped engine again this often (default {autostart.WATCHDOG_MIN})",
+    )
+    a.add_argument("--no-start", action="store_true", help="for install: don't start it now")
+    _serve_options(a)
+    a.set_defaults(func=_autostart)
+    q = sub.add_parser("stop", help="stop the engine serving a vault, cleanly, and wait for it")
+    q.add_argument("--vault", help="vault folder (default: $PRAETORIUM_VAULT)")
+    q.add_argument(
+        "--wait",
+        type=float,
+        default=STOP_WAIT_S,
+        metavar="SECONDS",
+        help=f"how long to wait for it to stop (default {STOP_WAIT_S:g}; 0: ask, and don't wait)",
+    )
+    q.set_defaults(func=_stop)
     y = sub.add_parser("sync", help="git sync's state, or lift its halt after a conflict")
     y.add_argument("action", choices=("status", "resume"))
     y.add_argument("--vault", help="vault folder (default: $PRAETORIUM_VAULT)")
@@ -1254,6 +1572,32 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     args.token_file = args.token_file or default_path()
+    # serve --log-file: everything serve says goes to the file, errors too
+    if args.command == "serve" and args.log_file is not None:
+        try:
+            vault = args.vault or os.environ.get("PRAETORIUM_VAULT")
+            if vault:  # before the log is opened, so a refused one isn't made first
+                _check_log_file(Path(vault).expanduser(), args.log_file)
+            log = RotatingLog(args.log_file.expanduser())
+        except UsageError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        except OSError as exc:
+            print(f"error: can't write the log file {args.log_file}: {exc}", file=sys.stderr)
+            return 1
+        saved, sys.stderr = sys.stderr, log
+        try:
+            return _run(args)
+        except BaseException:  # a crash: its traceback belongs in the log too, since nobody reads the console
+            traceback.print_exc(file=log)
+            raise
+        finally:
+            sys.stderr = saved
+            log.close()
+    return _run(args)
+
+
+def _run(args: argparse.Namespace) -> int:
     try:
         code: int = args.func(args)
         return code
@@ -1263,3 +1607,7 @@ def main(argv: list[str] | None = None) -> int:
     except OSError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+
+
+if __name__ == "__main__":  # `python -m praetorium.server`: how `autostart` runs the engine
+    sys.exit(main())

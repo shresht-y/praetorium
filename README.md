@@ -53,10 +53,12 @@ prae search "lease timeout windows"                   # same commands, now throu
 The engine serves the [HTTP API](docs/http-api.md), remote [MCP](docs/mcp.md) at `/mcp` and a live event stream,
 picks up edits made in Obsidian, commits, pushes and pulls the vault with `--git-sync` ([git sync](docs/sync.md)),
 and listens only on loopback and Tailscale addresses. With the engine down, reads fall back to the files and writes fail
-rather than going around it.
+rather than going around it. `praetoriumd stop` stops it cleanly. On Windows, `praetoriumd autostart install`
+starts it at boot: see [the hub on Windows](docs/windows-hub.md).
 
 Interfaces: [CLI](docs/cli.md) · [events](docs/events.md) · [vault schema](docs/schema.md) · [HTTP API](docs/http-api.md) ·
-[MCP](docs/mcp.md) · [git sync](docs/sync.md).
+[MCP](docs/mcp.md) · [git sync](docs/sync.md) ·
+[the hub on Windows](docs/windows-hub.md).
 
 ## Develop
 

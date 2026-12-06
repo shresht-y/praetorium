@@ -231,6 +231,17 @@ class Sync:
             "it, so readers and Obsidian may see conflict markers in a note for an instant. Upgrade git."
         )
 
+    def line_endings(self) -> str:
+        """Which line-ending settings git applies to the vault, and where each is set: `core.autocrlf true
+        (system), core.eol unset`. Git for Windows' installer sets `core.autocrlf` system-wide, so an engine run
+        under another account or a scheduled task may see different settings than you do (Task 2h)."""
+        shown = []
+        for key in ("core.autocrlf", "core.eol"):
+            done = self.git("config", "--show-scope", "--get", key, check=False)
+            scope, _, value = done.stdout.strip().partition("	")
+            shown.append(f"{key} {value} ({scope})" if done.returncode == 0 and value else f"{key} unset")
+        return ", ".join(shown)
+
     def check(self, *, repair: bool = True) -> Target:
         """What sync pushes to, after checking the repository is fit for it. Raises `SyncError` saying what to fix.
         With `repair` False (`praetoriumd sync status`) nothing is written: `.praetorium/` not yet excluded is only

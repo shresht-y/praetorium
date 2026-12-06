@@ -578,3 +578,241 @@ def test_shared_names_over_http(client, vault):
     assert status == 200 and answer["shared_with"] == ["Home.md"]
     status, answer = client.post("/ops/create", {**body, "title": "Fresh", "shared_name": False})
     assert status == 201 and "shared_with" not in answer
+
+
+# --- a listen address that comes up late (Task 2h increment 3) -----------------------------------------------------
+ABSENT = "100.127.255.254"  # in the tailnet's range, on no machine that runs these tests
+
+
+def _until(check, timeout: float = 10.0) -> None:
+    deadline = time.monotonic() + timeout
+    while not check():
+        assert time.monotonic() < deadline, "timed out"
+        time.sleep(0.02)
+
+
+def test_a_listen_address_this_machine_lacks_yet_is_tried_again_until_it_binds(vault, tokens, monkeypatch, capsys):
+    """On the hub the engine starts at boot, often before Tailscale has its address. It must serve loopback at once
+    and pick up the tailnet address when it appears, not fail (Task Scheduler wouldn't restart it: increment 1)."""
+    import errno
+
+    from praetorium import server
+
+    token, _ = tokens.new("t")
+    monkeypatch.setattr(server, "LATE_BIND_S", 0.02)
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        late = int(s.getsockname()[1])
+    state = {"mode": "absent", "denied": 0}
+
+    class Late(server.Listener):
+        def __init__(self, address, engine):
+            if address[1] == late and state["mode"] == "absent":
+                raise OSError(errno.EADDRNOTAVAIL, "The requested address is not valid in its context")
+            if address[1] == late and state["mode"] == "denied":
+                state["denied"] += 1
+                raise PermissionError(errno.EACCES, "An attempt was made to access a socket in a forbidden way")
+            super().__init__(address, engine)
+
+    monkeypatch.setattr(server, "Listener", Late)
+    d = Daemon(vault, tokens, [("127.0.0.1", 0), ("127.0.0.1", late)], quiet=True)
+    d.start()
+    try:
+        first, late_url = d.urls[0], f"http://127.0.0.1:{late}"
+        status, health = Client(first, token).get("/health")
+        assert status == 200 and (health["listening"], health["waiting"]) == ([first], [late_url])
+        assert health["git_sync"] is False and health["pid"] == os.getpid() and health["version"]
+        assert health["started"].endswith("Z")
+        info = json.loads((vault / ".praetorium" / "engine.json").read_text(encoding="utf-8"))
+        assert info["urls"] == [first]
+        state["mode"] = "denied"  # another error meanwhile: said once, and tried again
+        _until(lambda: state["denied"] >= 3)
+        state["mode"] = "present"
+        _until(lambda: not d.addresses()["waiting"])
+        assert Client(late_url, token).get("/agents")[0] == 200
+        assert Client(late_url, token).get("/health")[1]["listening"] == [first, late_url]
+        assert Client(first, token).post("/health", {})[0] == 405
+        info = json.loads((vault / ".praetorium" / "engine.json").read_text(encoding="utf-8"))
+        assert info["urls"] == [first, late_url]
+    finally:
+        d.stop()
+    err = capsys.readouterr().err
+    assert err.count(f"can't listen on {late_url} yet: ") == 1 and "forbidden" in err
+    assert f"praetoriumd: now listening on {late_url}" in err
+
+
+def test_an_engine_waiting_for_an_address_stops_cleanly(vault, tokens, monkeypatch):
+    from praetorium import server
+
+    monkeypatch.setattr(server, "LATE_BIND_S", 0.05)
+    tokens.new("t")
+    d = Daemon(vault, tokens, [(ABSENT, 7341)], quiet=True)  # a real address this machine doesn't have
+    d.start()
+    assert d.addresses() == {"listening": [], "waiting": [f"http://{ABSENT}:7341"]}
+    started = time.monotonic()
+    d.stop()
+    assert time.monotonic() - started < 5 and d._binder is not None and not d._binder.is_alive()
+
+
+def test_serve_says_which_addresses_it_waits_for_and_stops_on_request(vault, tokens, capsys):
+    """`serve` in this process: what it says at start, and `praetoriumd stop`'s request ending its loop."""
+    import threading
+
+    tokens.new("t")
+    state = vault / ".praetorium"
+
+    def ask_to_stop() -> None:
+        _until((state / "engine.json").exists)
+        (state / "stop").write_text('{"user": "owner"}', encoding="utf-8")
+
+    asker = threading.Thread(target=ask_to_stop)
+    asker.start()
+    argv = ["--token-file", str(tokens.path), "serve", "--vault", str(vault), "--listen", f"{ABSENT}:7341", "--quiet"]
+    assert daemon_main(argv) == 0
+    asker.join(10)
+    err = capsys.readouterr().err
+    assert f"serving {vault} on no address yet" in err
+    assert f"praetoriumd: waiting for http://{ABSENT}:7341: this machine doesn't have that address yet" in err
+    assert "praetoriumd: stop requested by owner" in err and "praetoriumd: stopping" in err
+
+
+# --- a client that goes away (Task 2h live check, F1) -------------------------------------------------------------
+def test_f1_a_client_that_resets_its_connection_is_one_log_line(daemon, monkeypatch):
+    """Windows PowerShell resets its keep-alive connections when it exits, and each reset was logged as a
+    traceback. A client going away is now one line; anything else still logs its traceback."""
+    listener = daemon.listeners[0]
+    logged: list[str] = []
+    monkeypatch.setattr(listener.engine, "log", logged.append)
+    gone: list[OSError] = [ConnectionResetError(10054, "reset"), ConnectionAbortedError(), BrokenPipeError()]
+    for error in gone:
+        try:
+            raise error
+        except OSError:
+            listener.handle_error(None, ("100.64.0.9", 50000))
+    assert logged == [f"connection from ('100.64.0.9', 50000) closed by the client ({type(e).__name__})" for e in gone]
+    logged.clear()
+    try:
+        raise ValueError("a bug")
+    except ValueError:
+        listener.handle_error(None, ("100.64.0.9", 50001))
+    assert len(logged) == 1 and "connection error from" in logged[0] and "ValueError: a bug" in logged[0]
+
+
+# --- audit 2h: engine.json and the late binder --------------------------------------------------------------------
+def _late_listener(monkeypatch, ports: set[int], state: dict):
+    import errno
+
+    from praetorium import server
+
+    class Late(server.Listener):
+        def __init__(self, address, engine):
+            if address[1] in ports and not state["present"]:
+                raise OSError(errno.EADDRNOTAVAIL, "The requested address is not valid in its context")
+            super().__init__(address, engine)
+
+    monkeypatch.setattr(server, "Listener", Late)
+    monkeypatch.setattr(server, "LATE_BIND_S", 0.02)
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def test_l3_engine_json_keeps_the_start_time_after_a_late_bind(vault, tokens, monkeypatch):
+    token, _ = tokens.new("t")
+    late, state = _free_port(), {"present": False}
+    _late_listener(monkeypatch, {late}, state)
+    d = Daemon(vault, tokens, [("127.0.0.1", 0), ("127.0.0.1", late)], quiet=True)
+    d.start()
+    try:
+        time.sleep(1.1)  # past a second, so a new time would differ
+        state["present"] = True
+        _until(lambda: not d.addresses()["waiting"])
+        _until(
+            lambda: len(json.loads((vault / ".praetorium" / "engine.json").read_text(encoding="utf-8"))["urls"]) == 2
+        )
+        info = json.loads((vault / ".praetorium" / "engine.json").read_text(encoding="utf-8"))
+        assert info["started"] == Client(d.urls[0], token).get("/health")[1]["started"] == d.engine.started
+    finally:
+        d.stop()
+
+
+def test_l4_a_failed_engine_json_write_is_said_and_the_engine_carries_on(vault, tokens, monkeypatch, capsys):
+    """engine.json only names the engine in messages: a write that fails must not end the engine at start, nor end
+    the late binder with an address still waiting."""
+    from praetorium.errors import WriteRefused
+    from praetorium.running import Claim
+
+    tokens.new("t")
+    first, second, state = _free_port(), _free_port(), {"present": False}
+    _late_listener(monkeypatch, {first, second}, state)
+    real, failures = Claim.announce, {"left": 2}
+
+    def flaky(self, *args, **kwargs):
+        if failures["left"]:
+            failures["left"] -= 1
+            raise WriteRefused("engine.json stayed locked by another program, so it wasn't written.")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Claim, "announce", flaky)
+    d = Daemon(vault, tokens, [("127.0.0.1", 0), ("127.0.0.1", first), ("127.0.0.1", second)], quiet=True)
+    d.start()  # the first announce fails: the engine starts anyway
+    try:
+        state["present"] = True  # both bind; the next announce fails too, and the binder carries on
+        _until(lambda: not d.addresses()["waiting"])
+        assert len(d.addresses()["listening"]) == 3
+        _until((vault / ".praetorium" / "engine.json").exists)
+    finally:
+        d.stop()
+    assert capsys.readouterr().err.count("can't update ") == 2
+
+
+def test_l10_a_listener_bound_as_the_engine_stops_is_closed_not_kept(vault, tokens, monkeypatch):
+    """The late binder can bind just as `stop()` begins; `stop()` won't see that listener, so the binder closes it."""
+    from praetorium import server
+
+    tokens.new("t")
+    late, state = _free_port(), {"present": False}
+    _late_listener(monkeypatch, {late}, state)
+    closed: list[object] = []
+    d = Daemon(vault, tokens, [("127.0.0.1", 0), ("127.0.0.1", late)], quiet=True)
+    real_bind = d._bind
+
+    def bind_as_stop_begins(addr):
+        listener = real_bind(addr)
+        if listener is not None:
+            d._stopping.set()  # stop() began between the bind and the binder taking the lock
+            real_close = listener.server_close
+            listener.server_close = lambda: (closed.append(listener), real_close())  # type: ignore[method-assign]
+        return listener
+
+    monkeypatch.setattr(d, "_bind", bind_as_stop_begins)
+    d.start()
+    try:
+        state["present"] = True
+        _until(lambda: bool(closed))
+        assert d.addresses()["listening"] == [d.urls[0]] and len(d.listeners) == 1
+        with socket.socket() as probe:  # the port is free again: nothing kept it
+            probe.bind(("127.0.0.1", late))
+    finally:
+        d.stop()
+    assert server.LATE_BIND_S == 0.02
+
+
+def test_l10_a_crash_writes_its_traceback_to_the_log_file(vault, tokens, tmp_path, monkeypatch):
+    from praetorium import server
+
+    tokens.new("t")
+    log = tmp_path / "logs" / "engine.log"
+
+    def crash(args):
+        raise RuntimeError("a bug in serve")
+
+    monkeypatch.setattr(server, "_run", crash)
+    argv = ["--token-file", str(tokens.path), "serve", "--vault", str(vault), "--log-file", str(log)]
+    with pytest.raises(RuntimeError, match="a bug in serve"):
+        daemon_main(argv)
+    text = log.read_text(encoding="utf-8")
+    assert "Traceback (most recent call last)" in text and "RuntimeError: a bug in serve" in text

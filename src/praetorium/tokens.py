@@ -6,8 +6,9 @@ a token is rotated without a restart: add a new one, move the clients to it, the
 re-reads the file whenever it changes.
 
 Default location: `$PRAETORIUM_TOKEN_FILE`, else `%APPDATA%\\praetorium\\tokens` on Windows, else
-`$XDG_CONFIG_HOME/praetorium/tokens` (`~/.config/praetorium/tokens`). On POSIX the file is created owner-only,
-and so is its folder if `praetoriumd` creates it (one that already exists, such as a home folder, is left alone).
+`$XDG_CONFIG_HOME/praetorium/tokens` (`~/.config/praetorium/tokens`). The file is created owner-only on POSIX, and
+so is its folder if `praetoriumd` creates it, on Windows too (an ACL: see private.py). A folder that already exists,
+such as a home folder, is left alone.
 """
 
 from __future__ import annotations
@@ -18,11 +19,13 @@ import os
 import secrets
 import sys
 import threading
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
 from praetorium.errors import UsageError
+from praetorium.private import private_dir
 
 PREFIX = "prae_"
 ID_LEN = 8  # how much of the digest names a token in listings and `revoke`
@@ -97,9 +100,8 @@ class TokenStore:
     # --- managing the file (praetoriumd token …) ---------------------------------------------------------------
     def _write(self, entries: list[Entry]) -> None:
         if not self.path.parent.exists():
-            self.path.parent.mkdir(parents=True)
-            if sys.platform != "win32":
-                os.chmod(self.path.parent, 0o700)  # only a folder made here: never someone's existing one
+            with suppress(FileExistsError):  # made meanwhile, by another `token new`: checked like any other
+                private_dir(self.path.parent)  # owner-only, on Windows too; never someone's existing folder
         tmp = self.path.with_name(self.path.name + ".tmp")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
