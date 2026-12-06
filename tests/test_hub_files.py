@@ -38,7 +38,13 @@ def sddl(path: Path, tmp_path: Path) -> str:
 
 
 def aces(descriptor: str) -> list[str]:
-    return descriptor.split("(", 1)[1].rstrip(")").split(")(")
+    """The DACL's entries, with this account under its own SID even where SDDL names it `LA` (the built-in
+    Administrator account, which CI runners use)."""
+    me = current_sid()
+    return [
+        f"{entry.rsplit(';', 1)[0]};{private.canonical(entry.rsplit(';', 1)[1], me)}"
+        for entry in descriptor.split("(", 1)[1].rstrip(")").split(")(")
+    ]
 
 
 # --- owner-only folders -------------------------------------------------------------------------------------------
@@ -142,6 +148,30 @@ def test_m1_who_may_write_reads_the_folders_acl():
     assert private.writers(f"O:S-1-5-21-9G:SYD:P(A;OICI;FA;;;{ME})", ME) == ["S-1-5-21-9, its owner"]
     assert private.writers(f"O:{ME}G:SYD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;{ME})", ME) == []
     assert private.writers(f"O:{ME}D:P(A;;WD;;;WD)", ME) == ["WD (Everyone)"]  # change the ACL: as good as write
+
+
+def test_the_built_in_administrator_is_this_account_when_it_runs_as_that_account():
+    """SDDL names the built-in Administrator account (RID 500) `LA`, never by its SID. CI runners run as that
+    account, and every folder it made was reported open to `LA` (Phase 2's PR)."""
+    admin = "S-1-5-21-1-2-3-500"
+    descriptor = "O:BAG:S-1-5-21-1-2-3-513D:P(A;OICI;FA;;;LA)(A;OICI;FA;;;SY)"
+    assert private.writers(descriptor, admin) == []
+    assert private.writers("O:LAD:P(A;OICI;FA;;;SY)", admin) == []
+    assert private.writers(descriptor, ME) == ["LA"]  # for anyone else, it is another account
+    assert private.canonical("LA", admin) == admin and private.canonical("BA", admin) == "BA"
+
+
+@windows_only
+def test_a_folder_restricted_here_keeps_no_entries_of_its_own_but_this_accounts_and_systems(tmp_path):
+    """Where a folder inherits nothing, Windows gives it the creating token's default entries as its own (an
+    elevated administrator's: Administrators, OWNER RIGHTS). `/inheritance:r` leaves those; restricting removes them
+    too (CI, Phase 2's PR)."""
+    folder = tmp_path / "made"
+    folder.mkdir()
+    own = ["*S-1-5-32-544:(OI)(CI)F", "*S-1-3-4:(OI)(CI)F", "*S-1-5-11:(OI)(CI)M"]
+    subprocess.run(["icacls", str(folder), "/grant", *own], check=True, capture_output=True)
+    private.restrict(folder)
+    assert sorted(aces(sddl(folder, tmp_path))) == sorted([f"A;OICI;FA;;;{current_sid()}", "A;OICI;FA;;;SY"])
 
 
 @windows_only

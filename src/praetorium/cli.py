@@ -666,11 +666,29 @@ def failure(exc: BaseException, as_json: bool = False) -> tuple[int, str] | None
     return None
 
 
+# Each command's text positional, given as an argument or replaced by --file (so it is optional: nargs="?").
+LATE_POSITIONALS = {"append": "bullet", "supersede": "now_true"}
+
+
+def parse(parser: argparse.ArgumentParser, argv: list[str] | None) -> argparse.Namespace:
+    """Parse the command line. Python 3.11's argparse gives an optional positional its empty match as soon as an
+    option stands between it and the positional before it (`append Note --section S "text"`), then calls the text
+    an unrecognized argument; 3.12 and later wait for it. So one leftover argument fills that positional when it is
+    still empty, and anything else left over is the usual usage error."""
+    args, extra = parser.parse_known_args(argv)
+    dest = LATE_POSITIONALS.get(getattr(args, "command", ""))
+    if dest is not None and len(extra) == 1 and getattr(args, dest) is None and not extra[0].startswith("-"):
+        setattr(args, dest, extra.pop())
+    if extra:
+        parser.error(f"unrecognized arguments: {' '.join(extra)}")
+    return args
+
+
 def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):  # notes are UTF-8; Windows consoles may default to a code page
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
-    args = build_parser().parse_args(argv)
+    args = parse(build_parser(), argv)
     try:
         checked(identity())  # the reserved agent is refused here as the engine refuses it
         code: int = args.func(args)

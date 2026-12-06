@@ -7,7 +7,7 @@ import json
 import pytest
 
 from conftest import events
-from praetorium.cli import main
+from praetorium.cli import build_parser, main, parse
 from praetorium.parse import BOM
 
 
@@ -278,3 +278,25 @@ def test_l3_the_output_counts_the_new_notes_own_qualified_links(vault, capsys):
         str(vault),
     )
     assert code == 0 and json.loads(out)["own_links"] == 1
+
+
+@pytest.mark.parametrize(
+    "argv, dest, text",
+    [
+        (["append", "SQLite", "--section", "Gotchas", "2026-12-06: x."], "bullet", "2026-12-06: x."),
+        (["append", "SQLite", "2026-12-06: x.", "--section", "Gotchas"], "bullet", "2026-12-06: x."),
+        (["supersede", "SQLite", "--match", "old", "what is true"], "now_true", "what is true"),
+        (["append", "SQLite", "--section", "Gotchas", "--file", "-"], "bullet", None),
+    ],
+)
+def test_the_text_after_an_option_is_the_commands_text_on_every_python(argv, dest, text):
+    """Python 3.11's argparse took `append Note --section S "text"` for an empty bullet and an unrecognized
+    argument (CI on 3.11, Phase 2's PR); 3.12 and later don't. `parse` gives the text its place on both."""
+    assert getattr(parse(build_parser(), argv), dest) == text
+
+
+def test_arguments_left_over_are_still_a_usage_error(capsys):
+    with pytest.raises(SystemExit) as caught:
+        parse(build_parser(), ["append", "SQLite", "--section", "Gotchas", "2026-12-06: x.", "extra"])
+    err = capsys.readouterr().err  # 3.11 names the text too, as it left both over
+    assert caught.value.code == 2 and "unrecognized arguments: " in err and err.rstrip().endswith(" extra")

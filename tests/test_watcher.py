@@ -5,6 +5,7 @@ import time
 
 from conftest import Client, events
 from praetorium.api import Api
+from praetorium.errors import LockTimeout
 from praetorium.history import History
 from praetorium.server import Daemon
 from praetorium.watcher import Watcher
@@ -308,7 +309,9 @@ def test_writes_through_praetorium_are_not_external(vault):
             try:
                 flagged.extend(w.poll())
                 polled.append(1)
-            except OSError:  # on Windows a read can meet a note mid-swap; the engine's loop retries too (issue #15)
+            # on Windows a read can meet a note mid-swap (issue #15), and on a slow machine the vault lock can stay
+            # busy past its timeout while the writes go on (CI, Phase 2's PR); the engine's loop retries both
+            except (OSError, LockTimeout):
                 time.sleep(0.01)
 
     poller = threading.Thread(target=keep_polling)

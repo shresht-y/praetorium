@@ -40,6 +40,13 @@ ALIASES = {  # SDDL alias: (SID, name), for the ones a profile or a drive's root
     "BG": ("S-1-5-32-546", "Guests"),
     "PU": ("S-1-5-32-547", "Power Users"),
 }
+WELL_KNOWN = {  # SDDL alias: SID, for the aliases a new folder's own entries may use (to remove them by SID)
+    "SY": SYSTEM_SID,
+    "BA": ADMINISTRATORS_SID,
+    "CO": "S-1-3-0",
+    "OW": "S-1-3-4",
+    **{alias: sid for alias, (sid, _) in ALIASES.items()},
+}
 RIGHTS = {  # SDDL's two-letter rights, as access masks
     "GA": 0x10000000, "GR": 0x80000000, "GW": 0x40000000, "GX": 0x20000000,
     "RC": 0x20000, "SD": 0x10000, "WD": 0x40000, "WO": 0x80000,
@@ -103,6 +110,38 @@ def owner_only(path: Path) -> None:
     )
     if done.returncode != 0:
         raise OSError(f"Couldn't make {path} owner-only (icacls): {(done.stdout + done.stderr).strip()}")
+    # `/inheritance:r` drops inherited entries only. A folder made where nothing is inherited gets the token's
+    # default entries as its own instead (an elevated administrator's: Administrators, OWNER RIGHTS), which
+    # `/grant:r` leaves in place; remove them too, so the folder is this account's and SYSTEM's alone (CI, Phase 2's
+    # PR)
+    me = current_sid()
+    others = sorted(
+        {WELL_KNOWN.get(sid, sid) for sid in _granted(_sddl(path)) if canonical(sid, me) not in (me, "SY", SYSTEM_SID)}
+    )
+    named = [f"*{sid}" for sid in others if sid.startswith("S-1-")]
+    if named:
+        done = subprocess.run(  # noqa: S603 - a fixed Windows program and arguments; no shell
+            [_system32("icacls.exe"), str(path), "/remove:g", *named],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+        if done.returncode != 0:
+            raise OSError(f"Couldn't make {path} owner-only (icacls): {(done.stdout + done.stderr).strip()}")
+
+
+def canonical(sid: str, me: str) -> str:
+    """An SDDL account as `me` when it is this account under another name: SDDL writes the built-in Administrator
+    account (RID 500, as on CI runners) as `LA`, never by its SID (CI, Phase 2's PR)."""
+    return me if sid == "LA" and me.endswith("-500") else sid
+
+
+def _granted(sddl: str) -> list[str]:
+    """The accounts the DACL's allow entries name."""
+    dacl = re.search(r"D:[A-Z]*((?:\([^)]*\))*)", sddl)
+    entries = [ace.split(";") for ace in re.findall(r"\(([^)]*)\)", dacl.group(1) if dacl else "")]
+    return [parts[5] for parts in entries if len(parts) >= 6 and parts[0] in ("A", "OA")]
 
 
 def restrict(path: Path) -> None:
@@ -162,7 +201,7 @@ def writers(sddl: str, me: str) -> list[str]:
     write right, or an owner other than them. Deny entries take rights away, so they never count."""
     found: list[str] = []
     owner = re.match(r"O:(.*?)(?:G:|D:|S:|$)", sddl)
-    if owner and owner.group(1) and owner.group(1) not in TRUSTED and owner.group(1) != me:
+    if owner and owner.group(1) and owner.group(1) not in TRUSTED and canonical(owner.group(1), me) != me:
         found.append(f"{_name(owner.group(1))}, its owner")
     dacl = re.search(r"D:[A-Z]*((?:\([^)]*\))*)", sddl)
     for ace in re.findall(r"\(([^)]*)\)", dacl.group(1) if dacl else ""):
@@ -170,7 +209,7 @@ def writers(sddl: str, me: str) -> list[str]:
         if len(parts) < 6 or parts[0] not in ("A", "OA"):
             continue
         sid = parts[5]
-        if sid in TRUSTED or sid == me or not _mask(parts[2]) & WRITE:
+        if sid in TRUSTED or canonical(sid, me) == me or not _mask(parts[2]) & WRITE:
             continue
         if _name(sid) not in found:
             found.append(_name(sid))

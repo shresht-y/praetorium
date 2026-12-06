@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import itertools
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -262,7 +263,7 @@ def account_name(user: str) -> str:
 def cached_python(executable: str) -> bool:
     """Whether `executable` lives in uv's cache (a `uvx` run, say), which `uv cache clean` deletes: a task pointing
     there then fails at every start (audit 2h L8)."""
-    parts = [part.lower() for part in Path(executable).parts]
+    parts = [part.lower() for part in re.split(r"[\\/]", executable)]  # a Windows path, read on any system
     return any(a == "uv" and b == "cache" for a, b in itertools.pairwise(parts))
 
 
