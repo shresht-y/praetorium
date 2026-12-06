@@ -1,6 +1,6 @@
 # Plan: Praetorium, the legion's knowledge hub (rev 2, 2026-11-30)
 
-Status: **adopted 2026-11-24**; Phase 1 (contract) is done, Phase 2 (engine) is next. Rev 2 (2026-11-30) adds
+Status: **adopted 2026-11-24**; Phases 1 (contract) and 2 (engine) are done; Phase 3 (hub UI) is next. Rev 2 (2026-11-30) adds
 sources, a lint pass, a current-state view and a benchmark against the LLM Wiki pattern (see "Sources, lint and
 current state"). The name was chosen from a shortlist checked against
 PyPI, npm and GitHub: a praetorium is the commander's headquarters in a legion camp. The CLI is `praetorium`, with
@@ -384,7 +384,7 @@ run alongside Phases 3–5, once Phase 2 is done.
        account is documented in `docs/windows-hub.md`. Checked on the real hub: a reboot (serving on the tailnet 36 s
        after boot, nobody signed in), sleep and resume, a Tailscale restart, the fence. Issue #10. Audit:
        `docs/reviews/2026-12-05-phase-2h-audit*.md`.
-   - **Done when:**
+   - **Done when** (all met at the Phase 2 gate, 2026-12-06; audit: `docs/reviews/2026-12-06-phase-2-gate-audit*.md`):
      - the retrieval eval matches or beats today's recall tests, with the median answer under 200 tokens: recall
        beats the old recall hook on the same messages, with no false attaches (the bar as settled on 2026-12-02,
        below);
@@ -495,6 +495,16 @@ Settled 2026-12-02:
   real-vault set drafted for Task 2f it gets 9 of 19 first with 1 false attach, against recall's 12 first, 16 found
   and none. Why: the misses left are word mismatches (a message and its bullet share almost no words), which BM25
   can't reach; they are the trigger for the `semantic` extra (Phases, item 6), not a reason to hold Phase 2.
+
+Settled 2026-12-06 (owner decision, from Phase 2's gate):
+- **One `nothing` case in the real-vault eval is replaced.** The vault has since gained a note on that case's topic,
+  so recall now attaches one of its bullets. The new case is a message nothing in the vault answers. Why: as with
+  G2, the vault grew; the case no longer tests what it was written to test.
+- **Phase 2's eval gate is the vault's last commit** (of 2026-12-05, with the new case): 13 of 19 first, 15 found, no
+  false attaches, median answer 125 tokens. One case sits on the attach threshold (strength 1.603 against
+  `min_strength` 1.6) and drops below it on the working tree, whose eight new bullets make one of its words slightly
+  more common. `min_strength` stays as it is (issue #20). Why: search didn't change; tuning a threshold to pass a
+  gate would hide the drift. The drift is the word-mismatch limit that triggers the `semantic` extra.
 
 Settled 2026-12-04 (owner decision, from Task 2f's gate, G2):
 - **The real-vault eval:** its 27 cases keep their labels as drafted, and its gate is the result on the migrated vault:

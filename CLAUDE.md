@@ -7,7 +7,7 @@ It is meant to be open-sourced: no personal paths, names or project details in c
   GitHub project board (`python tools/board/board.py next` names the next one). Plan in increments and wait for
   approval; after each increment verify, report on the issue and stop for review. A task closes after a live check
   on a copy of a real vault (report in the git-ignored `local/`), an independent review, and the owner's review.
-- Plan of record: `PLAN.md`. Phase 1 (contract) is done; Phase 2 (engine) is in progress, slice by slice. Check the phase list before
+- Plan of record: `PLAN.md`. Phases 1 (contract) and 2 (engine) are done; Phase 3 (hub UI) is next. Check the phase list before
   adding scope. Research behind later phases is in `docs/research/`.
 - The engine is Python 3.11+, **standard library only at runtime** for the core and the CLI. Optional extras
   (such as `semantic`) may add dependencies; the core must keep working without them.
