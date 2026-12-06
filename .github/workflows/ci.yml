@@ -26,3 +26,56 @@ jobs:
         run: uv run --group dev mypy
       - name: Tests
         run: uv run --group dev pytest --cov --cov-report=term
+
+  ui:
+    # the hub UI (ui/): checks, a fresh build that must match the committed ui_dist, and the browser tests
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: ui
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Install
+        run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Types
+        run: npm run typecheck
+      - name: Unit tests
+        run: npm test
+      - name: Build, and fail if ui_dist isn't what the source makes
+        run: |
+          npm run build
+          changed="$(git status --porcelain -- ../src/praetorium/ui_dist)"
+          if [ -n "$changed" ]; then
+            echo "::error::ui_dist differs from a fresh build (changed or extra files below): rebuild and commit it"
+            echo "$changed"
+            exit 1
+          fi
+      - name: Licences
+        run: npm run check:licences
+      - name: Size
+        run: npm run check:size
+      - name: Browser
+        run: npx playwright install --with-deps chromium
+      - name: Browser tests
+        run: npm run e2e
+      - name: Keep the browser test report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-${{ matrix.os }}
+          path: |
+            ui/playwright-report/
+            ui/test-results/
+          retention-days: 7

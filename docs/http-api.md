@@ -19,7 +19,8 @@ praetoriumd sync resume --vault PATH          # lift a halt after a conflict (se
 ```
 - **Stopping:** Ctrl+C, Ctrl+Break (Windows), SIGTERM (a service manager's stop) or `praetoriumd stop` stops the
   engine cleanly: it stops accepting, answers every waiting request `503 cancelled`, ends event streams, finishes the
-  requests already taken, makes git sync's last commit and push (with `--git-sync`; the push gets 20 s, and the
+  requests already taken (and closes kept-alive connections waiting for their next one, so an open hub page doesn't
+  hold it up), makes git sync's last commit and push (with `--git-sync`; the push gets 20 s, and the
   engine waits up to 60 s for both), closes its databases and exits 0.
   - `praetoriumd stop` writes a stop request in the vault's `.praetorium/` folder. The engine looks for it every
     0.5 s, and `stop` waits (`--wait`, default 90 s) until the engine has let the vault go. It then prints the
@@ -119,9 +120,55 @@ praetoriumd sync resume --vault PATH          # lift a halt after a conflict (se
     under `.praetorium/`, since git sync would commit and push it with every batch.
 
 ## Conventions
-- **Auth:** `Authorization: Bearer <PRAETORIUM_TOKEN>` on every request, or `401 unauthorized`. The token is
-  checked before the body is read: without one, a body up to 64 KB is read and discarded and a larger one closes
-  the connection unread. The UI's cookie exchange comes in Phase 3.
+- **Auth:** `Authorization: Bearer <PRAETORIUM_TOKEN>` on every request but the UI's files and `/session`
+  (below), or `401 unauthorized`. The token is checked before the body is read: without one, a body up to 64 KB
+  is read and discarded and a larger one closes the connection unread. A browser signs in once instead and gets a
+  cookie that opens reads and the event stream only (below). When an `Authorization` header is sent, it alone
+  decides: a wrong token isn't rescued by a cookie.
+- **The hub UI** (Task 3a): the engine serves the built UI at `/app/`, from `src/praetorium/ui_dist/` in the
+  installed package (built from `ui/` and committed, so an install needs no Node). The API keeps its paths.
+  - `GET /` and `GET /app` redirect (`302`) to `/app/`.
+  - `GET /app/<path>` is the file at that path, else the page (`index.html`), whose router shows the screen the path
+    names (`/app/notes/Knowledge/SQLite.md`). A missing file under `/app/assets/` is `404`, never the page.
+  - No credential is needed: the files hold no vault data, and the page signs in before it reads anything.
+  - GET only (`405` otherwise). A segment that is `.` or `..`, starts with `.`, or holds `/`, `\`, `:` or NUL
+    (encoded or not) is `404`, and so is anything that resolves outside the folder (a link or junction).
+  - `Content-Type` comes from a fixed table by extension (the Windows registry can map `.js` wrongly); unknown
+    types are `application/octet-stream`. Every file has `X-Content-Type-Options: nosniff` and
+    `Referrer-Policy: no-referrer`.
+  - **Caching:** files under `/app/assets/` (named by their content hash) are
+    `Cache-Control: public, max-age=31536000, immutable`; everything else, the page included, is `no-cache`.
+  - **The page** carries `X-Frame-Options: DENY` and a `Content-Security-Policy` that lets it load only what the
+    engine serves: `default-src 'self'`, scripts from the engine only, inline styles allowed, images from the
+    engine, `data:` and `blob:`, workers from the engine and `blob:`, no framing, no plugins.
+  - Without a build (no `index.html`), `/app/` is `404` saying so.
+- **Signing in from a browser** (Task 3a; `src/praetorium/sessions.py`):
+
+  | Method and path | Body | Returns |
+  |---|---|---|
+  | `POST /session` | `{token}` (at most 4 KB, else `413`) | `201 {signed_in: true, expires}` and the cookie; `401` for a token that isn't valid |
+  | `GET /session` | | `{signed_in, expires}` for the request's cookie (`expires` is `null` when not signed in) |
+  | `DELETE /session` | | `{signed_in: false, expires: null}`; ends the cookie's session, if any, and clears the cookie |
+
+  - These three need no credential: they are how a browser gets one.
+  - **The cookie:** `praetorium_session`, `Path=/`, `HttpOnly`, `SameSite=Strict`, `Max-Age` 30 days from sign-in
+    (not renewed by use). It holds a random session secret, never the token. It has no `Secure` flag: the engine
+    serves plain HTTP on loopback and the tailnet, whose WireGuard tunnel encrypts it.
+  - **What it opens:** `GET` requests (reads, `GET /events` and its stream, `/health`, `/sync`) without an
+    `Authorization` header. Writes (`/ops/*`), leases (`POST /leases`, renew, release) and `/mcp` answer `401` to
+    it: they need the bearer token. Requests it opens run as the identity headers say, as any other (a guest
+    without them).
+  - **Origin:** a request the cookie opens, and `POST`/`DELETE /session`, are refused `403 forbidden` when they
+    carry an `Origin` that isn't the request's own `Host` (scheme aside), so only pages the engine served can use
+    or change the sign-in. A host name is fine, the hub's tailnet name included: a page on another name that
+    resolves to the engine (DNS rebinding) gets no cookie from the browser, and signing in needs the token.
+  - **Sessions are stored** next to the token file, in `sessions` (owner-only like it): one line per session with
+    the SHA-256 of its secret, the digest of the token it was signed in with, and its creation and expiry times.
+    An engine restart keeps browsers signed in. At most 64 sessions are kept; a new sign-in drops expired and
+    revoked ones first, then the oldest. Engines that share a token file share the sessions file.
+  - **Ending a session:** signing out ends it at once; so does revoking the token it was signed in with
+    (`praetoriumd token revoke`), with no restart. An event stream ends within about a second of its credential
+    going (a revoked token, or an ended or expired session), whether it was opened with the cookie or the token.
 - **Identity:**
   - `X-Praetorium-Agent`, `X-Praetorium-Role` and `X-Praetorium-Session` headers;
   - the CLI fills them from the environment;
@@ -141,9 +188,9 @@ praetoriumd sync resume --vault PATH          # lift a halt after a conflict (se
   |---|---|---|
   | 400 | `usage` | a bad parameter, body or query (including JSON nested too deep to parse); a missing section or block |
   | 400 | `ambiguous` | the note reference matches several notes (`candidates` lists them) |
-  | 401 | `unauthorized` | no token, or one not in the token file |
-  | 403 | `forbidden` | `/mcp` only: an `Origin` header naming a page that isn't on this machine or the tailnet ([MCP](mcp.md)) |
-  | 404 | `not_found` | no such note, stored version or endpoint |
+  | 401 | `unauthorized` | no token, or one not in the token file; the sign-in cookie on a write, a lease or `/mcp`; a sign-in with a token that isn't valid |
+  | 403 | `forbidden` | `/mcp`: an `Origin` header naming a page that isn't on this machine or the tailnet ([MCP](mcp.md)); a request the sign-in cookie opens, or `POST`/`DELETE /session`, with an `Origin` that isn't the request's `Host` |
+  | 404 | `not_found` | no such note, stored version, endpoint or UI file (see the hub UI) |
   | 405 | `method_not_allowed` | the path exists for another method |
   | 408 | `request_timeout` | the body didn't arrive in time (see Limits); the connection is closed |
   | 409 | `refused` | a write refused by the schema, a hash that doesn't match (`if_match`), a lease request refused (bad TTL, over the cap, not the holder, lapsed), a name another note has (P2: `path`, `shared_with`, `links`: [{`note`, `line`, `target`, `dest`, `change`}], where `note` is the note the link is written in and `dest` the note it reaches now; `moved_from` when the note being moved already has the name; see [CLI](cli.md#shared-names)) |
@@ -174,7 +221,7 @@ praetoriumd sync resume --vault PATH          # lift a halt after a conflict (se
 | `GET /versions/{note}` | `limit` | `{note, versions: [{seq, ts, op, hash, parent, agent, session, review, path}]}` |
 | `GET /versions/{note}/{hash}` | | `{note, hash, text}`: the note's text at that version |
 | `GET /leases` | `note` | `{leases: [...], waiting: [...]}`; a lease's `token` appears only for its holder |
-| `GET /health` | | `{version, pid, started, listening, waiting, git_sync}`: the engine itself. `listening` and `waiting` are URLs; `waiting` holds the listen addresses this machine doesn't have yet (see "Listening") |
+| `GET /health` | | `{version, vault, pid, started, listening, waiting, git_sync}`: the engine itself; `vault` is the vault folder's name (the UI's breadcrumb starts with it). `listening` and `waiting` are URLs; `waiting` holds the listen addresses this machine doesn't have yet (see "Listening") |
 | `GET /sync` | | `{enabled: false}` without `--git-sync`; else `{enabled: true, branch, remote, upstream, pull_every, commit_every, halted, last_commit, last_push, last}`: `halted` is `null` or the conflict sync is halted on (`files`, `remote`, `local`, `since`), and `last` holds the latest `outcome` and `ts` of each of `pull`, `commit` and `push` ([git sync](sync.md)) |
 | `GET /events` | `agent`, `note`, `kind`, `since` (ISO time), `limit` | `{events: [...]}`, newest first, each with its `seq`. With `Accept: text/event-stream`, a live stream instead, filtered by `agent` and `note`, resumable with `Last-Event-ID` (or `last_id=<seq>` in the query, for clients that can't set headers) or `since` (see [events](events.md), "Streaming") |
 

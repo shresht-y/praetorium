@@ -1,0 +1,91 @@
+/* Design tokens: the dark theme from the concept art (docs/design/concept/). Every color, size and font the UI
+   uses comes from here, so a light theme (issue #32) is a second set of these values, nothing more.
+   A test (tokens.test.ts) checks that every var(--…) used in the styles is defined in this file. */
+
+@font-face {
+  font-family: "Inter Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("@fontsource-variable/inter/files/inter-latin-wght-normal.woff2") format("woff2-variations");
+}
+
+@font-face {
+  font-family: "JetBrains Mono Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 800;
+  src: url("@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2")
+    format("woff2-variations");
+}
+
+:root {
+  color-scheme: dark;
+
+  /* surfaces, darkest first */
+  --color-bg-rail: #0c0b0e;
+  --color-bg: #121115;
+  --color-bg-raised: #19181d;
+  --color-bg-hover: #222027;
+  --color-bg-selected: #2b2637;
+
+  /* lines */
+  --color-border: #2a2830;
+  --color-border-strong: #3d3a46;
+
+  /* text */
+  --color-text: #ece9f2;
+  --color-text-muted: #a29eae;
+  --color-text-faint: #6f6b79;
+
+  /* the purple accent: the active rail item, primary buttons, links, the current crumb */
+  --color-accent: #b9a3f5;
+  --color-accent-hover: #c9b8f8;
+  --color-on-accent: #17131f;
+  --color-link: #c4a8ff;
+  --color-focus: #d4c4ff;
+
+  /* presence (docs/events.md, "Presence"): the graph's rings, agents' states */
+  --color-reading: #8fd6a8;
+  --color-editing: #f0b440;
+  --color-waiting: #b9a3f5;
+  --color-idle: #6f6b79;
+
+  /* status */
+  --color-ok: #8fd6a8;
+  --color-warn: #f0b440;
+  --color-error: #f07a7a;
+
+  /* type */
+  --font-sans: "Inter Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono Variable", "Cascadia Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-md: 15px;
+  --text-lg: 18px;
+  --text-xl: 24px;
+  --text-2xl: 34px;
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-bold: 700;
+  --leading: 1.5;
+
+  /* spacing, a 4 px grid */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+
+  /* the shell's frame */
+  --rail-width: 64px;
+  --rail-item: 44px;
+  --topbar-height: 48px;
+  --tabbar-height: 56px;
+}

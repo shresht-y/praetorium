@@ -8,9 +8,14 @@
   without them it is a guest.
 - **Access.** Every request needs `Authorization: Bearer <token>`, checked against the token file (`tokens.py`)
   before its body is read. The engine listens on loopback and Tailscale addresses only (`check_listen`).
+- **The hub UI** (Task 3a). `/app/` serves the built UI from the package's `ui_dist` folder, without a token: it
+  holds no data, and the page signs in before it reads anything. `/` redirects there; the API keeps its paths.
+- **Browser sign-in** (Task 3a). `POST /session` trades the token for a cookie (sessions.py). The cookie opens GETs
+  from the engine's own pages (an `Origin` must match the `Host`), never a write, a lease or `/mcp`.
 - **Holding a worker.** A request's line and headers must arrive within `IDLE_TIMEOUT_S`, and its body within a
   deadline scaled to its size, however slowly the bytes trickle in (`_Deadline`); one tailnet address holds at
-  most `MAX_PER_PEER` workers at once. So nobody can keep the pool busy without a token.
+  most `MAX_PER_PEER` workers at once. So nobody can keep the pool busy without a token. A worker waiting for a
+  kept-alive connection's next request gives up when the engine stops, so an open browser tab can't hold up a stop.
 - **MCP.** `POST /mcp` is MCP's streamable HTTP transport over the same tools as `praetorium mcp` (mcp.py), with the
   same token, identity headers and limits; every answer is one JSON body (no event streams, no sessions).
 - **Git sync.** With `--git-sync`, a `SyncLoop` thread (sync.py) commits, pushes and pulls the vault on timers, and
@@ -59,6 +64,7 @@ from praetorium.private import open_warning
 from praetorium.running import STOP_POLL_S, STOP_WAIT_S, Claim, describe, engine_info, request_stop, running
 from praetorium.schema import schema_stamp
 from praetorium.search import UNITS
+from praetorium.sessions import COOKIE, SESSION_S, SessionStore
 from praetorium.stream import MAX_STREAMS, PAGE, Broadcaster, StreamsFull, Subscription
 from praetorium.sync import COMMIT_EVERY_S, MAX_EVERY_S, MIN_EVERY_S, PULL_EVERY_S, Sync, SyncError, SyncLoop
 from praetorium.tokens import TokenStore, default_path
@@ -70,14 +76,44 @@ MAX_CONNECTIONS = 64  # worker threads, and so connections served at once; beyon
 MAX_BODY = 1_000_000  # bytes in a request body
 DRAIN_LIMIT = 8 * MAX_BODY  # a larger body is not read at all: the connection is closed on it
 IDLE_TIMEOUT_S = 15.0  # a request's line and headers must have arrived this long after the worker began waiting
+IDLE_POLL_S = 0.2  # how often a worker waiting for a kept-alive connection's next request checks for a stop
 BODY_FLOOR_S = 10.0  # a body gets at least this long to arrive once its headers have
 BODY_RATE = 16_384  # bytes a second: a larger body gets longer, at this rate
 MAX_PER_PEER = 16  # connections served at once for one tailnet address; loopback shares the whole pool
 UNAUTH_DRAIN = 65_536  # bytes of a body read out (and discarded) to answer 401; a larger one closes the connection
+SIGNIN_MAX = 4096  # bytes in a sign-in body (`POST /session`), read before any credential is known
 LINGER_S = 2.0  # a refused connection is kept open this long at most, to read out the client's request
 MAX_LINGERING = 256  # refused connections kept open at once; beyond it they are closed straight after the 503
 LATE_BIND_S = 2.0  # how often a listen address this machine doesn't have yet is tried again
 HEARTBEAT_S = 10.0  # an idle event stream sends a comment this often, so proxies and clients keep it open
+CREDENTIAL_CHECK_S = 1.0  # an event stream checks this often that its token or sign-in still holds
+UI_DIST = Path(__file__).parent / "ui_dist"  # the built hub UI (ui/ builds it; committed, so installs need no Node)
+UNSAFE_IN_NAME = frozenset("/\\:\x00")  # in a UI path segment: separators, a drive, NUL
+UI_ASSETS = "assets"  # Vite's folder of content-hashed files: cached for good, and never answered with the page
+# File types by extension, fixed here: `mimetypes` reads the Windows registry, which can map `.js` to text/plain
+CONTENT_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".mjs": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json",
+    ".map": "application/json",
+    ".webmanifest": "application/manifest+json",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".ico": "image/x-icon",
+    ".woff2": "font/woff2",
+    ".woff": "font/woff",
+    ".txt": "text/plain; charset=utf-8",
+    ".wasm": "application/wasm",
+}
+# The page may load only what the engine serves. Styles allow inline ones (the pane library sets them); scripts don't.
+UI_CSP = (
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+    "font-src 'self'; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; "
+    "frame-ancestors 'none'; form-action 'self'"
+)
 # Where the engine may listen: this machine, and the tailnet (Tailscale's CGNAT range and its IPv6 prefix).
 ALLOWED_NETS = (
     ipaddress.ip_network("127.0.0.0/8"),
@@ -155,6 +191,19 @@ def origin_allowed(origin: str) -> bool:
     except ValueError:
         return False
     return any(addr in net for net in ALLOWED_NETS)
+
+
+def same_origin(origin: str, host: str) -> bool:
+    """Whether a browser page at `origin` is the page the engine served at `host` (the request's `Host`): the check
+    on everything the sign-in cookie opens. A host name is fine here, the hub's tailnet name included: a page on
+    another name that resolves to the engine (DNS rebinding) gets no cookie from the browser, and signing in needs
+    the token."""
+    parts = urlsplit(origin)
+    return parts.scheme in ("http", "https") and bool(host) and parts.netloc.lower() == host.strip().lower()
+
+
+def _iso(when: datetime | None) -> str | None:
+    return None if when is None else when.isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
 # --- error mapping ---------------------------------------------------------------------------------------------
@@ -473,9 +522,12 @@ class Engine:
         git_sync: bool = False,
         pull_every: float = PULL_EVERY_S,
         commit_every: float = COMMIT_EVERY_S,
+        ui_dir: Path = UI_DIST,
     ):
         self.vault = vault
+        self.ui_dir = ui_dir
         self.tokens = tokens
+        self.sessions = SessionStore(tokens.path.with_name("sessions"), tokens)  # browser sign-ins, next to the tokens
         self.quiet = quiet
         # checked first, before anything is opened: asked to sync a repository unfit for it, the engine refuses
         # to start (SyncError)
@@ -503,6 +555,7 @@ class Engine:
         """`GET /health`: the engine itself, for a client or a person checking it came up."""
         return {
             "version": __version__,
+            "vault": self.vault.resolve().name,
             "pid": os.getpid(),
             "started": self.started,
             **self.addresses(),
@@ -571,11 +624,17 @@ class Engine:
 class _Deadline(io.RawIOBase):
     """The reading end of a connection, with a deadline. Each read waits only for the time left until `until`, so a
     client trickling a byte at a time can't keep a request open past it (a socket timeout alone applies per read,
-    and every byte restarts it)."""
+    and every byte restarts it).
 
-    def __init__(self, sock: socket, timeout: float):
+    While `idle` (no byte of the next request yet: a kept-alive connection between requests), the wait also ends
+    once `stopping` is set, as if the client had closed. A browser polls more often than the idle timeout, so its
+    worker would otherwise hold up the engine's stop for as long as the page stays open."""
+
+    def __init__(self, sock: socket, timeout: float, stopping: threading.Event | None = None):
         self.sock, self.timeout = sock, timeout  # `timeout`: the socket's own, put back after each read (for writes)
         self.until = time.monotonic() + timeout
+        self.stopping = stopping
+        self.idle = False
 
     def readable(self) -> bool:
         return True
@@ -584,8 +643,21 @@ class _Deadline(io.RawIOBase):
         left = self.until - time.monotonic()
         if left <= 0:
             raise TimeoutError("the request took too long to arrive")
-        self.sock.settimeout(left)
         try:
+            while self.idle and self.stopping is not None:
+                if self.stopping.is_set():
+                    return 0  # read as the client closing: the worker finishes
+                left = self.until - time.monotonic()
+                if left <= 0:
+                    raise TimeoutError("the request took too long to arrive")
+                self.sock.settimeout(min(left, IDLE_POLL_S))
+                try:
+                    got = self.sock.recv_into(buffer)
+                except TimeoutError:
+                    continue
+                self.idle = False  # the request has begun: it is read to the end and answered, stopping or not
+                return got
+            self.sock.settimeout(left)
             return self.sock.recv_into(buffer)
         finally:
             with suppress(OSError):
@@ -791,11 +863,12 @@ class Handler(BaseHTTPRequestHandler):
     def setup(self) -> None:
         super().setup()
         self.rfile.close()  # the plain reader `setup` made; reads go through the deadline instead
-        self._reader = _Deadline(self.connection, self.timeout)
+        self._reader = _Deadline(self.connection, self.timeout, self.server.engine.stopping)
         self.rfile = io.BufferedReader(self._reader)
 
     def handle_one_request(self) -> None:
         self._reader.until = time.monotonic() + self.timeout  # for the request line and headers, idle time included
+        self._reader.idle = True  # until the request's first byte: a stopping engine ends the wait
         super().handle_one_request()  # a deadline passed while reading them closes the connection
 
     def _length(self) -> int | None:
@@ -873,11 +946,127 @@ class Handler(BaseHTTPRequestHandler):
             values[key] = value
         return checked(make(values["agent"], values["role"], values["session"]))
 
-    def _authorize(self) -> None:
-        scheme, _, token = (self.headers.get("Authorization") or "").partition(" ")
-        if scheme.lower() != "bearer" or self.server.engine.tokens.check(token.strip()) is None:
+    def _cookie(self) -> str:
+        """The sign-in cookie's secret, or "" without one. Split by hand rather than with `http.cookies`, which stops
+        at the first pair it can't parse: on `localhost` the browser also sends other local servers' cookies, and
+        one odd value from them mustn't hide ours."""
+        for pair in (self.headers.get("Cookie") or "").split(";"):
+            name, _, value = pair.strip().partition("=")
+            if name == COOKIE and value:
+                return value.strip()
+        return ""
+
+    def _check_origin(self) -> None:
+        """Refuse a browser page on another origin (`Origin` that isn't this request's `Host`). Without an `Origin`
+        (a same-origin GET, or a client that isn't a browser) there is nothing to check."""
+        if (origin := self.headers.get("Origin")) is not None and not same_origin(origin, self.headers.get("Host", "")):
             self._skip_body(UNAUTH_DRAIN)
-            raise HttpError(401, "unauthorized", "Send Authorization: Bearer <token> (PRAETORIUM_TOKEN).")
+            raise HttpError(403, "forbidden", "The engine answers its own pages only (Origin isn't this host).")
+
+    def _authorize(self, method: str, parts: list[str]) -> Callable[[], bool]:
+        """Check the request's credential before its body is read. Returns a check that the credential still holds,
+        which a long event stream asks once a second (a revoked token or an ended session ends it).
+
+        The bearer token opens everything. Without an `Authorization` header, the sign-in cookie opens GETs (reads,
+        the event stream, `/health`, `/sync`) from the engine's own pages, never a write, a lease or `/mcp`."""
+        engine = self.server.engine
+        header = self.headers.get("Authorization")
+        if header is not None:
+            scheme, _, token = header.partition(" ")
+            token = token.strip()
+            if scheme.lower() == "bearer" and engine.tokens.check(token) is not None:
+                return lambda: engine.tokens.check(token) is not None
+        elif (secret := self._cookie()) and engine.sessions.check(secret) is not None:
+            if method == "GET" and parts != ["mcp"]:
+                self._check_origin()
+                return lambda: engine.sessions.check(secret) is not None
+            self._skip_body(UNAUTH_DRAIN)
+            raise HttpError(
+                401,
+                "unauthorized",
+                "The browser sign-in is good for reads and the event stream only: writes, leases and /mcp need "
+                "Authorization: Bearer <token>.",
+            )
+        self._skip_body(UNAUTH_DRAIN)
+        raise HttpError(401, "unauthorized", "Send Authorization: Bearer <token> (PRAETORIUM_TOKEN).")
+
+    def _ui(self, method: str, parts: list[str]) -> int:
+        """Serve the hub UI: `/` and `/app` redirect to `/app/`; `/app/<path>` is the file at that path in `ui_dir`,
+        else the page (`index.html`), whose router shows the screen the path names. A missing file under `assets/`
+        is a 404, never the page: a browser would otherwise run HTML as a script. Returns the status."""
+        if method != "GET":
+            self._skip_body(UNAUTH_DRAIN)
+            raise HttpError(405, "method_not_allowed", f"{method} isn't allowed on the UI's paths; it takes GET.")
+        if parts in ([], ["app"]) and not self.path.startswith("/app/"):
+            self.send_response(302)
+            self.send_header("Location", "/app/")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return 302
+        root = self.server.engine.ui_dir.resolve()
+        rest = parts[1:]
+        # each segment as one plain name: `..`, a separator smuggled in encoded, a drive or a hidden file is refused
+        plain = all(p not in (".", "..") and not p.startswith(".") and not set(p) & UNSAFE_IN_NAME for p in rest)
+        if not plain:
+            raise HttpError(404, "not_found", "No such file in the UI.")
+        path = root.joinpath(*rest).resolve() if rest else root / "index.html"
+        if not (path.is_relative_to(root) and path.is_file()):
+            if rest and rest[0] == UI_ASSETS:
+                raise HttpError(404, "not_found", "No such file in the UI.")
+            path = root / "index.html"  # a screen's path: the page routes it
+            if not path.is_file():
+                raise HttpError(404, "not_found", f"The UI isn't built: no index.html in {root}.")
+        try:
+            data = path.read_bytes()
+        except OSError:
+            raise HttpError(404, "not_found", "No such file in the UI.") from None
+        cached = rest[:1] == [UI_ASSETS] and path.parent != root  # content-hashed: the name changes with the file
+        is_page = path.suffix == ".html"
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", CONTENT_TYPES.get(path.suffix.lower(), "application/octet-stream"))
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "public, max-age=31536000, immutable" if cached else "no-cache")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            if is_page:
+                self.send_header("Content-Security-Policy", UI_CSP)
+                self.send_header("X-Frame-Options", "DENY")
+            self.end_headers()
+            self.wfile.write(data)
+        except OSError:
+            self.close_connection = True  # the client went away
+        return 200
+
+    def _session(self, method: str) -> tuple[int, dict, dict[str, str]]:
+        """`/session`: sign a browser in (POST, with the token), say whether it is (GET), or sign it out (DELETE).
+        Returns the status, the payload and the headers to add (`Set-Cookie`)."""
+        engine = self.server.engine
+        if method == "GET":
+            session = engine.sessions.check(self._cookie())
+            expires = None if session is None else datetime.fromtimestamp(session.expires, UTC)
+            return 200, {"signed_in": session is not None, "expires": _iso(expires)}, {}
+        self._check_origin()  # before the body: a page elsewhere can neither sign in nor sign out here
+        if method == "DELETE":
+            self._skip_body(UNAUTH_DRAIN)
+            if secret := self._cookie():
+                engine.sessions.end(secret)
+            cleared = f"{COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict"
+            return 200, {"signed_in": False, "expires": None}, {"Set-Cookie": cleared}
+        size = self._length()
+        if size is None or size > SIGNIN_MAX:
+            self._skip_body(UNAUTH_DRAIN)
+            raise HttpError(
+                413, "too_large", f"A sign-in body is at most {SIGNIN_MAX} bytes: a JSON object holding `token`."
+            )
+        token = self._body().get("token")
+        entry = engine.tokens.check(token) if isinstance(token, str) else None
+        if entry is None:
+            raise HttpError(401, "unauthorized", "That isn't a valid token. Send the token as `token` in a JSON body.")
+        secret, session = engine.sessions.start(entry)
+        cookie = f"{COOKIE}={secret}; Path=/; Max-Age={SESSION_S}; HttpOnly; SameSite=Strict"
+        expires = datetime.fromtimestamp(session.expires, UTC)
+        return 201, {"signed_in": True, "expires": _iso(expires)}, {"Set-Cookie": cookie}
 
     def _dispatch(self, method: str) -> None:
         engine = self.server.engine
@@ -887,7 +1076,17 @@ class Handler(BaseHTTPRequestHandler):
         who = {"agent": "-"}
         status = 500
         try:
-            self._authorize()  # before the body: without a token nothing is parsed, and little is read (audit 2d L1)
+            if not parts or parts[0] == "app":  # the hub UI: static files, served before any credential
+                status = self._ui(method, parts)
+                engine.log(f"{method} {shown} {status} -")
+                return
+            if parts == ["session"]:  # signing in is how a browser gets a credential: it can't need one
+                status, payload, extra = self._session(method)
+                self._send(status, payload, extra)
+                engine.log(f"{method} {shown} {status} -")
+                return
+            # before the body: without a credential nothing is parsed, and little is read (audit 2d L1)
+            allowed = self._authorize(method, parts)
             if parts == ["mcp"]:
                 status, who, detail = self._mcp(method)
                 engine.log(f"{method} {shown} {status} {who['agent']}{detail}")
@@ -906,7 +1105,7 @@ class Handler(BaseHTTPRequestHandler):
             request = Request(method, parts, query, body)
             if handler is r_events and "text/event-stream" in (self.headers.get("Accept") or ""):
                 with acting_as(who):
-                    sent = self._stream(request)
+                    sent = self._stream(request, allowed)
                 engine.log(f"{method} {shown} 200 {who['agent']} (stream, {sent} events)")
                 return
             with acting_as(who), cancellable(self._client_gone):
@@ -957,13 +1156,15 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             self.close_connection = True
 
-    def _send(self, status: int, payload: dict) -> None:
+    def _send(self, status: int, payload: dict, headers: dict[str, str] | None = None) -> None:
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         try:
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
+            for name, value in (headers or {}).items():
+                self.send_header(name, value)
             if status == 503:
                 self.send_header("Retry-After", "1")
             if self.close_connection:
@@ -989,7 +1190,7 @@ class Handler(BaseHTTPRequestHandler):
             return True
 
     # --- the event stream ------------------------------------------------------------------------------------
-    def _stream(self, r: Request) -> int:
+    def _stream(self, r: Request, allowed: Callable[[], bool]) -> int:
         """Serve `GET /events` as server-sent events until the client leaves or the engine stops. Returns how many
         events were sent. With `Last-Event-ID` (or `since`), stored events are replayed first, then live ones,
         with no gap and no repeat: the subscription marks where the replay must stop."""
@@ -1020,7 +1221,7 @@ class Handler(BaseHTTPRequestHandler):
             else:  # a fresh stream starts now, however far the broadcaster has got
                 with History(engine.vault) as history:
                     cursor = history.last_seq()
-            sent += self._live(sub, cursor)
+            sent += self._live(sub, cursor, allowed)
         except OSError:
             pass  # the client went away
         finally:
@@ -1045,11 +1246,16 @@ class Handler(BaseHTTPRequestHandler):
                 if len(page) < PAGE:
                     return sent, cursor
 
-    def _live(self, sub: Subscription, cursor: int) -> int:
+    def _live(self, sub: Subscription, cursor: int, allowed: Callable[[], bool]) -> int:
         """Send queued events after `cursor` (the broadcaster may be behind the database: anything the client already
-        has, from the replay or from before it connected, is skipped)."""
-        engine, sent, beat = self.server.engine, 0, time.monotonic()
+        has, from the replay or from before it connected, is skipped). The stream ends within about a second of its
+        credential going (a revoked token, a signed-out or expired session)."""
+        engine, sent, beat, checked = self.server.engine, 0, time.monotonic(), time.monotonic()
         while not (sub.overflowed or sub.closed or engine.stopping.is_set()):
+            if time.monotonic() - checked >= CREDENTIAL_CHECK_S:
+                if not allowed():
+                    break
+                checked = time.monotonic()
             try:
                 event = sub.events.get(timeout=1.0)
             except queue.Empty:

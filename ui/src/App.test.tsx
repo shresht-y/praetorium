@@ -1,0 +1,218 @@
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, test, vi } from "vitest";
+import { App } from "./App.tsx";
+import { STATUS_EVERY_MS } from "./hooks.ts";
+import { LAYOUT_KEY } from "./layout.ts";
+import { fakeEngine } from "./test/fakeEngine.ts";
+import { FakeEventSource, vaultEvent } from "./test/fakeEventSource.ts";
+import { media } from "./test/setup.ts";
+
+describe("signing in", () => {
+  test("the token opens the shell; a wrong one says so", async () => {
+    const engine = fakeEngine(false);
+    const user = userEvent.setup();
+    render(<App />);
+    const field = await screen.findByLabelText("Token");
+    const button = screen.getByRole("button", { name: "Sign in" });
+    expect(button).toHaveProperty("disabled", true); // nothing typed yet
+
+    await user.type(field, "prae_wrong");
+    await user.click(button);
+    expect(await screen.findByRole("alert")).toHaveProperty("textContent", "That token isn't valid.");
+
+    await user.clear(field);
+    await user.type(field, ` ${engine.token} `); // pasted with spaces around it
+    await user.click(button);
+    expect(await screen.findByText("devVault")).toBeDefined(); // the breadcrumb starts with the vault's name
+    expect(engine.calls).toContain("POST /session");
+  });
+
+  test("an engine that can't be reached is said, and asked again", async () => {
+    fakeEngine(true);
+    const failing = vi.fn(() => Promise.reject(new TypeError("Failed to fetch")));
+    const working = globalThis.fetch;
+    vi.stubGlobal("fetch", failing);
+    const user = userEvent.setup();
+    render(<App />);
+    expect(await screen.findByText("Can't reach the engine.")).toBeDefined();
+    vi.stubGlobal("fetch", working);
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("devVault")).toBeDefined();
+  });
+});
+
+describe("the shell", () => {
+  test("shows where you are, the engine's state and the rail", async () => {
+    fakeEngine(true);
+    history.replaceState(null, "", "/app/search");
+    render(<App />);
+    const crumbs = await screen.findByRole("navigation", { name: "Breadcrumb" });
+    await waitFor(() => {
+      expect(crumbs.textContent).toBe("devVaultSearch");
+    });
+    expect(screen.getByText("Engine 0.0.1")).toBeDefined();
+    expect(screen.getByText("Git sync off")).toBeDefined();
+    const rail = screen.getByRole("navigation", { name: "Screens" });
+    expect(within(rail).getByRole("button", { name: "Search" }).getAttribute("aria-current")).toBe("page");
+    const inbox = within(rail).getByRole("button", { name: "Inbox (Phase 4)" });
+    expect(inbox).toHaveProperty("disabled", true);
+    expect(document.title).toBe("Search · devVault");
+  });
+
+  test("the rail changes the screen and the URL; Back goes back", async () => {
+    fakeEngine(true);
+    const user = userEvent.setup();
+    render(<App />);
+    const rail = await screen.findByRole("navigation", { name: "Screens" });
+    await user.click(within(rail).getByRole("button", { name: "Activity log" }));
+    expect(location.pathname).toBe("/app/activity");
+    expect(screen.getByRole("navigation", { name: "Breadcrumb" }).textContent).toBe("devVaultActivity log");
+    act(() => {
+      history.back();
+    });
+    await waitFor(() => {
+      expect(location.pathname).toBe("/app/");
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("navigation", { name: "Breadcrumb" }).textContent).toBe("devVaultLive graph");
+    });
+  });
+
+  test("opens screens as panes and remembers the layout", async () => {
+    fakeEngine(true);
+    const user = userEvent.setup();
+    render(<App />);
+    const rail = await screen.findByRole("navigation", { name: "Screens" });
+    await user.click(within(rail).getByRole("button", { name: "Notes" }));
+    await waitFor(() => {
+      const saved = JSON.parse(localStorage.getItem(LAYOUT_KEY) ?? "{}") as { panels?: Record<string, unknown> };
+      expect(Object.keys(saved.panels ?? {}).sort()).toEqual(["graph", "notes"]);
+    });
+  });
+
+  test("signing out ends the session and shows the sign-in screen", async () => {
+    const engine = fakeEngine(true);
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Sign out" }));
+    expect(await screen.findByLabelText("Token")).toBeDefined();
+    expect(engine.calls).toContain("DELETE /session");
+    expect(engine.signedIn).toBe(false);
+  });
+
+  test("a session that ends elsewhere brings the sign-in screen back at the next status check", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const engine = fakeEngine(true);
+      render(<App />);
+      expect(await screen.findByText("Engine 0.0.1")).toBeDefined();
+      engine.signedIn = false; // revoked on the hub, say
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(STATUS_EVERY_MS);
+      });
+      expect(await screen.findByLabelText("Token")).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("an engine that stops answering is shown as unreachable", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const engine = fakeEngine(true);
+      render(<App />);
+      expect(await screen.findByText("Engine 0.0.1")).toBeDefined();
+      engine.health = "network-error";
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(STATUS_EVERY_MS);
+      });
+      expect(await screen.findByText("Engine unreachable")).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("on a phone", () => {
+  test("the screens stack, with a tab bar instead of the rail and no panes", async () => {
+    media.phone = true;
+    fakeEngine(true);
+    const user = userEvent.setup();
+    const { container } = render(<App />);
+    const tabs = await screen.findByRole("navigation", { name: "Screens" });
+    expect(tabs.className).toBe("tabbar");
+    expect(container.querySelector(".dock")).toBeNull();
+    expect(screen.getByRole("heading", { name: "Live graph" })).toBeDefined();
+    await user.click(within(tabs).getByRole("button", { name: "Agents" }));
+    expect(screen.getByRole("heading", { name: "Agents" })).toBeDefined();
+    expect(location.pathname).toBe("/app/agents");
+  });
+});
+
+describe("the event stream", () => {
+  test("the activity screen shows who is doing what, and the feed as it comes", async () => {
+    const engine = fakeEngine(true);
+    engine.events = [vaultEvent(2, "ada", "append", { ageS: 5, section: "Gotchas" }), vaultEvent(1, "bo", "search", { ageS: 8 })];
+    history.replaceState(null, "", "/app/activity");
+    render(<App />);
+    const agents = await screen.findByRole("region", { name: "Agents now" });
+    await waitFor(() => {
+      expect(within(agents).getAllByRole("listitem").map((row) => row.textContent)).toEqual([
+        "adaeditingKnowledge/SQLite.md › Gotchas",
+        "boreadingKnowledge/SQLite.md",
+      ]);
+    });
+    expect(screen.getByText("Connecting …")).toBeDefined();
+
+    const source = FakeEventSource.latest();
+    expect(source.url).toBe("/events?last_id=2");
+    act(() => {
+      source.open();
+      source.send(vaultEvent(3, "bo", "lease", { note: "Projects/Hub.md" }));
+    });
+    expect(screen.getByTitle("The live event stream").textContent).toBe("Live");
+    const feed = screen.getByRole("list", { name: "Events, newest first" });
+    const first = within(feed).getAllByRole("listitem")[0];
+    expect(first?.textContent).toMatch(/^\d\d:\d\d:\d\d\s*boleaseProjects\/Hub\.md$/);
+    expect(within(agents).getAllByRole("listitem")[0]?.textContent).toBe("boeditingProjects/Hub.md");
+
+    act(() => {
+      source.drop();
+    });
+    expect(screen.getByText("Reconnecting …")).toBeDefined();
+  });
+
+  test("agents turn idle as time passes", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const engine = fakeEngine(true);
+      engine.events = [vaultEvent(1, "ada", "append")];
+      history.replaceState(null, "", "/app/activity");
+      render(<App />);
+      const agents = await screen.findByRole("region", { name: "Agents now" });
+      expect(await within(agents).findByText("editing")).toBeDefined();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(21_000);
+      });
+      expect(within(agents).getByText("idle")).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a stream refused because the session ended brings the sign-in screen back", async () => {
+    const engine = fakeEngine(true);
+    render(<App />);
+    expect(await screen.findByText("devVault")).toBeDefined();
+    await waitFor(() => {
+      expect(FakeEventSource.instances).toHaveLength(1);
+    });
+    engine.signedIn = false; // the token was revoked: the engine ended the stream, and the browser's retry got 401
+    act(() => {
+      FakeEventSource.latest().fail();
+    });
+    expect(await screen.findByLabelText("Token")).toBeDefined();
+    expect(FakeEventSource.latest().closed).toBe(true);
+  });
+});

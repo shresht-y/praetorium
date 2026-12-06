@@ -1,0 +1,33 @@
+{
+  "about": "Presence (docs/events.md, 'Presence'): an agent's state from its latest event, age seconds old. Run by the engine's tests (tests/test_api.py) and the UI's (ui/src/presence.test.ts), so both follow one rule.",
+  "window_s": 20,
+  "cases": [
+    { "kind": "search", "detail": {}, "age": 0, "state": "reading" },
+    { "kind": "read", "detail": { "tier": "summary" }, "age": 5, "state": "reading" },
+    { "kind": "neighbors", "detail": {}, "age": 5, "state": "reading" },
+    { "kind": "backlinks", "detail": {}, "age": 5, "state": "reading" },
+    { "kind": "refused", "detail": { "op": "append" }, "age": 5, "state": "reading" },
+    { "kind": "release", "detail": {}, "age": 5, "state": "reading" },
+    { "kind": "expire", "detail": {}, "age": 5, "state": "reading" },
+    { "kind": "migration", "detail": {}, "age": 5, "state": "reading" },
+    { "kind": "external_change", "detail": { "source": "watcher" }, "age": 5, "state": "reading" },
+    { "kind": "conflict", "detail": {}, "age": 5, "state": "reading" },
+    { "kind": "sync", "detail": { "action": "pull" }, "age": 5, "state": "reading" },
+    { "kind": "lease", "detail": { "scope": "Knowledge/SQLite.md" }, "age": 5, "state": "editing" },
+    { "kind": "append", "detail": {}, "age": 5, "state": "editing" },
+    { "kind": "supersede", "detail": {}, "age": 5, "state": "editing" },
+    { "kind": "set-props", "detail": {}, "age": 5, "state": "editing" },
+    { "kind": "write", "detail": {}, "age": 5, "state": "editing" },
+    { "kind": "create", "detail": {}, "age": 5, "state": "editing" },
+    { "kind": "draft", "detail": {}, "age": 5, "state": "editing" },
+    { "kind": "rename", "detail": {}, "age": 5, "state": "editing" },
+    { "kind": "wait", "detail": { "scope": "Knowledge/SQLite.md", "queue_position": 1 }, "age": 5, "state": "waiting" },
+    { "kind": "wait", "detail": { "scope": "Knowledge/SQLite.md", "waited": 10 }, "age": 5, "state": "waiting" },
+    { "kind": "wait", "detail": { "scope": "Knowledge/SQLite.md", "outcome": "in" }, "age": 5, "state": "reading" },
+    { "kind": "wait", "detail": { "scope": "Knowledge/SQLite.md", "outcome": "timeout" }, "age": 5, "state": "reading" },
+    { "kind": "append", "detail": {}, "age": 20, "state": "editing" },
+    { "kind": "append", "detail": {}, "age": 20.001, "state": "idle" },
+    { "kind": "wait", "detail": { "scope": "Knowledge/SQLite.md" }, "age": 25, "state": "idle" },
+    { "kind": "search", "detail": {}, "age": 3599, "state": "idle" }
+  ]
+}

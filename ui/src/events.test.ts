@@ -1,0 +1,195 @@
+import { afterEach, beforeEach, describe, expect, type Mock, test, vi } from "vitest";
+import { BACKLOG, EventClient, FEED_SIZE, RETRY_MS } from "./events.ts";
+
+const [FIRST_WAIT, SECOND_WAIT] = RETRY_MS as [number, number];
+import { type FakeEngine, fakeEngine } from "./test/fakeEngine.ts";
+import { FakeEventSource, vaultEvent } from "./test/fakeEventSource.ts";
+
+let engine: FakeEngine;
+let signedOut: Mock<() => void>;
+let client: EventClient;
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+  engine = fakeEngine(true);
+  signedOut = vi.fn<() => void>();
+  client = new EventClient();
+});
+
+afterEach(() => {
+  client.stop();
+  vi.useRealTimers();
+});
+
+const settle = () => vi.advanceTimersByTimeAsync(0);
+const seqs = () => client.getSnapshot().events.map((e) => e.seq);
+
+describe("starting", () => {
+  test("the latest events, then the stream from the newest of them", async () => {
+    engine.events = [vaultEvent(3, "ada", "append"), vaultEvent(2, "bo", "read"), vaultEvent(1, "ada", "search")];
+    client.start(signedOut);
+    expect(client.getSnapshot().connection).toBe("connecting");
+    await settle();
+    expect(engine.calls).toContain(`GET /events?limit=${String(BACKLOG)}`);
+    expect(seqs()).toEqual([3, 2, 1]);
+    const source = FakeEventSource.latest();
+    expect(source.url).toBe("/events?last_id=3");
+    source.open();
+    expect(client.getSnapshot().connection).toBe("live");
+    source.send(vaultEvent(4, "cy", "lease"));
+    expect(seqs()).toEqual([4, 3, 2, 1]);
+  });
+
+  test("an empty vault streams from the start", async () => {
+    client.start(signedOut);
+    await settle();
+    expect(FakeEventSource.latest().url).toBe("/events?last_id=0");
+  });
+
+  test("agents seen earlier in the hour come from GET /agents", async () => {
+    const ts = new Date(Date.now() - 600_000).toISOString();
+    engine.agents = [{ agent: "dee", role: "dev", session: "s", state: "idle", kind: "read", note: null, section: null, ts }];
+    client.start(signedOut);
+    await settle();
+    expect([...client.getSnapshot().sightings.keys()]).toEqual(["dee"]);
+  });
+
+  test("a 401 at the start signs out", async () => {
+    engine.signedIn = false;
+    client.start(signedOut);
+    await settle();
+    expect(signedOut).toHaveBeenCalledOnce();
+    expect(client.getSnapshot().connection).toBe("signed-out");
+    expect(FakeEventSource.instances).toHaveLength(0);
+  });
+
+  test("an engine that can't be reached is asked again", async () => {
+    engine.events = "network-error";
+    client.start(signedOut);
+    await settle();
+    expect(client.getSnapshot().connection).toBe("reconnecting");
+    engine.events = [vaultEvent(7, "ada", "append")];
+    await vi.advanceTimersByTimeAsync(FIRST_WAIT);
+    expect(seqs()).toEqual([7]);
+    expect(FakeEventSource.latest().url).toBe("/events?last_id=7");
+  });
+});
+
+describe("the stream", () => {
+  test("shows each event once", async () => {
+    engine.events = [vaultEvent(2, "ada", "append")];
+    client.start(signedOut);
+    await settle();
+    const source = FakeEventSource.latest();
+    source.send(vaultEvent(2, "ada", "append"));
+    source.send(vaultEvent(1, "ada", "search"));
+    source.send(vaultEvent(3, "ada", "read"));
+    source.send(vaultEvent(3, "ada", "read"));
+    source.send("not json");
+    expect(seqs()).toEqual([3, 2]);
+  });
+
+  test(`keeps the newest ${String(FEED_SIZE)} events`, async () => {
+    client.start(signedOut);
+    await settle();
+    const source = FakeEventSource.latest();
+    for (let seq = 1; seq <= FEED_SIZE + 5; seq += 1) source.send(vaultEvent(seq, "ada", "read"));
+    expect(seqs()).toHaveLength(FEED_SIZE);
+    expect(seqs()[0]).toBe(FEED_SIZE + 5);
+  });
+
+  test("each agent's newest event is kept for presence", async () => {
+    client.start(signedOut);
+    await settle();
+    const source = FakeEventSource.latest();
+    source.send(vaultEvent(1, "ada", "lease"));
+    source.send(vaultEvent(2, "bo", "wait", { detail: { scope: "x" } }));
+    source.send(vaultEvent(3, "ada", "release"));
+    const { sightings } = client.getSnapshot();
+    expect(sightings.get("ada")?.active).toBe("reading");
+    expect(sightings.get("bo")?.active).toBe("waiting");
+  });
+
+  test("works out how far the browser's clock is from the engine's", async () => {
+    client.start(signedOut);
+    await settle();
+    const source = FakeEventSource.latest();
+    source.send(vaultEvent(1, "ada", "read", { ageS: 40 })); // a replay: late, or a clock 40 s fast
+    expect(client.getSnapshot().skewMs).toBe(40_000);
+    source.send(vaultEvent(2, "ada", "read", { ageS: 25 })); // live: the clock is 25 s fast
+    expect(client.getSnapshot().skewMs).toBe(25_000);
+    source.send(vaultEvent(3, "ada", "read", { ageS: 60 })); // a late one doesn't undo that
+    expect(client.getSnapshot().skewMs).toBe(25_000);
+  });
+});
+
+describe("losing the stream", () => {
+  test("the browser reconnecting by itself shows as reconnecting", async () => {
+    client.start(signedOut);
+    await settle();
+    const source = FakeEventSource.latest();
+    source.open();
+    source.drop();
+    expect(client.getSnapshot().connection).toBe("reconnecting");
+    source.open();
+    expect(client.getSnapshot().connection).toBe("live");
+    expect(FakeEventSource.instances).toHaveLength(1);
+  });
+
+  test("a stream refused because the session ended signs out", async () => {
+    client.start(signedOut);
+    await settle();
+    const source = FakeEventSource.latest();
+    source.open();
+    engine.signedIn = false;
+    source.fail();
+    await settle();
+    expect(signedOut).toHaveBeenCalledOnce();
+    expect(client.getSnapshot().connection).toBe("signed-out");
+    expect(source.closed).toBe(true);
+  });
+
+  test("a stream refused while still signed in (busy) is opened again from the last event", async () => {
+    client.start(signedOut);
+    await settle();
+    const source = FakeEventSource.latest();
+    source.open();
+    source.send(vaultEvent(9, "ada", "read"));
+    source.fail();
+    await settle();
+    expect(client.getSnapshot().connection).toBe("reconnecting");
+    expect(FakeEventSource.instances).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(FIRST_WAIT);
+    expect(FakeEventSource.instances).toHaveLength(2);
+    expect(FakeEventSource.latest().url).toBe("/events?last_id=9");
+    expect(signedOut).not.toHaveBeenCalled();
+  });
+
+  test("waits longer after each failure", async () => {
+    client.start(signedOut);
+    await settle();
+    FakeEventSource.latest().fail();
+    await settle();
+    await vi.advanceTimersByTimeAsync(FIRST_WAIT);
+    FakeEventSource.latest().fail();
+    await settle();
+    await vi.advanceTimersByTimeAsync(FIRST_WAIT);
+    expect(FakeEventSource.instances).toHaveLength(2); // not yet: the second wait is longer
+    await vi.advanceTimersByTimeAsync(SECOND_WAIT - FIRST_WAIT);
+    expect(FakeEventSource.instances).toHaveLength(3);
+  });
+
+  test("stop() closes the stream and drops answers that come later", async () => {
+    engine.events = [vaultEvent(1, "ada", "read")];
+    client.start(signedOut);
+    client.stop();
+    await settle();
+    expect(FakeEventSource.instances).toHaveLength(0);
+    expect(seqs()).toEqual([]);
+    client.start(signedOut);
+    await settle();
+    const source = FakeEventSource.latest();
+    client.stop();
+    expect(source.closed).toBe(true);
+  });
+});

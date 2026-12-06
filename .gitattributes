@@ -1,1 +1,4 @@
 * text=auto eol=lf
+# the built hub UI: committed so installs need no Node, rebuilt and compared in CI; not worth diffing by eye
+src/praetorium/ui_dist/** linguist-generated=true -diff
+ui/package-lock.json linguist-generated=true

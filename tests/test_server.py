@@ -830,3 +830,54 @@ def test_l10_a_crash_writes_its_traceback_to_the_log_file(vault, tokens, tmp_pat
         daemon_main(argv)
     text = log.read_text(encoding="utf-8")
     assert "Traceback (most recent call last)" in text and "RuntimeError: a bug in serve" in text
+
+
+def _keep_alive_daemon(vault, tokens):
+    token, _ = tokens.new("t")
+    d = Daemon(vault, tokens, [("127.0.0.1", 0)], quiet=True)
+    d.start()
+    host, port = d.urls[0].removeprefix("http://").rsplit(":", 1)
+    return d, token, (host, int(port))
+
+
+def test_an_idle_keep_alive_connection_does_not_hold_up_stop(vault, tokens):
+    """A browser keeps its connection open between requests (HTTP/1.1 keep-alive) and polls more often than the idle
+    timeout. A worker waiting for that connection's next request must give up as the engine stops, or a hub tab left
+    open holds up `praetoriumd stop` (Task 3a, increment 5 live check: about 80 s)."""
+    import http.client
+
+    from praetorium.server import IDLE_TIMEOUT_S
+
+    d, token, (host, port) = _keep_alive_daemon(vault, tokens)
+    conn = http.client.HTTPConnection(host, port, timeout=30)
+    try:
+        conn.request("GET", "/health", headers={"Authorization": f"Bearer {token}"})
+        reply = conn.getresponse()
+        reply.read()
+        assert reply.status == 200 and not reply.will_close  # the connection stays open for the next request
+    finally:
+        started = time.monotonic()
+        d.stop()
+        took = time.monotonic() - started
+        conn.close()
+    assert took < IDLE_TIMEOUT_S / 5, f"stop took {took:.1f} s with an idle connection open"
+
+
+def test_a_request_arriving_as_the_engine_stops_is_still_answered(vault, tokens):
+    """Only the wait for a request that hasn't begun is cut short: one partway in is read and answered."""
+    import threading
+
+    d, token, address = _keep_alive_daemon(vault, tokens)
+    with socket.create_connection(address, timeout=10) as sock:
+        sock.sendall(b"GET /health HTTP/1.1\r\nHost: x\r\n")  # the rest of the headers come later
+        time.sleep(0.2)  # the worker has the first bytes
+        stopper = threading.Thread(target=d.stop)
+        stopper.start()
+        time.sleep(0.5)
+        sock.sendall(f"Authorization: Bearer {token}\r\n\r\n".encode())
+        answer = b""
+        while chunk := sock.recv(65536):
+            answer += chunk
+        stopper.join(10)
+    assert not stopper.is_alive()
+    assert answer.startswith(b"HTTP/1.1 200 ")

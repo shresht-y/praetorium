@@ -1,0 +1,79 @@
+// A stand-in for the engine behind `fetch`: canned answers by method and path, and a log of what was asked.
+import { vi } from "vitest";
+import type { AgentSeen, Health, SyncStatus } from "../api.ts";
+import type { VaultEvent } from "../event.ts";
+
+export const HEALTH: Health = {
+  version: "0.0.1",
+  vault: "devVault",
+  pid: 4242,
+  started: "2026-12-06T10:00:00Z",
+  listening: ["http://127.0.0.1:7341"],
+  waiting: [],
+  git_sync: false,
+};
+
+export const SYNC_OFF: SyncStatus = { enabled: false };
+
+type Answer = { status: number; body: unknown } | "network-error";
+
+export interface FakeEngine {
+  signedIn: boolean;
+  token: string;
+  health: Answer;
+  sync: Answer;
+  events: VaultEvent[] | "network-error"; // newest first, as `GET /events` lists them
+  agents: AgentSeen[];
+  calls: string[];
+}
+
+export function fakeEngine(signedIn = false): FakeEngine {
+  const engine: FakeEngine = {
+    signedIn,
+    token: "prae_test",
+    health: { status: 200, body: HEALTH },
+    sync: { status: 200, body: SYNC_OFF },
+    events: [],
+    agents: [],
+    calls: [],
+  };
+  const reply = (answer: Answer): Response => {
+    if (answer === "network-error") throw new TypeError("Failed to fetch");
+    return new Response(JSON.stringify(answer.body), { status: answer.status });
+  };
+  vi.stubGlobal("fetch", (input: string, init?: RequestInit) => {
+    const method = init?.method ?? "GET";
+    engine.calls.push(`${method} ${input}`);
+    const unauthorized = { status: 401, body: { error: "unauthorized", message: "Sign in." } };
+    switch (`${method} ${input}`) {
+      case "GET /session":
+        return Promise.resolve(reply({ status: 200, body: { signed_in: engine.signedIn, expires: null } }));
+      case "POST /session": {
+        const { token } = JSON.parse(init?.body as string) as { token: string };
+        if (token !== engine.token) return Promise.resolve(reply(unauthorized));
+        engine.signedIn = true;
+        return Promise.resolve(reply({ status: 201, body: { signed_in: true, expires: "2027-01-05T10:00:00Z" } }));
+      }
+      case "DELETE /session":
+        engine.signedIn = false;
+        return Promise.resolve(reply({ status: 200, body: { signed_in: false, expires: null } }));
+      case "GET /health":
+        return Promise.resolve(engine.signedIn ? reply(engine.health) : reply(unauthorized));
+      case "GET /sync":
+        return Promise.resolve(engine.signedIn ? reply(engine.sync) : reply(unauthorized));
+      case "GET /agents":
+        return Promise.resolve(engine.signedIn ? reply({ status: 200, body: { agents: engine.agents } }) : reply(unauthorized));
+      default:
+        if (method === "GET" && input.startsWith("/events?limit=")) {
+          if (!engine.signedIn) return Promise.resolve(reply(unauthorized));
+          const limit = Number(input.slice("/events?limit=".length));
+          const events = engine.events;
+          return Promise.resolve(
+            reply(events === "network-error" ? events : { status: 200, body: { events: events.slice(0, limit) } }),
+          );
+        }
+        return Promise.resolve(reply({ status: 404, body: { error: "not_found", message: "No such endpoint." } }));
+    }
+  });
+  return engine;
+}

@@ -1,0 +1,74 @@
+import { useCallback, useEffect, useState } from "react";
+import { api, EngineError } from "./api.ts";
+import { Shell } from "./components/Shell.tsx";
+import { SignIn } from "./components/SignIn.tsx";
+
+type State = "checking" | "signed-out" | "signed-in" | "unreachable";
+
+/** Signed in or not: the shell, or the sign-in screen. Any 401 later (signed out elsewhere, expired, the token
+ * revoked) brings the sign-in screen back. */
+export function App() {
+  const [state, setState] = useState<State>("checking");
+
+  const [attempt, setAttempt] = useState(0); // asking again after "can't reach the engine"
+
+  useEffect(() => {
+    let live = true;
+    api.session().then(
+      (session) => {
+        if (live) setState(session.signed_in ? "signed-in" : "signed-out");
+      },
+      (error: unknown) => {
+        if (!live) return;
+        if (!(error instanceof EngineError)) throw error;
+        setState("unreachable");
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [attempt]);
+
+  const signedOut = useCallback(() => {
+    setState("signed-out");
+  }, []);
+
+  const signOut = useCallback(async () => {
+    try {
+      await api.signOut();
+    } finally {
+      setState("signed-out");
+    }
+  }, []);
+
+  switch (state) {
+    case "checking":
+      return <p className="splash">Connecting to the engine…</p>;
+    case "unreachable":
+      return (
+        <main className="splash">
+          <p>Can't reach the engine.</p>
+          <button
+            type="button"
+            className="button"
+            onClick={() => {
+              setState("checking");
+              setAttempt((n) => n + 1);
+            }}
+          >
+            Try again
+          </button>
+        </main>
+      );
+    case "signed-out":
+      return (
+        <SignIn
+          onSignedIn={() => {
+            setState("signed-in");
+          }}
+        />
+      );
+    case "signed-in":
+      return <Shell onSignOut={() => void signOut()} onSignedOut={signedOut} />;
+  }
+}

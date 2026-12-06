@@ -70,6 +70,9 @@ looked for and what it decided. The Logs screen shows them, and the retrieval ev
   such as direct-mode CLI runs.
 - **Limits** (in code): 16 streams at once, `503 busy` beyond that; a stream that falls 2000 events behind is
   closed, and its client catches up by reconnecting with `Last-Event-ID`. Streams end when the engine stops.
+- **Access:** the bearer token, or a browser's sign-in cookie ([HTTP API](http-api.md), "Signing in from a
+  browser"). A stream ends within about a second of its credential going: a revoked token, a signed-out or
+  expired session. Its client then gets `401` when it reconnects.
 
 ## Presence (UI rule)
 An agent's state comes from its latest event within the last 20 seconds:
