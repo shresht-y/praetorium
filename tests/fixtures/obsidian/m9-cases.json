@@ -1,0 +1,221 @@
+{
+ "files": [
+  "Home.md",
+  "Knowledge/SQLite.md",
+  "Projects/SQLite.md",
+  "Projects/app/SQLite.md",
+  "Projects/app/Notes.md",
+  "Projects/app/sub/Deep.md",
+  "Archive/Deep.md",
+  "Folder/Delta Note.md",
+  "Projects/app/sub/Rel.md",
+  "X/sub/Rel.md",
+  "Aaaa/Tie.md",
+  "Bbbb/Tie.md",
+  "a/b/Depth.md",
+  "Longer-folder/Depth.md",
+  "Attachments/diagram.png"
+ ],
+ "cases": [
+  [
+   "Home",
+   "Projects/app/Notes.md"
+  ],
+  [
+   "home",
+   "Knowledge/SQLite.md"
+  ],
+  [
+   "Knowledge/SQLite",
+   "Home.md"
+  ],
+  [
+   "Knowledge/SQLite.md",
+   "Home.md"
+  ],
+  [
+   "SQLite",
+   "Projects/app/Notes.md"
+  ],
+  [
+   "SQLite",
+   "Projects/Other.md"
+  ],
+  [
+   "SQLite",
+   "Home.md"
+  ],
+  [
+   "app/SQLite",
+   "Home.md"
+  ],
+  [
+   "./Notes",
+   "Projects/app/SQLite.md"
+  ],
+  [
+   "../SQLite",
+   "Projects/app/Notes.md"
+  ],
+  [
+   "sub/Deep",
+   "Projects/app/Notes.md"
+  ],
+  [
+   "Deep",
+   "Home.md"
+  ],
+  [
+   "diagram.png",
+   "Home.md"
+  ],
+  [
+   "Folder/Delta Note.md",
+   "Home.md"
+  ],
+  [
+   "",
+   "Projects/app/Notes.md"
+  ],
+  [
+   "Missing",
+   "Home.md"
+  ],
+  [
+   "./Missing",
+   "Home.md"
+  ],
+  [
+   "../../Outside",
+   "Projects/app/Notes.md"
+  ],
+  [
+   "sub/Rel",
+   "Projects/app/Notes.md"
+  ],
+  [
+   "Rel",
+   "Home.md"
+  ],
+  [
+   "Tie",
+   "Home.md"
+  ],
+  [
+   "Depth",
+   "Home.md"
+  ],
+  [
+   "SQLite",
+   "Archive/Deep.md"
+  ],
+  [
+   "Tie",
+   "Bbbb/Tie.md"
+  ],
+  [
+   "/Home",
+   "Projects/app/Notes.md"
+  ],
+  [
+   "SQLITE",
+   "Projects/app/Notes.md"
+  ],
+  [
+   "Delta Note",
+   "Home.md"
+  ],
+  [
+   "Projects/app/sub/Deep",
+   "Home.md"
+  ],
+  [
+   "../Home",
+   "Projects/Other.md"
+  ],
+  [
+   "Notes",
+   "Projects/app/sub/Deep.md"
+  ],
+  [
+   "../Notes",
+   "Projects/app/sub/Deep.md"
+  ],
+  [
+   "app/sub/Deep",
+   "Archive/Deep.md"
+  ]
+ ],
+ "scenarios": [
+  {
+   "name": "every kind of link",
+   "files": {
+    "Home.md": "---\ntype: moc\nstatus: active\nsummary: Catalog of every note in the demo vault.\ntags: [moc]\nupdated: 2026-11-01\n---\n# Home\n\n- [[demo-app]]: a demo web app.\n- [[SQLite]]: lessons about SQLite.\n",
+    "Knowledge/Old trick.md": "---\ntype: knowledge\nstatus: superseded\nsummary: An old SQLite trick that no longer applies.\nupdated: 2026-10-01\n---\n# Old trick\n\n## Gotchas\n- 2026-10-01: SQLite vacuum trick for busy timeout problems.\n",
+    "Knowledge/SQLite.md": "---\ntype: knowledge\nstatus: active\nsummary: SQLite lessons: WAL mode, busy timeouts, FTS5 ranking and Windows file locking.\naliases: [sqlite3, FTS5]\ntags: [knowledge, database]\nrelated: [\"[[demo-app]]\", \"[[Home|the catalog]]\"]\ncreated: 2026-11-01\nupdated: 2026-11-01\napplies_to:\n  - all\n---\n# SQLite\n\nLessons that apply to any project using SQLite.\n\n## Gotchas\n- 2026-11-01: SQLite \"database is locked\" under parallel writers: the default busy timeout is 0. Set `PRAGMA busy_timeout = 5000`. Source: [[demo-app]]\n- 2026-11-02: WAL mode leaves `-wal` and `-shm` files next to the database; copying only the main file loses recent writes.\n  - Fix: run `PRAGMA wal_checkpoint(TRUNCATE)` before copying.\n\n## Reference\n- 2026-11-03: FTS5 `bm25()` returns negative scores; smaller is better. ^b-bm25\n\n```sql\n- 2026-01-01: this line is inside a code fence and is not a bullet\n```\n",
+    "Projects/demo-app.md": "---\ntype: project\nstatus: active\nsummary: Demo web app used by the tests: Python backend, SQLite storage.\naliases: [\"demo\"]\ntags: [project]\nupdated: 2026-11-01\n---\n# demo-app\n\n## Summary\nA small web app.\n\n## Decisions\n- 2026-11-01: Storage → SQLite, because one file is easy to back up. **Superseded 2026-11-05:** storage moved to Postgres.\n- 2026-11-06: Storage → Postgres for concurrent writers.\n\n## Related\n- [[SQLite]]\n",
+    "Knowledge/Links.md": "---\nrelated: [\"[[demo-app]]\"]\n---\n- 2026-11-25: [[demo-app#Decisions|why]], ![[demo-app]], [x](Projects/demo-app.md#Summary), [[Projects/demo-app]] and | [[demo-app\\|in a table]] |\n"
+   },
+   "rename": [
+    "Projects/demo-app.md",
+    "Projects/Web app.md"
+   ]
+  },
+  {
+   "name": "a link the new name would capture",
+   "files": {
+    "Home.md": "---\ntype: moc\nstatus: active\nsummary: Catalog of every note in the demo vault.\ntags: [moc]\nupdated: 2026-11-01\n---\n# Home\n\n- [[demo-app]]: a demo web app.\n- [[SQLite]]: lessons about SQLite.\n",
+    "Knowledge/Old trick.md": "---\ntype: knowledge\nstatus: superseded\nsummary: An old SQLite trick that no longer applies.\nupdated: 2026-10-01\n---\n# Old trick\n\n## Gotchas\n- 2026-10-01: SQLite vacuum trick for busy timeout problems.\n",
+    "Knowledge/SQLite.md": "---\ntype: knowledge\nstatus: active\nsummary: SQLite lessons: WAL mode, busy timeouts, FTS5 ranking and Windows file locking.\naliases: [sqlite3, FTS5]\ntags: [knowledge, database]\nrelated: [\"[[demo-app]]\", \"[[Home|the catalog]]\"]\ncreated: 2026-11-01\nupdated: 2026-11-01\napplies_to:\n  - all\n---\n# SQLite\n\nLessons that apply to any project using SQLite.\n\n## Gotchas\n- 2026-11-01: SQLite \"database is locked\" under parallel writers: the default busy timeout is 0. Set `PRAGMA busy_timeout = 5000`. Source: [[demo-app]]\n- 2026-11-02: WAL mode leaves `-wal` and `-shm` files next to the database; copying only the main file loses recent writes.\n  - Fix: run `PRAGMA wal_checkpoint(TRUNCATE)` before copying.\n\n## Reference\n- 2026-11-03: FTS5 `bm25()` returns negative scores; smaller is better. ^b-bm25\n\n```sql\n- 2026-01-01: this line is inside a code fence and is not a bullet\n```\n",
+    "Projects/demo-app.md": "---\ntype: project\nstatus: active\nsummary: Demo web app used by the tests: Python backend, SQLite storage.\naliases: [\"demo\"]\ntags: [project]\nupdated: 2026-11-01\n---\n# demo-app\n\n## Summary\nA small web app.\n\n## Decisions\n- 2026-11-01: Storage → SQLite, because one file is easy to back up. **Superseded 2026-11-05:** storage moved to Postgres.\n- 2026-11-06: Storage → Postgres for concurrent writers.\n\n## Related\n- [[SQLite]]\n",
+    "Archive/Notes.md": "# archived notes\n",
+    "Ref.md": "- see [[Notes]]\n"
+   },
+   "rename": [
+    "Knowledge/SQLite.md",
+    "Knowledge/Notes.md"
+   ]
+  },
+  {
+   "name": "relative links inside the moved note",
+   "files": {
+    "Home.md": "---\ntype: moc\nstatus: active\nsummary: Catalog of every note in the demo vault.\ntags: [moc]\nupdated: 2026-11-01\n---\n# Home\n\n- [[demo-app]]: a demo web app.\n- [[SQLite]]: lessons about SQLite.\n",
+    "Knowledge/Old trick.md": "---\ntype: knowledge\nstatus: superseded\nsummary: An old SQLite trick that no longer applies.\nupdated: 2026-10-01\n---\n# Old trick\n\n## Gotchas\n- 2026-10-01: SQLite vacuum trick for busy timeout problems.\n",
+    "Knowledge/SQLite.md": "---\ntype: knowledge\nstatus: active\nsummary: SQLite lessons: WAL mode, busy timeouts, FTS5 ranking and Windows file locking.\naliases: [sqlite3, FTS5]\ntags: [knowledge, database]\nrelated: [\"[[demo-app]]\", \"[[Home|the catalog]]\"]\ncreated: 2026-11-01\nupdated: 2026-11-01\napplies_to:\n  - all\n---\n# SQLite\n\nLessons that apply to any project using SQLite.\n\n## Gotchas\n- 2026-11-01: SQLite \"database is locked\" under parallel writers: the default busy timeout is 0. Set `PRAGMA busy_timeout = 5000`. Source: [[demo-app]]\n- 2026-11-02: WAL mode leaves `-wal` and `-shm` files next to the database; copying only the main file loses recent writes.\n  - Fix: run `PRAGMA wal_checkpoint(TRUNCATE)` before copying.\n\n## Reference\n- 2026-11-03: FTS5 `bm25()` returns negative scores; smaller is better. ^b-bm25\n\n```sql\n- 2026-01-01: this line is inside a code fence and is not a bullet\n```\n",
+    "Projects/demo-app.md": "---\ntype: project\nstatus: active\nsummary: Demo web app used by the tests: Python backend, SQLite storage.\naliases: [\"demo\"]\ntags: [project]\nupdated: 2026-11-01\n---\n# demo-app\n\n## Summary\nA small web app.\n\n## Decisions\n- 2026-11-01: Storage → SQLite, because one file is easy to back up. **Superseded 2026-11-05:** storage moved to Postgres.\n- 2026-11-06: Storage → Postgres for concurrent writers.\n\n## Related\n- [[SQLite]]\n",
+    "Projects/Deep.md": "[up](../Home.md) and [[demo-app]]\n"
+   },
+   "rename": [
+    "Projects/Deep.md",
+    "Knowledge/Sub/Deep.md"
+   ]
+  },
+  {
+   "name": "a link by path to a note moved to another folder",
+   "files": {
+    "Home.md": "---\ntype: moc\nstatus: active\nsummary: Catalog of every note in the demo vault.\ntags: [moc]\nupdated: 2026-11-01\n---\n# Home\n\n- [[demo-app]]: a demo web app.\n- [[SQLite]]: lessons about SQLite.\n",
+    "Knowledge/Old trick.md": "---\ntype: knowledge\nstatus: superseded\nsummary: An old SQLite trick that no longer applies.\nupdated: 2026-10-01\n---\n# Old trick\n\n## Gotchas\n- 2026-10-01: SQLite vacuum trick for busy timeout problems.\n",
+    "Knowledge/SQLite.md": "---\ntype: knowledge\nstatus: active\nsummary: SQLite lessons: WAL mode, busy timeouts, FTS5 ranking and Windows file locking.\naliases: [sqlite3, FTS5]\ntags: [knowledge, database]\nrelated: [\"[[demo-app]]\", \"[[Home|the catalog]]\"]\ncreated: 2026-11-01\nupdated: 2026-11-01\napplies_to:\n  - all\n---\n# SQLite\n\nLessons that apply to any project using SQLite.\n\n## Gotchas\n- 2026-11-01: SQLite \"database is locked\" under parallel writers: the default busy timeout is 0. Set `PRAGMA busy_timeout = 5000`. Source: [[demo-app]]\n- 2026-11-02: WAL mode leaves `-wal` and `-shm` files next to the database; copying only the main file loses recent writes.\n  - Fix: run `PRAGMA wal_checkpoint(TRUNCATE)` before copying.\n\n## Reference\n- 2026-11-03: FTS5 `bm25()` returns negative scores; smaller is better. ^b-bm25\n\n```sql\n- 2026-01-01: this line is inside a code fence and is not a bullet\n```\n",
+    "Projects/demo-app.md": "---\ntype: project\nstatus: active\nsummary: Demo web app used by the tests: Python backend, SQLite storage.\naliases: [\"demo\"]\ntags: [project]\nupdated: 2026-11-01\n---\n# demo-app\n\n## Summary\nA small web app.\n\n## Decisions\n- 2026-11-01: Storage → SQLite, because one file is easy to back up. **Superseded 2026-11-05:** storage moved to Postgres.\n- 2026-11-06: Storage → Postgres for concurrent writers.\n\n## Related\n- [[SQLite]]\n",
+    "Ref.md": "[[Projects/demo-app]] and [[demo-app]] and [p](Projects/demo-app.md)\n"
+   },
+   "rename": [
+    "Projects/demo-app.md",
+    "Archive/demo-app.md"
+   ]
+  },
+  {
+   "name": "a shared name deeper in the folders",
+   "files": {
+    "Archive/Old/Notes.md": "# old notes\n",
+    "Projects/app/Plan.md": "# plan\n",
+    "Projects/app/Log.md": "- [[Notes]] from next door\n",
+    "Ref.md": "- see [[Notes]], [[Old/Notes]], [[Notes#Part|old]] and [[Plan]]\n"
+   },
+   "rename": [
+    "Projects/app/Plan.md",
+    "Projects/app/Notes.md"
+   ]
+  }
+ ]
+}

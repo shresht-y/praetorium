@@ -1,9 +1,7 @@
+from conftest import FIXTURE, read
+from praetorium.index import open_index
 from praetorium.parse import parse_note
 from praetorium.schema import load_schema
-from praetorium.vault import AmbiguousNote, NoteNotFound, load_all, resolve
-from conftest import FIXTURE, read
-
-import pytest
 
 
 def sqlite_note():
@@ -20,7 +18,7 @@ def test_frontmatter_subset():
 
 
 def test_quoted_scalars_and_lists():
-    note = parse_note("x.md", '---\na: "x: y"\nb: \'it\'\'s\'\nc: ["p, q", r]\n---\nbody\n')
+    note = parse_note("x.md", "---\na: \"x: y\"\nb: 'it''s'\nc: [\"p, q\", r]\n---\nbody\n")
     assert note.fm == {"a": "x: y", "b": "it's", "c": ["p, q", "r"]}
 
 
@@ -52,22 +50,38 @@ def test_crlf_is_detected():
     assert note.newline == "\r\n" and note.prop("type") == "moc"
 
 
-def test_resolve_by_path_title_alias(vault):
-    notes = load_all(vault, load_schema(vault))
-    assert resolve(notes, "Knowledge/SQLite.md").path == "Knowledge/SQLite.md"
-    assert resolve(notes, "sqlite").path == "Knowledge/SQLite.md"
-    assert resolve(notes, "FTS5").path == "Knowledge/SQLite.md"
-    assert resolve(notes, "demo").path == "Projects/demo-app.md"
-    with pytest.raises(NoteNotFound):
-        resolve(notes, "nothing here")
-    (vault / "Projects" / "SQLite.md").write_text("# other\n", encoding="utf-8")
-    with pytest.raises(AmbiguousNote):
-        resolve(load_all(vault, load_schema(vault)), "SQLite")
-
-
 def test_templates_and_dot_dirs_are_skipped(vault):
     (vault / ".obsidian").mkdir()
     (vault / ".obsidian" / "x.md").write_text("x", encoding="utf-8")
-    paths = [n.path for n in load_all(vault, load_schema(vault))]
+    with open_index(vault, load_schema(vault)) as index:
+        paths = list(index.meta)
     assert not any(p.startswith(("Templates/", ".obsidian/")) for p in paths)
     assert "Knowledge/SQLite.md" in paths
+
+
+def test_l8_block_id_on_its_own_line_names_the_block_before():
+    note = parse_note("x.md", "# T\n\n| a | b |\n| - | - |\n\n^table-1\n\n- 2026-11-25: other\n")
+    block = note.block("table-1")
+    assert block is not None and block.text.startswith("| a | b |")
+    assert [b.kind for b in note.blocks] == ["para", "bullet"]
+
+
+def test_m8_bom_without_frontmatter_still_reads_the_heading():
+    note = parse_note("x.md", "\ufeff# Title [[Link]]\n")
+    assert [s.heading for s in note.sections if s.level] == ["Title [[Link]]"]
+    link = note.link_refs[0]
+    assert note.lines[0][link.start : link.end] == "[[Link]]"
+
+
+def test_heading_paths_name_the_section_obsidian_would():
+    note = parse_note(
+        "n.md",
+        "# Title\n## Alpha\n### Notes\nfirst\n## Beta\n### Deep\n#### Notes\nsecond\n## C# tips\nthird\n",
+    )
+    first, second = (s for s in note.sections if s.heading == "Notes")
+    assert note.section("Notes") is first and note.section("Alpha#Notes") is first
+    assert note.section("Beta#Notes") is second and note.section("title#beta#notes") is second  # gaps are fine
+    assert note.section("Notes#Beta") is None and note.section("Gamma#Notes") is None  # order matters
+    assert note.section("C# tips").heading == "C# tips"  # a heading with a # is still found whole
+    assert [note.heading_ref(s) for s in (first, second)] == ["Notes", "Title#Beta#Deep#Notes"]
+    assert note.section_hash(second) != note.section_hash(first)

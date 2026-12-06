@@ -4,11 +4,21 @@
 [vault]
 skip_dirs = ["Templates", ".obsidian", ".praetorium", ".git", ".trash"]
 active_statuses = ["active"]
+drafts_folder = "Inbox/drafts"
 
 [bullets]
 start_pattern = '^(\d{4}-\d{2}-\d{2}|Task \d+):'
 max_words = 60
 superseded_marker = "**Superseded"
+
+[recall]
+# What `search --recall` (the per-message recall hook) attaches to a message, or nothing. Tuned with the retrieval
+# eval (docs/eval.md); min_words and min_strength don't depend on the vault's size.
+limit = 2             # bullets attached at most
+min_words = 2         # distinct message words the bullet's own text must contain
+min_strength = 1.6    # the IDF of those words, summed, over ln(1 + bullets): about 1 per rare word
+relative = 0.75       # a runner-up must score at least this share of the best
+skip_types = ["moc"]  # catalogs repeat their notes' summaries
 
 [summary]
 max_chars = 200
@@ -16,6 +26,7 @@ max_chars = 200
 [types.moc]
 folders = [""]
 headings = []
+dated_bullets = false  # a catalog: its bullets are links
 
 [types.project]
 folders = ["Projects"]

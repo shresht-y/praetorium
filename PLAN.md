@@ -1,6 +1,8 @@
-# Plan: Praetorium, the legion's knowledge hub (rev 1, 2026-11-24)
+# Plan: Praetorium, the legion's knowledge hub (rev 2, 2026-11-30)
 
-Status: **adopted 2026-11-24**; Phase 1 (contract) is done, Phase 2 (engine) is next. The name was chosen from a shortlist checked against
+Status: **adopted 2026-11-24**; Phases 1 (contract) and 2 (engine) are done; Phase 3 (hub UI) is next. Rev 2 (2026-11-30) adds
+sources, a lint pass, a current-state view and a benchmark against the LLM Wiki pattern (see "Sources, lint and
+current state"). The name was chosen from a shortlist checked against
 PyPI, npm and GitHub: a praetorium is the commander's headquarters in a legion camp. The CLI is `praetorium`, with
 `prae` as a short alias.
 
@@ -33,7 +35,7 @@ vault throughout.
 ## Where it fits in the legion (plan rev 9)
 | Legion piece | Praetorium piece |
 |---|---|
-| The hub (laptop, WSL): coordinator, foreman, timers | `praetoriumd` runs here, next to the vault clone the `vault` loop already uses |
+| The hub (the laptop; the legion in its WSL distro): coordinator, foreman, timers | `praetoriumd` runs here, natively on the laptop's Windows with the vault (decided 2026-12-03, Owner decisions); agents reach it over the tailnet |
 | Platform workers (Linux, Windows) | Their agents reach `praetoriumd` over the tailnet with a URL and token, through remote MCP or the CLI. No worker keeps a vault copy or its own Praetorium |
 | Legion state lives in git, so `legion resume --takeover` can move the fleet | The engine pushes the vault to GitHub. A takeover host clones it and starts its own `praetoriumd` |
 | Agent graph: nodes are roles (`plan`, `test`, `build`, `verify`, `live`, `research`, `vault`, `retro`), each run as a fresh agent per task | **A profile per role**, not per run. "Finch" is the `vault` role; each run of it is a session under that profile |
@@ -177,13 +179,16 @@ bypass the locks, presence and schema checks and turn every concurrent edit into
 - **Write leases only.** Reads never take one and never wait unless asked.
 - **Scope:** a note, a section or a block. A note lease conflicts with any lease inside that note.
 - **Expiry:** 120 seconds by default (600 at most), renewed while working, so a crashed agent frees its notes.
-- **Queue:** writers wait first-in, first-out per target. This is the "1 waiting" in the UI.
-- **Caps** (in code, tested): at most 3 leases per session, and a wait gives up after its timeout. Together these
-  rule out deadlocks.
+- **Queue:** writers wait first-in, first-out, each on everything its operation touches (a rename: every note whose
+  links it rewrites). This is the "1 waiting" in the UI.
+- **Caps** (in code, tested): at most 3 leases per agent and session, a wait gives up after its timeout, and one
+  lease is held for 30 minutes at most, renewals included. Together these rule out deadlocks and starvation.
 - **Reads during an edit** return the last saved version with a notice ("being edited by Finch since 14:02").
   `--wait` blocks until the lease is released, and shows the agent as "Waiting for access".
 - **You win.** Your edits in the hub take an owner lease, which can break an agent's lease. The agent's next write
   then fails its hash check, and it re-reads.
+- **A holder's hash is its section's.** A leased section write checks the hash of the section, so writes to the rest
+  of the note while the lease is held don't make it stale.
 - **Edits in Obsidian or arriving by git pull** aren't leased. They change the hash, so any agent write based on
   the old version is refused.
 
@@ -201,7 +206,12 @@ bypass the locks, presence and schema checks and turn every concurrent edit into
   - `PRAETORIUM_AGENT`: the profile name, e.g. `Finch`;
   - `PRAETORIUM_ROLE`: e.g. `vault`;
   - `PRAETORIUM_SESSION`: the run, i.e. task and iteration.
-- Anything without them, such as your own Claude sessions, shows up as `guest:<session>`.
+- Anything without them, such as your own Claude sessions, shows up as `guest`. A guest can read and make short
+  writes, but can't take a lease: a lease belongs to one agent and session.
+- **Trust (decided 2026-12-01, Task 2d audit M3):** the bearer token is the trust boundary; the identity a client
+  states (environment, or headers over HTTP) is taken as given. Leases and attribution guard against mistakes, not
+  against a token holder who lies. The agent `external` is reserved for outside changes and refused from clients.
+  Binding tokens to agents is a later option (Backlog).
 - `praetoriumd` listens on localhost and the tailnet address only, and requires the token. The browser UI asks for it
   once and keeps it in a cookie.
 - **When the engine is down:**
@@ -232,7 +242,10 @@ bypass the locks, presence and schema checks and turn every concurrent edit into
   - dockview for tabs and splits;
   - markdown-it with wikilink, callout and embed plugins, and Shiki for code in the reading view.
 - The engine serves the built UI.
-- A desktop wrapper (Tauri) can come later and adds nothing the browser lacks.
+- The browser stays the main way in: the hub usually runs with no one at it, and you watch it from another device.
+- **The installable app (later, settled 2026-12-01):** a Tauri app with an installer, for the machine that becomes
+  the hub (a server or a spare laptop). On first run it shows a setup wizard; after that, the same window is the hub
+  UI. See "Owner decisions".
 - **Screens**, matching the concept art's left rail:
 
 | Screen | Contents |
@@ -259,6 +272,33 @@ bypass the locks, presence and schema checks and turn every concurrent edit into
 - Both new `type`s and folders are added to the vault's `Schema.md` and its machine-readable twin
   (`.praetorium/schema.toml`).
 
+## Sources, lint and current state (from the LLM Wiki pattern)
+Four pieces taken from the LLM Wiki pattern for LLM-maintained Obsidian wikis. The vault already matches the
+pattern's schema file, catalog, log and git repo. It keeps two differences on purpose: bullets are appended and
+superseded, never rewritten (rewrites drift), and many agents write under leases and code-enforced rules. The
+comparison and reasoning are in `docs/research/llm-wiki.md`.
+- **Sources.** `Sources/<date> <title>.md`, `type: source`, with `url`, `kind` (article, paper, gist, report,
+  conversation), `retrieved` and `summary`. The body is a faithful summary in the vault's own words plus the link,
+  never the full clipped text (owner decision 2026-11-30). For the fleet's own reports the link is the
+  repo path or run record that holds the report. The body is fixed once created: the engine refuses body writes to a
+  source, and only its frontmatter `status` may change. Bullets cite a source with `Source: [[<source note>]]`, so
+  backlinks show what was learned from it. Ingest uses the existing writes: `create` the source, then `append` or
+  `supersede` bullets that cite it.
+- **Saving answers back.** A legion research or planning run that settles a question saves its report as a source
+  (`kind: report`) and distils its lasting facts into bullets. This covers the fleet's own findings and outside
+  material with one mechanism.
+- **Lint.** `praetorium lint` runs code checks: orphan notes, dead links, notes past the size limit, long supersede
+  chains, bullets citing missing sources, and sources nobody cites. A legion lint role on a timer adds a model pass
+  that proposes drafts for the review queue: contradictions between active bullets, stale claims, missing
+  cross-links, and gaps. It never writes directly. The owner's accept and reject decisions are kept as curator
+  training and eval data, so this is the curator's first stage (Phase 6).
+- **Current state.** First in code: `read --active` (and a UI toggle) shows a note with superseded bullets left
+  out. Later, if the benchmark favours it, a generated `## Current state` section is regenerated (never edited) by
+  the lint role. Each of its lines links the active bullets it summarises by block ID, and the engine refuses it if a
+  cited block is missing or superseded. This needs block IDs (owner decision 2).
+- **When.** These are separate tasks after Phase 2, alongside Phases 3–5. Sources and `read --active` come first,
+  then `praetorium lint`, then the lint role. The generated section waits for the benchmark (see Testing).
+
 ## Changes on the legion side (wire-legion)
 1. Launch sets the `PRAETORIUM_*` variables for every legionnaire.
 2. A guardrail hook (standard library, reads hook JSON on stdin, like the others) denies Read, Edit, Write, Grep
@@ -267,6 +307,8 @@ bypass the locks, presence and schema checks and turn every concurrent edit into
 4. The foreman writes reports and escalations with `praetorium create --type report`, and reads answers back.
 5. `legion doctor` checks that `praetoriumd` is reachable and that the token works.
 6. Legion exports its agent graph definition (roles and handoffs) as JSON for the Agents screen.
+7. The `research` and `plan` loops save settled reports as sources, and a lint role runs on a timer, proposing
+   drafts only (see "Sources, lint and current state").
 
 ## Repo layout
 ```
@@ -281,7 +323,8 @@ praetorium/
 ```
 
 ## Phases
-Each phase ends with a check on the real legion, not just tests.
+Each phase ends with a check on the real legion, not just tests. The tasks in "Sources, lint and current state"
+run alongside Phases 3–5, once Phase 2 is done.
 
 1. **Contract.**
    - Create the repo and move this plan into it.
@@ -296,9 +339,55 @@ Each phase ends with a check on the real legion, not just tests.
      hook on `/search`.
    - Migrations add note `id`s and block IDs, each run only after you approve it.
    - Legion: the guardrail hook goes live.
-   - **Done when:**
-     - the retrieval eval matches or beats today's recall tests (18 of 18 intended hits, 0 of 5 false attaches),
-       with the median answer under 200 tokens;
+   - Built in slices, each reviewed before the next starts:
+     - **2a, cache and search** (built 2026-11-25): parser with positioned links, tags, callouts and fences; Obsidian
+       link resolution; the persistent SQLite index with incremental refresh; the full query grammar; `^block`
+       reads, `neighbors`, `backlinks`. Plus the quality gate (ruff, mypy, warnings as errors, coverage floor, CI).
+     - **2b, writes and history** (built 2026-11-25): `set-props`, `create`, `draft`, `rename` (with link
+       rewriting), `write` (replace a section); whole-note schema checks that refuse only new violations; the
+       review policy table; versions and events in `.praetorium/history.db`, kept apart from the disposable
+       index; `agent:` search; `versions` and `events` commands.
+     - **2c, leases** (built 2026-11-25): note, section and block scopes (the frontmatter its own); expiry
+       and renewal, 30 minutes at most per lease; FIFO wait queues with `--wait`, one ticket per operation;
+       leases held by agent and session (3 at most), none for guests, tokens shown only to their holder;
+       automatic leases on the short writes, a held lease for `write`, checked against the section's hash;
+       `Note#A#B` heading paths; `read --wait` and the "being edited" notice; `lease`, `renew`, `release` and
+       `leases` commands; leases and waits in `history.db`; an injectable clock for tests. Audit:
+       `docs/reviews/2026-11-25-phase-2c-audit*.md`.
+     - **2d, server:** `praetoriumd` HTTP API with token auth, SSE events, the CLI's client mode, the file watcher.
+     - **2e, remote MCP and git sync** (built 2026-12-02): the CLI's commands as MCP tools, over the stdio bridge
+       (`prae mcp`) and at the engine's `/mcp`, serving both protocol eras (2026-07-28 stateless and the
+       2025-11-25/06-18 handshake); opt-in git sync (`praetoriumd serve --git-sync`): batch commits naming each
+       file's agents with `Praetorium-Agent:` trailers, pull and merge under the vault lock, conflicts found before
+       merging and halted until merged by hand, a final commit and push on stop. Audit:
+       `docs/reviews/2026-12-01-phase-2e-audit*.md`.
+     - **2f, migrations, recall hook on `/search`, the retrieval eval, the legion guardrail hook** (built
+       2026-12-04): `prae migrate note-ids|block-ids` (dry run, then apply by plan hash; insertions only), run on the
+       real vault (16 note IDs, 434 block IDs); `search --recall`, the hook's attach rule in the vault's schema;
+       `prae eval` with the made-up set in `eval/` and the real-vault set in the vault's repo; `append`/`supersede
+       --file`; `create` from Obsidian templates; block IDs on every new bullet; the done-when checks on the real hub
+       (the engine natively on its Windows). The legion side (the vault guardrail, Praetorium's MCP tools for
+       agents) is in wire-legion PRs #7 and #8. Audit: `docs/reviews/2026-12-03-phase-2f-audit*.md`.
+     - **2g, shared names** (added 2026-12-03, owner decision, from 2f's Obsidian check; built 2026-12-05):
+       `rename`, `create` and `draft` refuse a name another note already has, saying which notes have it and which
+       links it would capture or make ambiguous (`--json` lists every link); `--shared-name` (MCP and HTTP
+       `shared_name`) goes ahead and gives every ambiguous link its note's full vault path, as Obsidian does,
+       checked against Obsidian 1.15.1. Each rewritten note is schema-checked first and versioned as it is
+       written; a write that stops partway says what it rewrote. Issue #9. Audit:
+       `docs/reviews/2026-12-05-phase-2g-audit*.md`.
+     - **2h, the hub's engine native on Windows** (built 2026-12-06): `praetoriumd autostart install|status|remove`
+       registers a Task Scheduler task (at boot with your stored password, or at sign-in; a watchdog every 5
+       minutes); `praetoriumd stop` is the clean stop, with git sync's last commit and push (Task Scheduler's End
+       and a reboot are hard kills); one engine per vault through an OS lock; a tailnet address that comes up late is
+       bound when it appears; `GET /health`; `serve --log-file` with rotation; owner-only token, log and state
+       folders made atomically, and a warning for existing ones others may write. The vault fence for the agents'
+       account is documented in `docs/windows-hub.md`. Checked on the real hub: a reboot (serving on the tailnet 36 s
+       after boot, nobody signed in), sleep and resume, a Tailscale restart, the fence. Issue #10. Audit:
+       `docs/reviews/2026-12-05-phase-2h-audit*.md`.
+   - **Done when** (all met at the Phase 2 gate, 2026-12-06; audit: `docs/reviews/2026-12-06-phase-2-gate-audit*.md`):
+     - the retrieval eval matches or beats today's recall tests, with the median answer under 200 tokens: recall
+       beats the old recall hook on the same messages, with no false attaches (the bar as settled on 2026-12-02,
+       below);
      - 8 processes making 50 appends each lose nothing and leave no invalid note;
      - lease expiry and queue order pass under test;
      - the Obsidian fixtures resolve and rename identically.
@@ -323,7 +412,7 @@ Each phase ends with a check on the real legion, not just tests.
      and they only propose or rank:
      - a **curator** for the vault graph: engine rules for hygiene, embeddings for candidates, and a model only for
        the short judgment calls (duplicate, supersede, which section). It proposes into the review queue and never
-       writes. Skill files first; a fine-tuned small model once the event log holds enough decisions;
+       writes. It grows out of the lint role, trained on the owner's accept and reject decisions there. Skill files first; a fine-tuned small model once the event log holds enough decisions;
      - a **reranker and pruner** that orders and trims results for the asker, using the asker's role and task. It is
        trained on Claude's relevance labels;
      - an **update matcher** that tells running agents about new bullets relevant to their task. Updates come with
@@ -332,7 +421,9 @@ Each phase ends with a check on the real legion, not just tests.
      Needs: search events with block IDs and ranks, a short task description per session (`PRAETORIUM_TASK` from
      legion), Claude-labelled eval sets, and legion's per-loop model setting. Benchmarked against the planned
      search without a model (`docs/research/scale-and-small-models.md`, sections 4–5).
-   - The Tauri wrapper, Canvas, OTel export to legion's Grafana, more than one vault.
+   - **The installable app**: the Tauri wrapper, plus an installer and a first-run setup wizard (see "Owner
+     decisions", 2026-12-01). It can start once Phase 3's UI exists.
+   - Canvas, OTel export to legion's Grafana, more than one vault.
 
 ## Testing
 - **Engine:** pytest, standard library only, like the legion. Golden files for the parser; round-trip byte checks;
@@ -341,6 +432,11 @@ Each phase ends with a check on the real legion, not just tests.
   were checked by hand in Obsidian.
 - **Retrieval eval:** queries, each with the bullet that should come first, plus queries that should return nothing.
   It runs in CI and reports hit@1 and tokens per answer.
+- **LLM Wiki benchmark** (after the retrieval eval exists, reusing its harness): a compiled, pattern-style wiki built
+  from a frozen copy of a real vault, against the vault's bullets. Same questions for both: precise facts, synthesis,
+  cross-project, and "not in the vault". Measures: correctness, tokens and time per answer, freshness after a
+  superseding source, drift after N ingests, and upkeep tokens per ingest. It decides whether the generated
+  current-state section is built. Design: `docs/research/llm-wiki.md`, section 4.
 - **UI:** Playwright smoke tests driven by a recorded event stream, so the graph and presence can be tested without
   live agents.
 
@@ -366,8 +462,88 @@ Settled 2026-11-24:
   dependencies when they make the system much better (first candidate: `semantic`, for hybrid search). The vault
   is expected to grow large over years of use, so search is planned for that scale.
 
+Settled 2026-11-30:
+- **LLM Wiki pattern:** don't switch to it, but take four pieces from it: sources, saving answers back, lint and a
+  current-state view. Benchmark compiled pages against bullets before building a generated summary. Bullets stay
+  append-and-supersede. Why: `docs/research/llm-wiki.md`.
+- **Source bodies:** a summary and the link, not the full clipped text. Why: the vault stays small and can be
+  shared or open-sourced without copyright problems. The cost is that anything the summary leaves out has to be
+  fetched again from the link.
+
+Settled 2026-12-01:
+- **An installable app, not just a web UI.** Praetorium and the legion will ship as one desktop app (Tauri) with an
+  installer, so someone can set up a server or a spare laptop as the hub by installing one thing, then watch it in
+  the app.
+  - **First run is a setup wizard.** It creates the WSL distro (or skips that on Linux), installs the agent tools,
+    `legion` and `praetorium`, waits at each sign-in (Claude, GitHub, Tailscale) with instructions, and ends with
+    `legion doctor` shown as a checklist.
+  - **After that, the window is the hub UI**, the same React app the engine serves. Other devices keep using the
+    browser over the tailnet.
+  - **Setup steps live in scripts, not in the app.** The wizard runs the legion's rerunnable host bootstrap, so a
+    headless server can run the same steps over SSH and there is one setup path to maintain.
+  - **Order:** the bootstrap script first (needed for new machines anyway), the UI in Phase 3, then the app wraps
+    both.
+  - Why: a hub usually runs unattended, and the owner wants installing it to be one step, with a UI to look at while
+    it runs.
+  - Still open: whether the app lives in this repo or a small packaging repo (it installs both projects; it should
+    not live in the `legion` CLI).
+
+Settled 2026-12-02:
+- **Phase 2's recall bar:** the done-when "matches or beats today's recall tests" means recall through `search
+  --recall` beats the old recall hook on the same messages, with no false attaches and the median answer under 200
+  tokens. It doesn't mean 18 of 18 on a new set: the old hook's own 25 test messages were never saved, and on the
+  real-vault set drafted for Task 2f it gets 9 of 19 first with 1 false attach, against recall's 12 first, 16 found
+  and none. Why: the misses left are word mismatches (a message and its bullet share almost no words), which BM25
+  can't reach; they are the trigger for the `semantic` extra (Phases, item 6), not a reason to hold Phase 2.
+
+Settled 2026-12-06 (owner decision, from Phase 2's gate):
+- **One `nothing` case in the real-vault eval is replaced.** The vault has since gained a note on that case's topic,
+  so recall now attaches one of its bullets. The new case is a message nothing in the vault answers. Why: as with
+  G2, the vault grew; the case no longer tests what it was written to test.
+- **Phase 2's eval gate is the vault's last commit** (of 2026-12-05, with the new case): 13 of 19 first, 15 found, no
+  false attaches, median answer 125 tokens. One case sits on the attach threshold (strength 1.603 against
+  `min_strength` 1.6) and drops below it on the working tree, whose eight new bullets make one of its words slightly
+  more common. `min_strength` stays as it is (issue #20). Why: search didn't change; tuning a threshold to pass a
+  gate would hide the drift. The drift is the word-mismatch limit that triggers the `semantic` extra.
+
+Settled 2026-12-04 (owner decision, from Task 2f's gate, G2):
+- **The real-vault eval:** its 27 cases keep their labels as drafted, and its gate is the result on the migrated vault:
+  13 of 19 first, 15 found, no false attaches, median answer under 200 tokens. Why: bullets added since the draft
+  now outrank a few expected ones, which is the vault growing, not search getting worse. The file lives in the
+  vault's own repository as `eval/recall.toml`.
+
+Settled 2026-12-03 (owner decision, from Task 2f's increment 6):
+- **The engine runs natively, not in WSL.** On the hub (the laptop), `praetoriumd` runs on Windows, with the vault on
+  Windows' own disk next to Obsidian. The Tauri app installs it natively: Windows first, macOS and Linux later. The
+  legion's foreman, coordinator and Linux worker stay in the laptop's `legion` distro, and Windows projects keep going
+  to Windows workers.
+  - Why:
+    - the engine is standard-library Python that passes its tests on Windows, and it isn't an agent, so the Linux
+      sandbox gives it nothing;
+    - a product people install should run natively where they keep their vaults;
+    - Obsidian and the engine then share one disk, and nothing crosses WSL's `/mnt/c`, which is slow and passes no
+      file-change events.
+  - **Reaching it:**
+    - Tailscale on the laptop moves from the distro to Windows, as on the desktop;
+    - the engine listens on loopback and Windows' tailnet address;
+    - agents in the distro and on other workers reach it by the hub's tailnet name, on port 7341 (the address
+      itself belongs in the private config);
+    - a Task Scheduler task starts it at boot; the laptop already signs in automatically.
+  - **The vault fence moves below the agent tools.** It no longer depends on one agent CLI's hooks:
+    - the `legion` Windows account is denied the vault folder in its NTFS permissions;
+    - Linux agents can't see `C:` (automount is off in the distro);
+    - other workers hold no copy.
+    - The legion's vault guardrail hook (Task 2f) stays as a second layer, with its message pointing to `prae`.
+  - **Costs:**
+    - each `prae` call gains one hop, on the machine or over the tailnet: milliseconds, to be measured at 2f's gate;
+    - phone SSH into the distro goes through `tailscale serve`: SSH works, mosh doesn't, as on the desktop.
+  - **What this changes:**
+    - the "Engine host" default this replaced (removed);
+    - Task 2f's gate runs the engine on the laptop's Windows;
+    - wire-legion's `docs/host-setup.md`;
+    - the legion plan's hosts section (§1).
+
 Defaults in use until the owner says otherwise:
-- **Engine host:** the hub (laptop, WSL), next to the `vault` loop's clone.
 - **UI stack:** React.
 
 Still open:

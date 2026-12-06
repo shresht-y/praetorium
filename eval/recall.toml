@@ -1,0 +1,140 @@
+# Retrieval eval over eval/vault: messages as someone would type them, each with the bullet that should come first,
+# or `nothing = true` when nothing should be attached. Format and metrics: docs/eval.md.
+# Run: prae eval eval/recall.toml --vault eval/vault
+
+[search]
+recall = true  # what the recall hook asks for: the vault's [recall] rule, plain words
+
+[gate]  # today's result, as a floor: CI fails on a regression
+hits = 17
+found = 18
+false_attaches = 0
+median_tokens = 200
+
+[[case]]
+q = "my script fails with database is locked when two workers write to sqlite at the same time"
+note = "SQLite"
+match = "busy_timeout = 5000"
+
+[[case]]
+q = "I copied the sqlite db to another machine and the newest rows are missing"
+note = "SQLite"
+match = "wal_checkpoint"
+
+[[case]]
+q = "after cloning the repo on windows git says every line of every file changed"
+note = "Git"
+match = "core.autocrlf"
+
+[[case]]
+q = "github rejected my push because of a 150 MB file even though I deleted it already"
+note = "Git"
+match = "filter-repo"
+
+[[case]]
+q = "I ran git reset --hard by mistake, how do I get my commits back"
+note = "Git"
+match = "git reflog"
+
+[[case]]
+q = "my laptop gets hot in the bag overnight and the battery is empty in the morning"
+note = "Windows"
+match = "Modern Standby"
+
+[[case]]
+q = "python prints weird garbled characters in the windows terminal instead of accents"
+note = "Windows"
+match = "PYTHONUTF8"
+
+[[case]]
+q = "Ctrl+C won't stop my python server in powershell"
+note = "Windows"
+match = "Ctrl+Break"
+
+[[case]]
+q = "uv run can't find a package I installed with pip"
+note = "Python packaging"
+match = "uv add"
+
+[[case]]
+q = "I added a new command under project.scripts in pyproject but the command doesn't exist"
+note = "Python packaging"
+match = "entry points are written at install time"
+
+[[case]]
+q = "every docker build reinstalls all the dependencies from scratch, it is so slow"
+note = "Docker"
+match = "Copy the lock file first"
+
+[[case]]
+q = "my container can't connect to the postgres running on my host at localhost"
+note = "Docker"
+match = "host.docker.internal"
+
+[[case]]
+q = "the docker container stops immediately after docker run, why does it exit"
+note = "Docker"
+match = "foreground"
+
+[[case]]
+q = "the dependency cache never hits in github actions, every run downloads everything again"
+note = "GitHub Actions"
+match = "lock file's hash"
+
+[[case]]
+q = "a required status check was skipped and the pull request merged anyway"
+note = "GitHub Actions"
+match = "skipped required job"
+
+[[case]]
+q = "the weather app gets 429 too many requests from the forecast API right after a deploy"
+note = "weather-app"
+match = "Stagger the refresh"
+
+[[case]]
+q = "forecast times are an hour wrong since the clocks changed for daylight saving"
+note = "weather-app"
+match = "time zone name"
+
+[[case]]
+q = "invoice totals are off by one cent when the lines are added up"
+note = "invoice-cli"
+match = "integer cents"
+
+[[case]]
+q = "weasyprint import fails on windows with a missing dll"
+note = "invoice-cli"
+match = "GTK runtime"
+
+[[case]]
+q = "the invoice tool gave two invoices the same number on the same day"
+note = "invoice-cli"
+match = "Take the file lock first"
+
+[[case]]
+q = "can you rename this variable to something clearer and add a docstring"
+nothing = true
+
+[[case]]
+q = "what's a good name for a coffee shop with a cat theme"
+nothing = true
+
+[[case]]
+q = "explain the difference between a list and a tuple in python"
+nothing = true
+
+[[case]]
+q = "write a haiku about autumn leaves falling in the park"
+nothing = true
+
+[[case]]
+q = "let's plan the next sprint and pick three issues from the backlog"
+nothing = true
+
+[[case]]
+q = "summarize this article about the history of the printing press"
+nothing = true
+
+[[case]]
+q = "how do I center a div horizontally with flexbox in css"
+nothing = true
