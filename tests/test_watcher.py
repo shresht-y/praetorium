@@ -360,3 +360,33 @@ def test_edits_made_while_the_engine_was_down_are_reported_at_start(vault, token
     with Daemon(vault, tokens, [("127.0.0.1", 0)], quiet=True, watch_interval=0.1):
         wait_for(lambda: external(vault))
     assert [e["note"] for e in external(vault)] == ["Knowledge/SQLite.md"]
+
+
+def test_a_write_and_an_outside_edit_while_the_watcher_starts_are_both_judged(vault, monkeypatch):
+    """At start, the watcher read what the history knew, then looked at the files and took that look as its
+    baseline. A note the history had no record of yet, written through Praetorium and then edited outside in
+    between, went into the baseline unjudged, and the edit was never reported (CI flake in
+    `test_daemon_reports_outside_edits_and_serves_them`, Task 3a). The baseline must never be newer than what was
+    judged."""
+    w = Watcher(vault)
+    real = History.known_contents
+    landed = []
+
+    def known_then_activity(self, paths=None):
+        result = real(self, paths)
+        if not landed:  # once, while catch_up runs: the engine's first write, then an editor's
+            landed.append(True)
+            with Api(vault) as api:
+                api.append("SQLite", "Gotchas", "2026-11-25: through Praetorium.")
+            edit(vault / "Knowledge" / "SQLite.md", "WAL mode leaves", "WAL mode (edited in Obsidian) leaves")
+        return result
+
+    monkeypatch.setattr(History, "known_contents", known_then_activity)
+    try:
+        w.catch_up()
+        monkeypatch.setattr(History, "known_contents", real)
+        assert landed
+        w.poll()
+        assert [e["note"] for e in external(vault)] == ["Knowledge/SQLite.md"]  # the edit, once; not the write
+    finally:
+        w.stop()
