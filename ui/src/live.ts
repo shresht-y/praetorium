@@ -1,5 +1,6 @@
 // How screens reach the one event stream: the shell owns the `EventClient` and hands it down in `EventsContext`.
 import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { engineSkewMs } from "./api.ts";
 import type { EventClient, EventsSnapshot } from "./events.ts";
 import { type AgentPresence, presenceOf } from "./presence.ts";
 
@@ -27,9 +28,9 @@ export function useNow(everyMs: number = TICK_MS): number {
   return now;
 }
 
-/** Each agent seen in the last hour, newest first, with its state now. */
+/** Each agent seen in the last hour, newest first, with its state now in the engine's time. */
 export function usePresence(): AgentPresence[] {
-  const { sightings, skewMs } = useEvents();
+  const { sightings } = useEvents();
   const now = useNow();
-  return useMemo(() => presenceOf(sightings.values(), now, skewMs), [sightings, now, skewMs]);
+  return useMemo(() => presenceOf(sightings.values(), now, engineSkewMs()), [sightings, now]);
 }

@@ -13,7 +13,6 @@ export interface EventsSnapshot {
   connection: Connection;
   events: readonly VaultEvent[]; // newest first, at most FEED_SIZE
   sightings: ReadonlyMap<string, Sighting>; // each agent's newest event
-  skewMs: number; // how far the browser's clock runs ahead of the engine's, as the stream shows it
 }
 
 export const BACKLOG = 100; // events asked for at the start
@@ -23,15 +22,15 @@ export const RETRY_MS = [1_000, 2_000, 5_000, 10_000, 30_000]; // waits between 
 type Source = Pick<EventSource, "onopen" | "onmessage" | "onerror" | "readyState" | "close">;
 
 export class EventClient {
-  private snapshot: EventsSnapshot = { connection: "connecting", events: [], sightings: new Map(), skewMs: 0 };
+  private snapshot: EventsSnapshot = { connection: "connecting", events: [], sightings: new Map() };
   private readonly listeners = new Set<() => void>();
   private source: Source | null = null;
   private timer: number | null = null;
   private lastSeq = 0;
   private failures = 0;
-  private skew: number | null = null;
   private running = false;
   private generation = 0; // a stop() makes answers to earlier requests stale
+  private asked = false; // whether the session was asked about since the stream last opened
   private onSignedOut: () => void = () => undefined;
 
   constructor(private readonly open: (url: string) => Source = (url) => new EventSource(url)) {}
@@ -90,6 +89,7 @@ export class EventClient {
     this.source = source;
     source.onopen = () => {
       this.failures = 0;
+      this.asked = false;
       this.update({ connection: "live" });
     };
     source.onmessage = (message: MessageEvent<string>) => {
@@ -98,6 +98,12 @@ export class EventClient {
     source.onerror = () => {
       if (source.readyState !== EventSource.CLOSED) {
         this.update({ connection: "reconnecting" }); // the browser tries again by itself, from Last-Event-ID
+        // The engine also ends a stream when its sign-in ends (a revoke, a sign-out elsewhere). Ask now rather than
+        // wait for the browser's retry to be refused, about 2 s later (audit L3); once per drop.
+        if (!this.asked) {
+          this.asked = true;
+          void this.ask(this.generation);
+        }
         return;
       }
       // the browser gave up (a 401 when the session ended, or a 503 when the engine is busy): find out which
@@ -128,6 +134,17 @@ export class EventClient {
     });
   }
 
+  /** Sign out if the session has ended; anything else (signed in, or the engine down) leaves the browser retrying. */
+  private async ask(generation: number): Promise<void> {
+    let signedIn: boolean;
+    try {
+      signedIn = (await api.session()).signed_in;
+    } catch (error) {
+      signedIn = !(error instanceof SignedOut);
+    }
+    if (generation === this.generation && !signedIn) this.signedOut();
+  }
+
   private receive(data: string): void {
     let event: VaultEvent;
     try {
@@ -137,16 +154,11 @@ export class EventClient {
     }
     if (typeof event.seq !== "number" || event.seq <= this.lastSeq) return; // already shown
     this.lastSeq = event.seq;
-    // A replayed event arrived late, so the smallest gap between arriving and its time is the clocks' skew (plus
-    // the stream's quarter-second delay).
-    const gap = Date.now() - Date.parse(event.ts);
-    if (Number.isFinite(gap) && (this.skew === null || gap < this.skew)) this.skew = gap;
     const sightings = new Map(this.snapshot.sightings);
     sight(sightings, sightingOf(event));
     this.update({
       events: [event, ...this.snapshot.events].slice(0, FEED_SIZE),
       sightings,
-      skewMs: this.skew ?? 0,
     });
   }
 

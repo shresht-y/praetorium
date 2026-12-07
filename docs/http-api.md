@@ -151,16 +151,23 @@ praetoriumd sync resume --vault PATH          # lift a halt after a conflict (se
   | `DELETE /session` | | `{signed_in: false, expires: null}`; ends the cookie's session, if any, and clears the cookie |
 
   - These three need no credential: they are how a browser gets one.
-  - **The cookie:** `praetorium_session`, `Path=/`, `HttpOnly`, `SameSite=Strict`, `Max-Age` 30 days from sign-in
-    (not renewed by use). It holds a random session secret, never the token. It has no `Secure` flag: the engine
-    serves plain HTTP on loopback and the tailnet, whose WireGuard tunnel encrypts it.
+  - **The cookie:** `praetorium_session_<port>`, named for the port the engine listens on: browsers keep cookies by
+    host, not port, so engines on one host (the hub's and a test engine, say) each keep their own sign-in. It has
+    `Path=/`, `HttpOnly`, `SameSite=Strict`, and `Max-Age` 30 days from sign-in (not renewed by use). It holds a
+    random session secret, never the token. Moving the engine to another port signs browsers out.
+  - **No `Secure` flag:** the engine serves plain HTTP on loopback and the tailnet, whose WireGuard tunnel encrypts
+    it. Over plain HTTP the browser also sends the cookie to **every other web service on the hub's host name**, on
+    any port: don't run services you don't trust on that name, since whoever reads their requests could replay the
+    secret. HTTPS (`Secure`, the `__Host-` prefix) is the real fix, and is in the Backlog.
   - **What it opens:** `GET` requests (reads, `GET /events` and its stream, `/health`, `/sync`) without an
     `Authorization` header. Writes (`/ops/*`), leases (`POST /leases`, renew, release) and `/mcp` answer `401` to
     it: they need the bearer token. Requests it opens run as the identity headers say, as any other (a guest
     without them).
   - **Origin:** a request the cookie opens, and `POST`/`DELETE /session`, are refused `403 forbidden` when they
-    carry an `Origin` that isn't the request's own `Host` (scheme aside), so only pages the engine served can use
-    or change the sign-in. A host name is fine, the hub's tailnet name included: a page on another name that
+    carry an `Origin` that isn't the request's own `Host` (scheme aside), so pages that send an `Origin` can use or
+    change the sign-in only if the engine served them. Browsers send no `Origin` on a plain `GET` from an `<img>` or
+    `<script>`; when they send `Sec-Fetch-Site` (to HTTPS and loopback origins), a request the cookie opens is
+    refused `403 forbidden` unless it says `same-origin` or `none`. A host name is fine, the hub's tailnet name included: a page on another name that
     resolves to the engine (DNS rebinding) gets no cookie from the browser, and signing in needs the token.
   - **Sessions are stored** next to the token file, in `sessions` (owner-only like it): one line per session with
     the SHA-256 of its secret, the digest of the token it was signed in with, and its creation and expiry times.

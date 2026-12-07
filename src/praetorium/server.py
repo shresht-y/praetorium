@@ -64,7 +64,7 @@ from praetorium.private import open_warning
 from praetorium.running import STOP_POLL_S, STOP_WAIT_S, Claim, describe, engine_info, request_stop, running
 from praetorium.schema import schema_stamp
 from praetorium.search import UNITS
-from praetorium.sessions import COOKIE, SESSION_S, SessionStore
+from praetorium.sessions import SESSION_S, SessionStore, cookie_name
 from praetorium.stream import MAX_STREAMS, PAGE, Broadcaster, StreamsFull, Subscription
 from praetorium.sync import COMMIT_EVERY_S, MAX_EVERY_S, MIN_EVERY_S, PULL_EVERY_S, Sync, SyncError, SyncLoop
 from praetorium.tokens import TokenStore, default_path
@@ -946,13 +946,19 @@ class Handler(BaseHTTPRequestHandler):
             values[key] = value
         return checked(make(values["agent"], values["role"], values["session"]))
 
+    @property
+    def _cookie_name(self) -> str:
+        """This engine's sign-in cookie: named for the port the request came in on (every listener shares it)."""
+        return cookie_name(self.server.server_address[1])
+
     def _cookie(self) -> str:
         """The sign-in cookie's secret, or "" without one. Split by hand rather than with `http.cookies`, which stops
         at the first pair it can't parse: on `localhost` the browser also sends other local servers' cookies, and
         one odd value from them mustn't hide ours."""
+        mine = self._cookie_name
         for pair in (self.headers.get("Cookie") or "").split(";"):
             name, _, value = pair.strip().partition("=")
-            if name == COOKIE and value:
+            if name == mine and value:
                 return value.strip()
         return ""
 
@@ -962,6 +968,15 @@ class Handler(BaseHTTPRequestHandler):
         if (origin := self.headers.get("Origin")) is not None and not same_origin(origin, self.headers.get("Host", "")):
             self._skip_body(UNAUTH_DRAIN)
             raise HttpError(403, "forbidden", "The engine answers its own pages only (Origin isn't this host).")
+
+    def _check_fetch_site(self) -> None:
+        """Refuse a cookie request a browser says another site or port made (`Sec-Fetch-Site`). Browsers send no
+        `Origin` on a GET from an `<img>` or `<script>`, but they do send this header, to trustworthy origins
+        (HTTPS and loopback). Without it there is nothing to check (audit M1)."""
+        site = self.headers.get("Sec-Fetch-Site")
+        if site is not None and site not in ("same-origin", "none"):
+            self._skip_body(UNAUTH_DRAIN)
+            raise HttpError(403, "forbidden", f"The engine answers its own pages only (Sec-Fetch-Site: {site}).")
 
     def _authorize(self, method: str, parts: list[str]) -> Callable[[], bool]:
         """Check the request's credential before its body is read. Returns a check that the credential still holds,
@@ -979,6 +994,7 @@ class Handler(BaseHTTPRequestHandler):
         elif (secret := self._cookie()) and engine.sessions.check(secret) is not None:
             if method == "GET" and parts != ["mcp"]:
                 self._check_origin()
+                self._check_fetch_site()
                 return lambda: engine.sessions.check(secret) is not None
             self._skip_body(UNAUTH_DRAIN)
             raise HttpError(
@@ -1051,7 +1067,7 @@ class Handler(BaseHTTPRequestHandler):
             self._skip_body(UNAUTH_DRAIN)
             if secret := self._cookie():
                 engine.sessions.end(secret)
-            cleared = f"{COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict"
+            cleared = f"{self._cookie_name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict"
             return 200, {"signed_in": False, "expires": None}, {"Set-Cookie": cleared}
         size = self._length()
         if size is None or size > SIGNIN_MAX:
@@ -1064,7 +1080,7 @@ class Handler(BaseHTTPRequestHandler):
         if entry is None:
             raise HttpError(401, "unauthorized", "That isn't a valid token. Send the token as `token` in a JSON body.")
         secret, session = engine.sessions.start(entry)
-        cookie = f"{COOKIE}={secret}; Path=/; Max-Age={SESSION_S}; HttpOnly; SameSite=Strict"
+        cookie = f"{self._cookie_name}={secret}; Path=/; Max-Age={SESSION_S}; HttpOnly; SameSite=Strict"
         expires = datetime.fromtimestamp(session.expires, UTC)
         return 201, {"signed_in": True, "expires": _iso(expires)}, {"Set-Cookie": cookie}
 

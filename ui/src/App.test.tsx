@@ -101,6 +101,24 @@ describe("the shell", () => {
     expect(engine.signedIn).toBe(false);
   });
 
+  test("M3: a sign-out that fails keeps the shell and says so; trying again signs out", async () => {
+    const engine = fakeEngine(true);
+    const user = userEvent.setup();
+    render(<App />);
+    engine.signOut = "network-error"; // the engine restarting, or the tailnet down
+    await user.click(await screen.findByRole("button", { name: "Sign out" }));
+    expect(await screen.findByText("Couldn't sign out: Can't reach the engine. Try again.")).toBeDefined();
+    expect(screen.queryByLabelText("Token")).toBeNull();
+    expect(engine.signedIn).toBe(true);
+    engine.signOut = { status: 502, body: {} }; // a proxy's error isn't a sign-out either
+    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    expect(await screen.findByText("Couldn't sign out: HTTP 502. Try again.")).toBeDefined();
+    engine.signOut = null;
+    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    expect(await screen.findByLabelText("Token")).toBeDefined();
+    expect(engine.signedIn).toBe(false);
+  });
+
   test("a session that ends elsewhere brings the sign-in screen back at the next status check", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {

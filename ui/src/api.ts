@@ -21,8 +21,26 @@ export class EngineError extends Error {
   }
 }
 
+let skewMs = 0;
+
+/** How far the browser's clock runs ahead of the engine's, in milliseconds, from the `Date` header of the engine's
+ * latest answer (0 until one comes). Presence reads it: an agent is idle 20 s after its last event in the engine's
+ * time. The answers come at least every `STATUS_EVERY_MS`, so a clock corrected on either side is followed. (Not from
+ * events' times: a replayed event is late, and would make idle agents look active; audit M2.) */
+export function engineSkewMs(): number {
+  return skewMs;
+}
+
+function noteClock(date: string | null, sent: number, received: number): void {
+  const engine = Date.parse(date ?? "");
+  if (!Number.isFinite(engine)) return;
+  // the header holds whole seconds, rounded down: the engine's time was within that second when it answered
+  skewMs = (sent + received) / 2 - (engine + 500);
+}
+
 async function request(method: string, path: string, body?: unknown): Promise<unknown> {
   let response: Response;
+  const sent = Date.now();
   try {
     response = await fetch(path, {
       method,
@@ -33,6 +51,7 @@ async function request(method: string, path: string, body?: unknown): Promise<un
   } catch {
     throw new EngineError("Can't reach the engine.", null);
   }
+  noteClock(response.headers.get("Date"), sent, Date.now());
   if (response.status === 401) {
     throw new SignedOut();
   }

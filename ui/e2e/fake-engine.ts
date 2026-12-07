@@ -20,7 +20,7 @@ const { values } = parseArgs({ options: { port: { type: "string", default: Strin
 const PORT = Number(values.port);
 const SPEED = Number(values.speed);
 const LEAD_MS = 500; // the first recorded event comes this long after a reset
-const COOKIE = "praetorium_session";
+const COOKIE = `praetorium_session_${String(PORT)}`; // per port, as the engine names it (audit M1)
 const UI_DIST = resolve(import.meta.dirname, "..", "..", "src", "praetorium", "ui_dist");
 const CONTENT_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -192,7 +192,7 @@ const server = createServer((req, res) => {
           state.sessions.delete(session);
           for (const s of state.streams) if (s.session === session) s.res.end(); // as the engine: the stream ends
         }
-        json(res, 200, { signed_in: false, expires: null }, { "Set-Cookie": `${COOKIE}=; Path=/; Max-Age=0` });
+        json(res, 200, { signed_in: false, expires: null }, { "Set-Cookie": `${COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict` });
         return;
     }
     if (session === null) {

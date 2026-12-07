@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, EngineError } from "./api.ts";
+import { api, EngineError, SignedOut } from "./api.ts";
 import { Shell } from "./components/Shell.tsx";
 import { SignIn } from "./components/SignIn.tsx";
 
@@ -11,6 +11,7 @@ export function App() {
   const [state, setState] = useState<State>("checking");
 
   const [attempt, setAttempt] = useState(0); // asking again after "can't reach the engine"
+  const [signOutError, setSignOutError] = useState<string | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -33,12 +34,20 @@ export function App() {
     setState("signed-out");
   }, []);
 
+  /** Only the engine saying so counts as signed out: the cookie is HttpOnly, so the page can't clear it itself, and
+   * a sign-in screen over a live session would mislead (audit M3). */
   const signOut = useCallback(async () => {
     try {
       await api.signOut();
-    } finally {
-      setState("signed-out");
+    } catch (error) {
+      if (!(error instanceof SignedOut)) {
+        const reason = error instanceof Error ? error.message : String(error);
+        setSignOutError(`Couldn't sign out: ${reason.replace(/\.$/, "")}. Try again.`);
+        return;
+      }
     }
+    setSignOutError(null);
+    setState("signed-out");
   }, []);
 
   switch (state) {
@@ -69,6 +78,6 @@ export function App() {
         />
       );
     case "signed-in":
-      return <Shell onSignOut={() => void signOut()} onSignedOut={signedOut} />;
+      return <Shell onSignOut={() => void signOut()} onSignedOut={signedOut} signOutError={signOutError} />;
   }
 }

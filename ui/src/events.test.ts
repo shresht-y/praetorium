@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, type Mock, test, vi } from "vitest";
+import { api, engineSkewMs } from "./api.ts";
 import { BACKLOG, EventClient, FEED_SIZE, RETRY_MS } from "./events.ts";
+import { presenceOf } from "./presence.ts";
 
 const [FIRST_WAIT, SECOND_WAIT] = RETRY_MS as [number, number];
 import { type FakeEngine, fakeEngine } from "./test/fakeEngine.ts";
@@ -110,16 +112,22 @@ describe("the stream", () => {
     expect(sightings.get("bo")?.active).toBe("waiting");
   });
 
-  test("works out how far the browser's clock is from the engine's", async () => {
+  test("M2: a replayed event doesn't make an idle agent look active", async () => {
     client.start(signedOut);
     await settle();
     const source = FakeEventSource.latest();
-    source.send(vaultEvent(1, "ada", "read", { ageS: 40 })); // a replay: late, or a clock 40 s fast
-    expect(client.getSnapshot().skewMs).toBe(40_000);
-    source.send(vaultEvent(2, "ada", "read", { ageS: 25 })); // live: the clock is 25 s fast
-    expect(client.getSnapshot().skewMs).toBe(25_000);
-    source.send(vaultEvent(3, "ada", "read", { ageS: 60 })); // a late one doesn't undo that
-    expect(client.getSnapshot().skewMs).toBe(25_000);
+    source.send(vaultEvent(1, "scribe", "lease", { ageS: 180 })); // replayed after the page slept, 3 min late
+    const states = presenceOf(client.getSnapshot().sightings.values(), Date.now(), engineSkewMs());
+    expect(states.map((p) => `${p.agent}:${p.state}`)).toEqual(["scribe:idle"]);
+  });
+
+  test("M2: the engine's clock comes from its Date header, and follows a correction", async () => {
+    engine.behindMs = 40_000; // the browser's clock runs 40 s fast
+    await api.health();
+    expect(Math.abs(engineSkewMs() - 40_000)).toBeLessThanOrEqual(500);
+    engine.behindMs = 10_000; // one of the clocks was corrected
+    await api.health();
+    expect(Math.abs(engineSkewMs() - 10_000)).toBeLessThanOrEqual(500);
   });
 });
 
@@ -133,6 +141,38 @@ describe("losing the stream", () => {
     expect(client.getSnapshot().connection).toBe("reconnecting");
     source.open();
     expect(client.getSnapshot().connection).toBe("live");
+    expect(FakeEventSource.instances).toHaveLength(1);
+  });
+
+  test("L3: a stream the engine ends because the session ended signs out at once, not after the retry", async () => {
+    client.start(signedOut);
+    await settle();
+    const source = FakeEventSource.latest();
+    source.open();
+    engine.signedIn = false; // revoked on the hub
+    source.drop(); // the engine closed the stream; the browser would retry in 2 s
+    await settle(); // no time passes
+    expect(signedOut).toHaveBeenCalledOnce();
+    expect(client.getSnapshot().connection).toBe("signed-out");
+    expect(source.closed).toBe(true);
+  });
+
+  test("L3: a drop while still signed in asks once, then leaves the browser to reconnect", async () => {
+    client.start(signedOut);
+    await settle();
+    const source = FakeEventSource.latest();
+    source.open();
+    const asked = () => engine.calls.filter((c) => c === "GET /session").length;
+    source.drop();
+    source.drop(); // the engine is down: the browser's retries fail too
+    await settle();
+    expect(asked()).toBe(1);
+    expect(client.getSnapshot().connection).toBe("reconnecting");
+    source.open();
+    source.drop(); // a new drop after the stream came back asks again
+    await settle();
+    expect(asked()).toBe(2);
+    expect(signedOut).not.toHaveBeenCalled();
     expect(FakeEventSource.instances).toHaveLength(1);
   });
 

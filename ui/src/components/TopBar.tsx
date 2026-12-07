@@ -38,11 +38,13 @@ export function TopBar({
   active,
   status,
   onSignOut,
+  signOutError = null,
   compact,
 }: {
   active: ScreenId;
   status: EngineStatus;
   onSignOut: () => void;
+  signOutError?: string | null;
   compact: boolean;
 }) {
   const { health, sync, reachable } = status;
@@ -78,6 +80,11 @@ export function TopBar({
           {compact ? <span className="visually-hidden">{stream.text}</span> : stream.text}
         </span>
       </div>
+      {signOutError !== null && (
+        <span className="signout-error" role="alert">
+          {signOutError}
+        </span>
+      )}
       <button type="button" className="icon-button" aria-label="Sign out" title="Sign out" onClick={onSignOut}>
         <LogOut size={18} aria-hidden="true" />
       </button>

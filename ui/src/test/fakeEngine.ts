@@ -25,6 +25,8 @@ export interface FakeEngine {
   events: VaultEvent[] | "network-error"; // newest first, as `GET /events` lists them
   agents: AgentSeen[];
   calls: string[];
+  behindMs: number; // how far the engine's clock is behind the browser's, as its Date header shows
+  signOut: Answer | null; // what DELETE /session answers instead of signing out, when set
 }
 
 export function fakeEngine(signedIn = false): FakeEngine {
@@ -36,10 +38,13 @@ export function fakeEngine(signedIn = false): FakeEngine {
     events: [],
     agents: [],
     calls: [],
+    behindMs: 0,
+    signOut: null,
   };
   const reply = (answer: Answer): Response => {
     if (answer === "network-error") throw new TypeError("Failed to fetch");
-    return new Response(JSON.stringify(answer.body), { status: answer.status });
+    const date = new Date(Date.now() - engine.behindMs).toUTCString();
+    return new Response(JSON.stringify(answer.body), { status: answer.status, headers: { Date: date } });
   };
   vi.stubGlobal("fetch", (input: string, init?: RequestInit) => {
     const method = init?.method ?? "GET";
@@ -55,6 +60,7 @@ export function fakeEngine(signedIn = false): FakeEngine {
         return Promise.resolve(reply({ status: 201, body: { signed_in: true, expires: "2027-01-05T10:00:00Z" } }));
       }
       case "DELETE /session":
+        if (engine.signOut !== null) return Promise.resolve(reply(engine.signOut));
         engine.signedIn = false;
         return Promise.resolve(reply({ status: 200, body: { signed_in: false, expires: null } }));
       case "GET /health":

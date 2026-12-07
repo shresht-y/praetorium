@@ -1,6 +1,6 @@
 // Smoke tests: the built UI in a real browser, against the fake engine replaying a recorded event stream.
 import { expect, type Page, test } from "@playwright/test";
-import { FAKE_TOKEN, FAKE_VAULT } from "./constants.ts";
+import { FAKE_PORT, FAKE_TOKEN, FAKE_VAULT } from "./constants.ts";
 
 test.beforeEach(async ({ request }) => {
   const reset = await request.post("/__fake/reset");
@@ -26,7 +26,7 @@ test("sign in: a wrong token is refused, the right one opens the shell", async (
   await expect(page.getByRole("navigation", { name: "Breadcrumb" })).toContainText(FAKE_VAULT);
   await expect(page.getByText("Engine 0.0.0-fake")).toBeVisible();
   const cookies = await page.context().cookies();
-  expect(cookies.find((c) => c.name === "praetorium_session")).toMatchObject({ httpOnly: true, sameSite: "Strict" });
+  expect(cookies.find((c) => c.name === `praetorium_session_${String(FAKE_PORT)}`)).toMatchObject({ httpOnly: true, sameSite: "Strict" });
   expect(await page.evaluate(() => document.cookie)).toBe(""); // page scripts can't read it
 });
 
@@ -71,7 +71,8 @@ test("a session ended elsewhere brings the sign-in screen back through the strea
   const other = await context.newPage(); // same cookie: signing out there ends this page's session too
   await other.goto("/app/favicon.svg");
   await other.evaluate(() => fetch("/session", { method: "DELETE" }));
-  await expect(page.getByLabel("Token")).toBeVisible({ timeout: 5_000 }); // well before the 15 s status poll
+  // at once (audit L3): the page asks for its session when the stream drops, not after the browser's 2 s retry
+  await expect(page.getByLabel("Token")).toBeVisible({ timeout: 1_500 });
 });
 
 test.describe("on a phone", () => {

@@ -11,7 +11,15 @@ import { TopBar } from "./TopBar.tsx";
 /** The signed-in app: the rail, the breadcrumb bar, and the screens, in panes on a desktop or stacked on a phone.
  * The URL names the current screen (`/app/<screen>`), so a reload, a link or Back lands on it. The shell keeps the
  * one event stream open for every screen (`EventsContext`). */
-export function Shell({ onSignOut, onSignedOut }: { onSignOut: () => void; onSignedOut: () => void }) {
+export function Shell({
+  onSignOut,
+  onSignedOut,
+  signOutError = null,
+}: {
+  onSignOut: () => void;
+  onSignedOut: () => void;
+  signOutError?: string | null;
+}) {
   const phone = useIsPhone();
   const status = useEngineStatus(onSignedOut);
   const [active, setActive] = useState<ScreenId>(() => screenFromPath(location.pathname));
@@ -48,7 +56,7 @@ export function Shell({ onSignOut, onSignedOut }: { onSignOut: () => void; onSig
     <EventsContext value={events}>
       <div className={phone ? "shell shell-phone" : "shell"}>
         {!phone && <Rail variant="rail" active={active} onSelect={select} />}
-        <TopBar active={active} status={status} onSignOut={onSignOut} compact={phone} />
+        <TopBar active={active} status={status} onSignOut={onSignOut} signOutError={signOutError} compact={phone} />
         <main className="workspace">
           {phone ? <ScreenView id={active} /> : <DockWorkspace active={active} onActivate={select} />}
         </main>

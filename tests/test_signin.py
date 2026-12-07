@@ -13,7 +13,7 @@ import pytest
 
 from conftest import events
 from praetorium.server import ROUTES, same_origin
-from praetorium.sessions import COOKIE, MAX_SESSIONS, SESSION_S, SessionStore
+from praetorium.sessions import MAX_SESSIONS, SESSION_S, SessionStore, cookie_name
 
 
 def call(daemon, method: str, path: str, body=None, *, headers=None, raw: bytes | None = None):
@@ -29,16 +29,22 @@ def call(daemon, method: str, path: str, body=None, *, headers=None, raw: bytes 
         conn.close()
 
 
+def port(daemon) -> int:
+    return int(daemon.urls[0].rsplit(":", 1)[1])
+
+
 def sign_in(daemon, token: str) -> str:
     status, headers, body = call(daemon, "POST", "/session", {"token": token})
     assert status == 201 and body["signed_in"] is True, body
     name, _, rest = headers["Set-Cookie"].partition("=")
-    assert name == COOKIE
+    assert name == cookie_name(port(daemon))
     return rest.split(";")[0]
 
 
-def jar(secret: str) -> dict[str, str]:
-    return {"Cookie": f"{COOKIE}={secret}"}
+def jar(secret: str, daemon=None, *, for_port: int | None = None) -> dict[str, str]:
+    """A Cookie header holding the sign-in for `daemon` (or `for_port`)."""
+    name = cookie_name(for_port if for_port is not None else port(daemon))
+    return {"Cookie": f"{name}={secret}"}
 
 
 def origin(daemon) -> str:
@@ -52,16 +58,19 @@ def test_signing_in_sets_a_strict_http_only_cookie_good_for_reads(daemon, token)
     assert {"Path=/", f"Max-Age={SESSION_S}", "HttpOnly", "SameSite=Strict"} <= set(attrs)
     secret = attrs[0].split("=", 1)[1]
     assert secret and token not in headers["Set-Cookie"]  # the cookie is a session, never the token
-    assert call(daemon, "GET", "/session", headers=jar(secret))[2] == {"signed_in": True, "expires": body["expires"]}
+    assert call(daemon, "GET", "/session", headers=jar(secret, daemon))[2] == {
+        "signed_in": True,
+        "expires": body["expires"],
+    }
     for path in ("/search?q=sqlite", "/notes/SQLite", "/graph", "/agents", "/events", "/health", "/sync"):
-        assert call(daemon, "GET", path, headers=jar(secret))[0] == 200, path
-    assert call(daemon, "GET", "/health", headers=jar(secret))[2]["vault"] == "vault"  # for the breadcrumb
+        assert call(daemon, "GET", path, headers=jar(secret, daemon))[0] == 200, path
+    assert call(daemon, "GET", "/health", headers=jar(secret, daemon))[2]["vault"] == "vault"  # for the breadcrumb
 
 
 def test_without_a_session_nothing_opens(daemon):
     assert call(daemon, "GET", "/session")[2] == {"signed_in": False, "expires": None}
     assert call(daemon, "GET", "/search?q=sqlite")[0] == 401
-    assert call(daemon, "GET", "/search?q=sqlite", headers=jar("made-up"))[0] == 401
+    assert call(daemon, "GET", "/search?q=sqlite", headers=jar("made-up", daemon))[0] == 401
     # a malformed Cookie header counts as none: 401, not a crash
     assert call(daemon, "GET", "/health", headers={"Cookie": 'a"b; =; praetorium_session'})[0] == 401
 
@@ -71,7 +80,8 @@ def test_other_cookies_on_the_host_dont_hide_the_sign_in(daemon, token):
     value, a pair named like an attribute) must not hide ours."""
     secret = sign_in(daemon, token)
     for others in ('prefs={"a":1}', "expires=1", "a,b=c", "path=/x; other"):
-        for header in (f"{others}; {COOKIE}={secret}", f"{COOKIE}={secret}; {others}"):
+        name = cookie_name(port(daemon))
+        for header in (f"{others}; {name}={secret}", f"{name}={secret}; {others}"):
             assert call(daemon, "GET", "/health", headers={"Cookie": header})[0] == 200, header
 
 
@@ -93,7 +103,7 @@ def test_the_cookie_cannot_write(daemon, token, vault, method, path):
     secret = sign_in(daemon, token)
     before = len(events(vault))
     body = {"note": "SQLite", "section": "Gotchas", "text": "2026-12-06: x", "path": "New.md", "props": {"a": 1}}
-    status, _, payload = call(daemon, method, path, body, headers=jar(secret))
+    status, _, payload = call(daemon, method, path, body, headers=jar(secret, daemon))
     assert (status, payload["error"]) == (401, "unauthorized"), payload
     assert "reads and the event stream only" in payload["message"]
     assert len(events(vault)) == before  # nothing ran
@@ -103,29 +113,76 @@ def test_the_cookie_cannot_write_even_with_the_right_body(daemon, token, vault):
     secret = sign_in(daemon, token)
     text = (vault / "Knowledge" / "SQLite.md").read_bytes()
     body = {"note": "SQLite", "section": "Gotchas", "text": "2026-12-06: written with a cookie"}
-    assert call(daemon, "POST", "/ops/append", body, headers=jar(secret))[0] == 401
+    assert call(daemon, "POST", "/ops/append", body, headers=jar(secret, daemon))[0] == 401
     assert (vault / "Knowledge" / "SQLite.md").read_bytes() == text
     # the bearer token still writes, cookie or not
-    both = {**jar(secret), "Authorization": f"Bearer {token}"}
+    both = {**jar(secret, daemon), "Authorization": f"Bearer {token}"}
     assert call(daemon, "POST", "/ops/append", body, headers=both)[0] == 200
 
 
 def test_a_wrong_bearer_token_is_not_rescued_by_the_cookie(daemon, token):
     secret = sign_in(daemon, token)
-    headers = {**jar(secret), "Authorization": "Bearer prae_wrong"}
+    headers = {**jar(secret, daemon), "Authorization": "Bearer prae_wrong"}
     assert call(daemon, "GET", "/health", headers=headers)[0] == 401
 
 
 def test_pages_on_another_origin_get_nothing(daemon, token):
     secret = sign_in(daemon, token)
     evil = {"Origin": "http://evil.example:7341"}
-    status, _, payload = call(daemon, "GET", "/health", headers={**jar(secret), **evil})
+    status, _, payload = call(daemon, "GET", "/health", headers={**jar(secret, daemon), **evil})
     assert (status, payload["error"]) == (403, "forbidden")
-    assert call(daemon, "GET", "/health", headers={**jar(secret), "Origin": origin(daemon)})[0] == 200
+    assert call(daemon, "GET", "/health", headers={**jar(secret, daemon), "Origin": origin(daemon)})[0] == 200
     status, headers, _ = call(daemon, "POST", "/session", {"token": token}, headers=evil)
     assert status == 403 and "Set-Cookie" not in headers
-    assert call(daemon, "DELETE", "/session", headers={**jar(secret), **evil})[0] == 403
-    assert call(daemon, "GET", "/health", headers=jar(secret))[0] == 200  # not signed out by the other page
+    assert call(daemon, "DELETE", "/session", headers={**jar(secret, daemon), **evil})[0] == 403
+    assert call(daemon, "GET", "/health", headers=jar(secret, daemon))[0] == 200  # not signed out by the other page
+
+
+def test_m1_two_engines_on_one_host_keep_their_own_sign_ins(daemon, token, vault, tmp_path):
+    """Audit M1: browsers scope cookies by host, not port. A second engine on the same host, with its own token file,
+    must not replace the first one's sign-in in the browser's one cookie jar."""
+    import shutil
+
+    from praetorium.server import Daemon
+    from praetorium.tokens import TokenStore
+
+    other_vault = shutil.copytree(vault, tmp_path / "other" / "vault", ignore=shutil.ignore_patterns(".praetorium"))
+    other_tokens = TokenStore(tmp_path / "other" / "tokens")
+    other_token, _ = other_tokens.new("other")
+    other = Daemon(other_vault, other_tokens, [("127.0.0.1", 0)], quiet=True)
+    other.start()
+    try:
+        assert port(other) != port(daemon)
+        first, second = sign_in(daemon, token), sign_in(other, other_token)
+        # one jar for the host: the browser sends both cookies to both engines
+        both = {"Cookie": f"{jar(first, daemon)['Cookie']}; {jar(second, other)['Cookie']}"}
+        assert call(daemon, "GET", "/health", headers=both)[0] == 200
+        assert call(other, "GET", "/health", headers=both)[0] == 200
+        assert call(daemon, "GET", "/session", headers=both)[2]["signed_in"] is True
+        # one engine's cookie opens nothing on the other
+        assert call(other, "GET", "/health", headers=jar(first, for_port=port(other)))[0] == 401
+        # signing out of one clears only its own cookie
+        _, headers, _ = call(other, "DELETE", "/session", headers=both)
+        assert headers["Set-Cookie"].startswith(f"{cookie_name(port(other))}=;")
+        assert call(daemon, "GET", "/health", headers=both)[0] == 200
+    finally:
+        other.stop()
+
+
+@pytest.mark.parametrize(
+    ("site", "status"), [("same-origin", 200), ("none", 200), ("same-site", 403), ("cross-site", 403)]
+)
+def test_m1_a_cookie_request_another_site_or_port_made_is_refused(daemon, token, site, status):
+    """Audit M1: a page on another port of the same host (same-site) or elsewhere can make no-CORS GETs that carry
+    the cookie and no Origin; where the browser says so in Sec-Fetch-Site, the engine refuses them."""
+    secret = sign_in(daemon, token)
+    got, _, payload = call(daemon, "GET", "/search?q=sqlite", headers={**jar(secret, daemon), "Sec-Fetch-Site": site})
+    assert got == status, payload
+    if status == 403:
+        assert payload["error"] == "forbidden"
+    # the bearer token isn't a browser credential: the header doesn't matter to it
+    bearer = {"Authorization": f"Bearer {token}", "Sec-Fetch-Site": site}
+    assert call(daemon, "GET", "/search?q=sqlite", headers=bearer)[0] == 200
 
 
 def test_same_origin():
@@ -140,10 +197,10 @@ def test_same_origin():
 
 def test_signing_out_ends_the_session_at_once(daemon, token):
     secret = sign_in(daemon, token)
-    status, headers, body = call(daemon, "DELETE", "/session", headers=jar(secret))
+    status, headers, body = call(daemon, "DELETE", "/session", headers=jar(secret, daemon))
     assert status == 200 and body["signed_in"] is False
-    assert headers["Set-Cookie"].startswith(f"{COOKIE}=;") and "Max-Age=0" in headers["Set-Cookie"]
-    assert call(daemon, "GET", "/health", headers=jar(secret))[0] == 401
+    assert headers["Set-Cookie"].startswith(f"{cookie_name(port(daemon))}=;") and "Max-Age=0" in headers["Set-Cookie"]
+    assert call(daemon, "GET", "/health", headers=jar(secret, daemon))[0] == 401
     assert call(daemon, "DELETE", "/session")[0] == 200  # signing out twice, or without a cookie, is fine
 
 
@@ -152,18 +209,18 @@ def test_revoking_the_token_ends_its_sessions_at_once(daemon, tokens, token):
     secret, kept = sign_in(daemon, token), sign_in(daemon, other)
     time.sleep(0.01)  # a new modification time, even on coarse clocks
     tokens.revoke("client")
-    assert call(daemon, "GET", "/health", headers=jar(secret))[0] == 401
-    assert call(daemon, "GET", "/session", headers=jar(secret))[2]["signed_in"] is False
-    assert call(daemon, "GET", "/health", headers=jar(kept))[0] == 200
+    assert call(daemon, "GET", "/health", headers=jar(secret, daemon))[0] == 401
+    assert call(daemon, "GET", "/session", headers=jar(secret, daemon))[2]["signed_in"] is False
+    assert call(daemon, "GET", "/health", headers=jar(kept, daemon))[0] == 200
 
 
 def test_a_session_expires_after_thirty_days(daemon, token):
     secret = sign_in(daemon, token)
     store = daemon.engine.sessions
     store.clock = lambda: time.time() + SESSION_S - 60
-    assert call(daemon, "GET", "/health", headers=jar(secret))[0] == 200
+    assert call(daemon, "GET", "/health", headers=jar(secret, daemon))[0] == 200
     store.clock = lambda: time.time() + SESSION_S + 1
-    assert call(daemon, "GET", "/health", headers=jar(secret))[0] == 401
+    assert call(daemon, "GET", "/health", headers=jar(secret, daemon))[0] == 401
 
 
 def _stream(daemon, headers: dict[str, str]) -> socket.socket:
@@ -194,9 +251,9 @@ def _closed_within(sock: socket.socket, seconds: float) -> bool:
 @pytest.mark.parametrize("how", ["sign out", "revoke"])
 def test_an_event_stream_ends_when_its_sign_in_does(daemon, tokens, token, how):
     secret = sign_in(daemon, token)
-    with _stream(daemon, jar(secret)) as sock:
+    with _stream(daemon, jar(secret, daemon)) as sock:
         if how == "sign out":
-            call(daemon, "DELETE", "/session", headers=jar(secret))
+            call(daemon, "DELETE", "/session", headers=jar(secret, daemon))
         else:
             time.sleep(0.01)
             tokens.revoke("client")

@@ -30,7 +30,15 @@ from pathlib import Path
 
 from praetorium.tokens import Entry, TokenStore
 
-COOKIE = "praetorium_session"
+COOKIE_PREFIX = "praetorium_session"
+
+
+def cookie_name(port: int) -> str:
+    """The sign-in cookie's name for the engine on `port`. Browsers scope a cookie by host, not port, so one name
+    shared by every engine on a host would let a sign-in to one replace the other's (audit M1)."""
+    return f"{COOKIE_PREFIX}_{port}"
+
+
 SESSION_S = 30 * 86400  # how long a sign-in lasts (owner decision 2026-12-06)
 MAX_SESSIONS = 64  # sessions kept at once; a new sign-in beyond it drops the oldest
 
