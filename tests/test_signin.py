@@ -13,7 +13,7 @@ import pytest
 
 from conftest import events
 from praetorium.server import ROUTES, same_origin
-from praetorium.sessions import MAX_SESSIONS, SESSION_S, SessionStore, cookie_name
+from praetorium.sessions import MAX_SESSIONS, SESSION_S, SessionStore, cookie_name, sessions_path
 
 
 def call(daemon, method: str, path: str, body=None, *, headers=None, raw: bytes | None = None):
@@ -270,7 +270,7 @@ def test_a_bearer_stream_ends_when_its_token_is_revoked(daemon, tokens, token):
 # --- the sessions file ---------------------------------------------------------------------------------------
 def test_sessions_survive_a_restart_and_store_only_hashes(tokens):
     _, entry = tokens.new("browser")
-    store = SessionStore(tokens.path.with_name("sessions"), tokens)
+    store = SessionStore(sessions_path(tokens.path), tokens)
     secret, session = store.start(entry)
     again = SessionStore(store.path, tokens)  # the engine started again
     assert again.check(secret) == session
@@ -285,7 +285,7 @@ def test_sessions_survive_a_restart_and_store_only_hashes(tokens):
 def test_at_most_max_sessions_are_kept_the_oldest_dropped(tokens):
     _, entry = tokens.new("browser")
     now = [1_000_000.0]
-    store = SessionStore(tokens.path.with_name("sessions"), tokens, clock=lambda: now[0])
+    store = SessionStore(sessions_path(tokens.path), tokens, clock=lambda: now[0])
     secrets_ = []
     for _ in range(MAX_SESSIONS + 3):
         secrets_.append(store.start(entry)[0])
@@ -299,7 +299,7 @@ def test_a_new_sign_in_clears_expired_and_revoked_sessions(tokens):
     _, entry = tokens.new("browser")
     _, gone = tokens.new("gone")
     now = [1_000_000.0]
-    store = SessionStore(tokens.path.with_name("sessions"), tokens, clock=lambda: now[0])
+    store = SessionStore(sessions_path(tokens.path), tokens, clock=lambda: now[0])
     store.start(entry)
     store.start(gone)
     time.sleep(0.01)
@@ -312,8 +312,49 @@ def test_a_new_sign_in_clears_expired_and_revoked_sessions(tokens):
 
 def test_a_damaged_sessions_file_is_read_around(tokens):
     _, entry = tokens.new("browser")
-    store = SessionStore(tokens.path.with_name("sessions"), tokens)
+    store = SessionStore(sessions_path(tokens.path), tokens)
     secret, session = store.start(entry)
     with open(store.path, "a", encoding="utf-8") as f:
         f.write("garbage\n" + "a" * 64 + " " + "b" * 64 + " notanumber 5\n")
     assert SessionStore(store.path, tokens).check(secret) == session
+
+
+def test_l2_the_sessions_file_is_named_after_the_token_file_and_never_replaces_another(vault, tmp_path):
+    """Audit L2: a token file in a shared folder must not claim (and rewrite) a generic `sessions` file there."""
+    from praetorium.server import Daemon
+    from praetorium.tokens import TokenStore
+
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    theirs = shared / "sessions"
+    theirs.write_text("another tool's data\n", encoding="utf-8")
+    tokens = TokenStore(shared / "praetorium-tokens")
+    token, _ = tokens.new("browser")
+    ours = shared / "praetorium-tokens.sessions"
+    with Daemon(vault, tokens, [("127.0.0.1", 0)], quiet=True) as daemon:
+        sign_in(daemon, token)
+        assert theirs.read_text(encoding="utf-8") == "another tool's data\n"
+        assert ours.is_file()
+        # a foreign file at the sessions path itself is refused, said, and left alone
+        ours.write_text("not ours\n", encoding="utf-8")
+        status, headers, body = call(daemon, "POST", "/session", {"token": token})
+        assert status == 500 and "isn't a praetoriumd sessions file" in body["message"]
+        assert "Set-Cookie" not in headers
+        assert ours.read_text(encoding="utf-8") == "not ours\n"
+
+
+def test_l6_a_sign_in_without_content_length_is_a_usage_error(daemon):
+    """Audit L6: a chunked sign-in was refused as too large; it is a missing Content-Length."""
+    host, port_ = daemon.urls[0].removeprefix("http://").rsplit(":", 1)
+    conn = http.client.HTTPConnection(host, int(port_), timeout=30)
+    try:
+        conn.putrequest("POST", "/session")
+        conn.putheader("Content-Type", "application/json")
+        conn.putheader("Transfer-Encoding", "chunked")
+        conn.endheaders()
+        conn.send(b"2\r\n{}\r\n0\r\n\r\n")
+        resp = conn.getresponse()
+        body = json.loads(resp.read())
+    finally:
+        conn.close()
+    assert (resp.status, body["error"]) == (400, "usage") and "Content-Length" in body["message"]

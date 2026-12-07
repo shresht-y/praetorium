@@ -141,6 +141,38 @@ def test_the_ui_takes_get_only_and_the_api_still_needs_the_token(engine):
     assert get(engine, "/health")[0] == 401
 
 
+def test_l5_head_answers_like_get_and_other_methods_are_405_not_501(engine):
+    """Audit L5: http.server answered `501` to any method without a `do_` handler, before the engine saw it. On one
+    kept-alive connection, so an answer that wrongly carried a body would garble the next one."""
+    host, port = engine.urls[0].removeprefix("http://").rsplit(":", 1)
+    conn = http.client.HTTPConnection(host, int(port), timeout=30)
+    try:
+
+        def ask(method: str, path: str, body: bytes | None = None):
+            conn.request(method, path, body=body)
+            resp = conn.getresponse()
+            return resp.status, resp.headers, resp.read()
+
+        status, headers, body = ask("HEAD", "/app/")
+        assert (status, body) == (200, b"") and headers["Content-Length"] == str(len(PAGE))
+        assert "script-src 'self'" in headers["Content-Security-Policy"]
+        assert ask("HEAD", "/app/assets/index-3f2a1b.js")[:3:2] == (200, b"")
+        assert ask("HEAD", "/app/assets/missing.js")[:3:2] == (404, b"")
+        for method, path in (("HEAD", "/health"), ("HEAD", "/session")):
+            status, _, body = ask(method, path)
+            assert status in (401, 405) and body == b"", (method, path, status)
+        for method in ("PUT", "PATCH", "OPTIONS"):
+            for path in ("/app/", "/search?q=x", "/session"):
+                status, _, body = ask(method, path, b'{"a": 1}' if method != "OPTIONS" else None)
+                assert status == 405, (method, path, status)
+                assert b"method_not_allowed" in body
+                if conn.sock is None:  # a body the engine skipped closes the connection; open the next one
+                    conn.connect()
+        assert ask("GET", "/app/")[:3:2] == (200, PAGE)  # the connection still lines up
+    finally:
+        conn.close()
+
+
 def test_without_a_build_the_page_says_so(vault, tokens, tmp_path):
     tokens.new("tests")
     empty = tmp_path / "empty"

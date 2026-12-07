@@ -39,6 +39,7 @@ describe("the saved layout", () => {
       "null",
       JSON.stringify({ panels: {} }),
       JSON.stringify({ ...layout, panels: { x: { params: { screen: "settings" } } } }),
+      JSON.stringify({ ...layout, panels: { inbox: { params: { screen: "inbox" } } } }), // L6: not built yet
     ]) {
       localStorage.setItem(LAYOUT_KEY, raw);
       expect(loadLayout()).toBeNull();

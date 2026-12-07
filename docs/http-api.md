@@ -131,7 +131,7 @@ praetoriumd sync resume --vault PATH          # lift a halt after a conflict (se
   - `GET /app/<path>` is the file at that path, else the page (`index.html`), whose router shows the screen the path
     names (`/app/notes/Knowledge/SQLite.md`). A missing file under `/app/assets/` is `404`, never the page.
   - No credential is needed: the files hold no vault data, and the page signs in before it reads anything.
-  - GET only (`405` otherwise). A segment that is `.` or `..`, starts with `.`, or holds `/`, `\`, `:` or NUL
+  - GET, and HEAD (the same answer without its body); `405` otherwise. A segment that is `.` or `..`, starts with `.`, or holds `/`, `\`, `:` or NUL
     (encoded or not) is `404`, and so is anything that resolves outside the folder (a link or junction).
   - `Content-Type` comes from a fixed table by extension (the Windows registry can map `.js` wrongly); unknown
     types are `application/octet-stream`. Every file has `X-Content-Type-Options: nosniff` and
@@ -146,7 +146,7 @@ praetoriumd sync resume --vault PATH          # lift a halt after a conflict (se
 
   | Method and path | Body | Returns |
   |---|---|---|
-  | `POST /session` | `{token}` (at most 4 KB, else `413`) | `201 {signed_in: true, expires}` and the cookie; `401` for a token that isn't valid |
+  | `POST /session` | `{token}` (at most 4 KB, else `413`; without a `Content-Length`, `400 usage`) | `201 {signed_in: true, expires}` and the cookie; `401` for a token that isn't valid |
   | `GET /session` | | `{signed_in, expires}` for the request's cookie (`expires` is `null` when not signed in) |
   | `DELETE /session` | | `{signed_in: false, expires: null}`; ends the cookie's session, if any, and clears the cookie |
 
@@ -169,10 +169,12 @@ praetoriumd sync resume --vault PATH          # lift a halt after a conflict (se
     `<script>`; when they send `Sec-Fetch-Site` (to HTTPS and loopback origins), a request the cookie opens is
     refused `403 forbidden` unless it says `same-origin` or `none`. A host name is fine, the hub's tailnet name included: a page on another name that
     resolves to the engine (DNS rebinding) gets no cookie from the browser, and signing in needs the token.
-  - **Sessions are stored** next to the token file, in `sessions` (owner-only like it): one line per session with
+  - **Sessions are stored** next to the token file, in a file named after it with `.sessions` added (`tokens.sessions`
+    by default; owner-only like it): one line per session with
     the SHA-256 of its secret, the digest of the token it was signed in with, and its creation and expiry times.
     An engine restart keeps browsers signed in. At most 64 sessions are kept; a new sign-in drops expired and
-    revoked ones first, then the oldest. Engines that share a token file share the sessions file.
+    revoked ones first, then the oldest. Engines that share a token file share the sessions file. If a file at that
+    path isn't a sessions file, the engine leaves it alone, and a sign-in answers `500 internal` saying so.
   - **Ending a session:** signing out ends it at once; so does revoking the token it was signed in with
     (`praetoriumd token revoke`), with no restart. An event stream ends within about a second of its credential
     going (a revoked token, or an ended or expired session), whether it was opened with the cookie or the token.
@@ -198,7 +200,7 @@ praetoriumd sync resume --vault PATH          # lift a halt after a conflict (se
   | 401 | `unauthorized` | no token, or one not in the token file; the sign-in cookie on a write, a lease or `/mcp`; a sign-in with a token that isn't valid |
   | 403 | `forbidden` | `/mcp`: an `Origin` header naming a page that isn't on this machine or the tailnet ([MCP](mcp.md)); a request the sign-in cookie opens, or `POST`/`DELETE /session`, with an `Origin` that isn't the request's `Host` |
   | 404 | `not_found` | no such note, stored version, endpoint or UI file (see the hub UI) |
-  | 405 | `method_not_allowed` | the path exists for another method |
+  | 405 | `method_not_allowed` | the path exists for another method, or no path takes the method (`PUT`, `OPTIONS`, …; `HEAD` outside the UI's paths) |
   | 408 | `request_timeout` | the body didn't arrive in time (see Limits); the connection is closed |
   | 409 | `refused` | a write refused by the schema, a hash that doesn't match (`if_match`), a lease request refused (bad TTL, over the cap, not the holder, lapsed), a name another note has (P2: `path`, `shared_with`, `links`: [{`note`, `line`, `target`, `dest`, `change`}], where `note` is the note the link is written in and `dest` the note it reaches now; `moved_from` when the note being moved already has the name; see [CLI](cli.md#shared-names)) |
   | 411 | `length_required` | a chunked body |

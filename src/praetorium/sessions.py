@@ -1,7 +1,8 @@
 """Browser sign-in sessions (Task 3a; docs/http-api.md, "Signing in from a browser"). Standard library only.
 
 A browser gives the token once (`POST /session`) and gets a cookie holding a random session secret. The engine keeps
-a small file next to the token file, one line per session: `<sha256 of the secret> <digest of the token it was
+a small file next to the token file, named after it (`<token file>.sessions`, see `sessions_path`), one line per
+session: `<sha256 of the secret> <digest of the token it was
 signed in with> <created> <expires>` (Unix seconds). The secret itself is never stored, so the file, like the token
 file, doesn't hand anyone access.
 
@@ -41,6 +42,19 @@ def cookie_name(port: int) -> str:
 
 SESSION_S = 30 * 86400  # how long a sign-in lasts (owner decision 2026-12-06)
 MAX_SESSIONS = 64  # sessions kept at once; a new sign-in beyond it drops the oldest
+
+
+HEADER = "# praetoriumd browser sessions: sha256 of the secret, token digest, created, expires."
+
+
+class ForeignSessionsFile(Exception):
+    """The sessions file's path holds a file that isn't a sessions file: the engine won't replace it (audit L2)."""
+
+
+def sessions_path(token_file: Path) -> Path:
+    """Where the sessions for `token_file` are kept: beside it, named after it, so a token file in a shared folder
+    doesn't claim a generic name there (audit L2)."""
+    return token_file.with_name(token_file.name + ".sessions")
 
 
 def _digest(secret: str) -> str:
@@ -91,11 +105,21 @@ class SessionStore:
         return list(self._sessions)
 
     def _write(self, sessions: list[Session]) -> None:
+        try:
+            with self.path.open(encoding="utf-8", errors="replace") as f:
+                first = f.readline().rstrip("\r\n")
+        except FileNotFoundError:
+            first = HEADER
+        if first not in (HEADER, ""):
+            raise ForeignSessionsFile(
+                f"{self.path.name}, beside the token file, isn't a praetoriumd sessions file, and the engine won't "
+                "replace it. Move it away, or use another token file."
+            )
         # a name of its own: another engine sharing the token folder may be writing at the same moment
         tmp = self.path.with_name(f"{self.path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
-            f.write("# praetoriumd browser sessions: sha256 of the secret, token digest, created, expires.\n")
+            f.write(HEADER + "\n")
             f.writelines(f"{s.digest} {s.token} {s.created} {s.expires}\n" for s in sessions)
         os.replace(tmp, self.path)
         self._stamp = None  # read it back next time, whatever its stamp

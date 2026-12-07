@@ -21,6 +21,11 @@ const PORT = Number(values.port);
 const SPEED = Number(values.speed);
 const LEAD_MS = 500; // the first recorded event comes this long after a reset
 const COOKIE = `praetorium_session_${String(PORT)}`; // per port, as the engine names it (audit M1)
+// the engine's own policy (server.UI_CSP; tests/test_ui_fixtures.py keeps the two equal), so the browser tests run
+// the bundle under what protects it in use (audit L4)
+const CSP = (
+  JSON.parse(readFileSync(join(import.meta.dirname, "fixtures", "csp.json"), "utf-8")) as { content_security_policy: string }
+).content_security_policy;
 const UI_DIST = resolve(import.meta.dirname, "..", "..", "src", "praetorium", "ui_dist");
 const CONTENT_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -115,7 +120,12 @@ function serveUi(res: ServerResponse, path: string): void {
   }
   try {
     const data = readFileSync(file);
-    res.writeHead(200, { "Content-Type": CONTENT_TYPES[extname(file)] ?? "application/octet-stream" });
+    const page = extname(file) === ".html" ? { "Content-Security-Policy": CSP, "X-Frame-Options": "DENY" } : {};
+    res.writeHead(200, {
+      "Content-Type": CONTENT_TYPES[extname(file)] ?? "application/octet-stream",
+      "X-Content-Type-Options": "nosniff",
+      ...page,
+    });
     res.end(data);
   } catch {
     json(res, 404, { error: "not_found", message: "No such file." });

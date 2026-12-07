@@ -50,7 +50,7 @@ from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from socket import AF_INET, AF_INET6, MSG_PEEK, SHUT_WR, socket
-from typing import Any
+from typing import Any, TypeVar
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from praetorium import __version__, autostart, mcp
@@ -64,12 +64,14 @@ from praetorium.private import open_warning
 from praetorium.running import STOP_POLL_S, STOP_WAIT_S, Claim, describe, engine_info, request_stop, running
 from praetorium.schema import schema_stamp
 from praetorium.search import UNITS
-from praetorium.sessions import SESSION_S, SessionStore, cookie_name
+from praetorium.sessions import SESSION_S, ForeignSessionsFile, SessionStore, cookie_name, sessions_path
 from praetorium.stream import MAX_STREAMS, PAGE, Broadcaster, StreamsFull, Subscription
 from praetorium.sync import COMMIT_EVERY_S, MAX_EVERY_S, MIN_EVERY_S, PULL_EVERY_S, Sync, SyncError, SyncLoop
 from praetorium.tokens import TokenStore, default_path
 from praetorium.vault import AmbiguousNote, split_ref
 from praetorium.watcher import INTERVAL_S, Watcher
+
+_T = TypeVar("_T")
 
 DEFAULT_PORT = 7341
 MAX_CONNECTIONS = 64  # worker threads, and so connections served at once; beyond it a connection gets 503
@@ -527,7 +529,7 @@ class Engine:
         self.vault = vault
         self.ui_dir = ui_dir
         self.tokens = tokens
-        self.sessions = SessionStore(tokens.path.with_name("sessions"), tokens)  # browser sign-ins, next to the tokens
+        self.sessions = SessionStore(sessions_path(tokens.path), tokens)  # browser sign-ins, next to the tokens
         self.quiet = quiet
         # checked first, before anything is opened: asked to sync a repository unfit for it, the engine refuses
         # to start (SyncError)
@@ -857,6 +859,20 @@ class Handler(BaseHTTPRequestHandler):
     def do_DELETE(self) -> None:
         self._dispatch("DELETE")
 
+    def do_HEAD(self) -> None:
+        """The UI's files answer HEAD as GET, without the body; elsewhere HEAD isn't a method of any path (`405`)."""
+        self._dispatch("HEAD")
+
+    def _no_such_method(self) -> None:
+        """PUT, PATCH, OPTIONS and the rest: no path takes them. `405`, not http.server's `501` (audit L5)."""
+        self._skip_body(UNAUTH_DRAIN)
+        self._send(405, {"error": "method_not_allowed", "message": f"{self.command} isn't a method the engine takes."})
+        path = urlsplit(self.path).path
+        parts = [unquote(s) for s in path.strip("/").split("/") if s]
+        self.server.engine.log(f"{self.command} {_log_path(path, parts)} 405 -")
+
+    do_PUT = do_PATCH = do_OPTIONS = do_TRACE = do_CONNECT = _no_such_method
+
     def log_message(self, format: str, *args: Any) -> None:
         pass  # requests are logged by _dispatch, without query strings or headers
 
@@ -1010,7 +1026,7 @@ class Handler(BaseHTTPRequestHandler):
         """Serve the hub UI: `/` and `/app` redirect to `/app/`; `/app/<path>` is the file at that path in `ui_dir`,
         else the page (`index.html`), whose router shows the screen the path names. A missing file under `assets/`
         is a 404, never the page: a browser would otherwise run HTML as a script. Returns the status."""
-        if method != "GET":
+        if method not in ("GET", "HEAD"):
             self._skip_body(UNAUTH_DRAIN)
             raise HttpError(405, "method_not_allowed", f"{method} isn't allowed on the UI's paths; it takes GET.")
         if parts in ([], ["app"]) and not self.path.startswith("/app/"):
@@ -1049,15 +1065,26 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Content-Security-Policy", UI_CSP)
                 self.send_header("X-Frame-Options", "DENY")
             self.end_headers()
-            self.wfile.write(data)
+            if method == "GET":
+                self.wfile.write(data)
         except OSError:
             self.close_connection = True  # the client went away
         return 200
+
+    def _sessions_do(self, change: Callable[[], _T]) -> _T:
+        """Change the sessions file; a file there that isn't one is the owner's to move, and the answer says so."""
+        try:
+            return change()
+        except ForeignSessionsFile as exc:
+            self.server.engine.log(f"browser sign-in refused: {exc}")
+            raise HttpError(500, "internal", str(exc)) from None
 
     def _session(self, method: str) -> tuple[int, dict, dict[str, str]]:
         """`/session`: sign a browser in (POST, with the token), say whether it is (GET), or sign it out (DELETE).
         Returns the status, the payload and the headers to add (`Set-Cookie`)."""
         engine = self.server.engine
+        if method not in ("GET", "POST", "DELETE"):
+            raise HttpError(405, "method_not_allowed", f"{method} isn't allowed on /session.")
         if method == "GET":
             session = engine.sessions.check(self._cookie())
             expires = None if session is None else datetime.fromtimestamp(session.expires, UTC)
@@ -1066,11 +1093,14 @@ class Handler(BaseHTTPRequestHandler):
         if method == "DELETE":
             self._skip_body(UNAUTH_DRAIN)
             if secret := self._cookie():
-                engine.sessions.end(secret)
+                self._sessions_do(lambda: engine.sessions.end(secret))
             cleared = f"{self._cookie_name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict"
             return 200, {"signed_in": False, "expires": None}, {"Set-Cookie": cleared}
         size = self._length()
-        if size is None or size > SIGNIN_MAX:
+        if size is None:  # a chunked body, say (audit L6)
+            self._skip_body(UNAUTH_DRAIN)
+            raise HttpError(400, "usage", "Send the sign-in with a Content-Length: a JSON object holding `token`.")
+        if size > SIGNIN_MAX:
             self._skip_body(UNAUTH_DRAIN)
             raise HttpError(
                 413, "too_large", f"A sign-in body is at most {SIGNIN_MAX} bytes: a JSON object holding `token`."
@@ -1079,7 +1109,7 @@ class Handler(BaseHTTPRequestHandler):
         entry = engine.tokens.check(token) if isinstance(token, str) else None
         if entry is None:
             raise HttpError(401, "unauthorized", "That isn't a valid token. Send the token as `token` in a JSON body.")
-        secret, session = engine.sessions.start(entry)
+        secret, session = self._sessions_do(lambda: engine.sessions.start(entry))
         cookie = f"{self._cookie_name}={secret}; Path=/; Max-Age={SESSION_S}; HttpOnly; SameSite=Strict"
         expires = datetime.fromtimestamp(session.expires, UTC)
         return 201, {"signed_in": True, "expires": _iso(expires)}, {"Set-Cookie": cookie}
@@ -1186,7 +1216,8 @@ class Handler(BaseHTTPRequestHandler):
             if self.close_connection:
                 self.send_header("Connection", "close")
             self.end_headers()
-            self.wfile.write(data)
+            if self.command != "HEAD":  # an answer to HEAD has the headers only
+                self.wfile.write(data)
         except OSError:
             self.close_connection = True  # the client went away; nothing more to tell it
 

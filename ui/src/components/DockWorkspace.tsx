@@ -35,8 +35,17 @@ export function showScreen(dock: DockviewApi, id: ScreenId): void {
 }
 
 /** The desktop panes (dockview): one per open screen, in tabs and splits you arrange, remembered in the browser.
- * `active` is the screen the URL names; picking another pane tells `onActivate`. */
-export function DockWorkspace({ active, onActivate }: { active: ScreenId; onActivate: (id: ScreenId) => void }) {
+ * `active` is the screen the URL names, shown again whenever `picks` changes (a pick of the same screen reopens a
+ * closed pane); picking another pane tells `onActivate`. */
+export function DockWorkspace({
+  active,
+  picks = 0,
+  onActivate,
+}: {
+  active: ScreenId;
+  picks?: number;
+  onActivate: (id: ScreenId) => void;
+}) {
   const dockRef = useRef<DockviewApi | null>(null);
   const activateRef = useRef(onActivate);
   useEffect(() => {
@@ -66,7 +75,7 @@ export function DockWorkspace({ active, onActivate }: { active: ScreenId; onActi
 
   useEffect(() => {
     if (dockRef.current !== null) showScreen(dockRef.current, active);
-  }, [active]);
+  }, [active, picks]);
 
   return (
     <div className="dock">

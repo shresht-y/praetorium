@@ -1,7 +1,8 @@
 // The desktop pane layout, kept in the browser (localStorage) so a reload or a new visit opens the same panes.
-// A saved layout that can't be read (old, damaged, or naming a screen that no longer exists) is dropped.
+// A saved layout that can't be read (old, damaged, or naming a screen that doesn't exist or isn't built yet) is
+// dropped.
 import type { SerializedDockview } from "dockview-react";
-import { isScreenId } from "./screens.ts";
+import { isScreenId, screen } from "./screens.ts";
 
 export const LAYOUT_KEY = "praetorium.layout.v1";
 
@@ -21,9 +22,10 @@ export function loadLayout(storage: Storage = localStorage): SerializedDockview 
     if (parsed?.grid === undefined || panels === undefined || typeof panels !== "object") {
       return null;
     }
-    const ok = Object.values(panels).every(
-      (panel) => isScreenId((panel as { params?: { screen?: unknown } }).params?.screen),
-    );
+    const ok = Object.values(panels).every((panel) => {
+      const id = (panel as { params?: { screen?: unknown } }).params?.screen;
+      return isScreenId(id) && screen(id).available; // not a later phase's placeholder (audit L6)
+    });
     return ok ? (parsed as SerializedDockview) : null;
   } catch {
     return null;

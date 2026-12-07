@@ -23,6 +23,8 @@ export function Shell({
   const phone = useIsPhone();
   const status = useEngineStatus(onSignedOut);
   const [active, setActive] = useState<ScreenId>(() => screenFromPath(location.pathname));
+  // counts rail clicks, so picking the current screen still reaches the panes: its pane may have been closed (L1)
+  const [picks, setPicks] = useState(0);
   const [events] = useState(() => new EventClient());
   useEffect(() => {
     events.start(onSignedOut);
@@ -34,6 +36,7 @@ export function Shell({
   const select = useCallback((id: ScreenId) => {
     if (!screen(id).available) return;
     setActive(id);
+    setPicks((n) => n + 1);
     // only a change of screen is a step in history: `/app/` already is the graph, and `/app/notes/<note>` the notes
     if (screenFromPath(location.pathname) !== id) history.pushState(null, "", pathFor(id));
   }, []);
@@ -58,7 +61,7 @@ export function Shell({
         {!phone && <Rail variant="rail" active={active} onSelect={select} />}
         <TopBar active={active} status={status} onSignOut={onSignOut} signOutError={signOutError} compact={phone} />
         <main className="workspace">
-          {phone ? <ScreenView id={active} /> : <DockWorkspace active={active} onActivate={select} />}
+          {phone ? <ScreenView id={active} /> : <DockWorkspace active={active} picks={picks} onActivate={select} />}
         </main>
         {phone && <Rail variant="tabbar" active={active} onSelect={select} />}
       </div>

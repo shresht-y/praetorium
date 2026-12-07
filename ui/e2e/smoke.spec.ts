@@ -2,9 +2,20 @@
 import { expect, type Page, test } from "@playwright/test";
 import { FAKE_PORT, FAKE_TOKEN, FAKE_VAULT } from "./constants.ts";
 
-test.beforeEach(async ({ request }) => {
+// Anything the engine's Content-Security-Policy blocks fails the test: the browser reports it on the console (L4).
+const blocked: string[] = [];
+
+test.beforeEach(async ({ request, page }) => {
   const reset = await request.post("/__fake/reset");
   expect(reset.ok()).toBe(true);
+  blocked.length = 0;
+  page.on("console", (message) => {
+    if (message.type() === "error" && /Content Security Policy/i.test(message.text())) blocked.push(message.text());
+  });
+});
+
+test.afterEach(() => {
+  expect(blocked).toEqual([]);
 });
 
 async function signIn(page: Page, path = "/app/"): Promise<void> {
@@ -15,6 +26,8 @@ async function signIn(page: Page, path = "/app/"): Promise<void> {
 }
 
 test("sign in: a wrong token is refused, the right one opens the shell", async ({ page }) => {
+  const served = await page.goto("/app/");
+  expect(served?.headers()["content-security-policy"]).toContain("script-src 'self'"); // the engine's policy applies
   await page.goto("/");
   await expect(page).toHaveURL(/\/app\/$/);
   await page.getByLabel("Token").fill("prae_wrong");
@@ -73,6 +86,17 @@ test("a session ended elsewhere brings the sign-in screen back through the strea
   await other.evaluate(() => fetch("/session", { method: "DELETE" }));
   // at once (audit L3): the page asks for its session when the stream drops, not after the browser's 2 s retry
   await expect(page.getByLabel("Token")).toBeVisible({ timeout: 1_500 });
+});
+
+test("L1: closing the last pane, then picking its screen in the rail, opens it again", async ({ page }) => {
+  await signIn(page, "/app/");
+  const tab = page.locator(".dv-tab", { hasText: "Live graph" });
+  await expect(tab).toBeVisible();
+  await tab.hover();
+  await tab.locator(".dv-default-tab-action").click();
+  await expect(page.getByText("Pick a screen in the rail.")).toBeVisible();
+  await page.getByRole("navigation", { name: "Screens" }).getByRole("button", { name: "Live graph" }).click();
+  await expect(tab).toBeVisible();
 });
 
 test.describe("on a phone", () => {

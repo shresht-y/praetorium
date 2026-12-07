@@ -34,3 +34,12 @@ def test_the_recording_shows_what_the_browser_tests_look_for():
     assert ("keeper", "append", False) in kinds  # then in, on the release
     assert sum(e["kind"] == "append" for e in recorded) == 2
     assert len(recorded) == 12  # ui/e2e/smoke.spec.ts counts the feed's rows
+
+
+def test_l4_the_fake_engine_sends_the_engines_csp():
+    """Audit L4: the browser tests run the built UI under the engine's own Content-Security-Policy, so a bundle that
+    needs an inline script, eval or an outside font fails in CI, not on an installed engine."""
+    from praetorium.server import UI_CSP
+
+    csp = Path(__file__).parent.parent / "ui" / "e2e" / "fixtures" / "csp.json"
+    assert json.loads(csp.read_text(encoding="utf-8"))["content_security_policy"] == UI_CSP

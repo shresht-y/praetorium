@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, EngineError, SignedOut } from "./api.ts";
+import { api, SignedOut } from "./api.ts";
 import { Shell } from "./components/Shell.tsx";
 import { SignIn } from "./components/SignIn.tsx";
 
@@ -20,9 +20,9 @@ export function App() {
         if (live) setState(session.signed_in ? "signed-in" : "signed-out");
       },
       (error: unknown) => {
-        if (!live) return;
-        if (!(error instanceof EngineError)) throw error;
-        setState("unreachable");
+        // a 401 (a proxy in front, say) is a sign-in; any other failure offers "Try again", never "Connecting…" for
+        // good (audit L6)
+        if (live) setState(error instanceof SignedOut ? "signed-out" : "unreachable");
       },
     );
     return () => {

@@ -22,10 +22,11 @@ def edit(path, old: str, new: str) -> None:
     path.write_text(text.replace(old, new), encoding="utf-8", newline="")
 
 
-def wait_for(condition, timeout: float = 5.0) -> None:
+def wait_for(condition, timeout: float = 5.0, explain=lambda: "") -> None:
+    """Poll until `condition()`; on timeout, fail with what `explain()` says about the state (for rare CI flakes)."""
     deadline = time.monotonic() + timeout
     while not condition():
-        assert time.monotonic() < deadline, "timed out"
+        assert time.monotonic() < deadline, f"timed out after {timeout} s. {explain()}"
         time.sleep(0.05)
 
 
@@ -340,8 +341,18 @@ def test_daemon_reports_outside_edits_and_serves_them(vault, tokens):
         client = Client(d.urls[0], token, agent="Finch", session="s1")
         assert client.post("/ops/append", {"note": "SQLite", "section": "Gotchas", "text": "2026-11-25: ok."})[0] == 200
         before = client.get("/notes/SQLite")[1]["hash"]
-        edit(vault / "Knowledge" / "SQLite.md", "WAL mode leaves", "WAL mode (edited in Obsidian) leaves")
-        wait_for(lambda: external(vault))
+        note = vault / "Knowledge" / "SQLite.md"
+        edit(note, "WAL mode leaves", "WAL mode (edited in Obsidian) leaves")
+
+        def explain() -> str:  # failed once in a full local run (Task 3a, increment 8); say what the watcher saw
+            seen = (d.engine.watcher._seen or {}).get("Knowledge/SQLite.md")
+            return (
+                f"edit on disk: {'edited in Obsidian' in note.read_text(encoding='utf-8')}; "
+                f"watcher baseline: {seen}; last events: "
+                f"{[(e['seq'], e['kind'], e['note']) for e in events(vault, limit=8)]}"
+            )
+
+        wait_for(lambda: external(vault), explain=explain)
         assert external(vault)[0]["note"] == "Knowledge/SQLite.md"
         _, body = client.get("/search?q=Obsidian")  # readers see the edit
         assert body["results"] and "edited in Obsidian" in body["results"][0]["text"]

@@ -28,6 +28,12 @@ describe("signing in", () => {
     expect(engine.calls).toContain("POST /session");
   });
 
+  test("L6: a session check answered 401 shows the sign-in, not 'Connecting…' for good", async () => {
+    vi.stubGlobal("fetch", () => Promise.resolve(new Response("{}", { status: 401 })));
+    render(<App />);
+    expect(await screen.findByLabelText("Token")).toBeDefined();
+  });
+
   test("an engine that can't be reached is said, and asked again", async () => {
     fakeEngine(true);
     const failing = vi.fn(() => Promise.reject(new TypeError("Failed to fetch")));
