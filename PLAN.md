@@ -403,10 +403,10 @@ run alongside Phases 3–5, once Phase 2 is done.
      callouts, embeds), quick switcher, command palette, split panes, the Agents list (read-only), and Logs.
    - Built in tasks, in this order (planned 2026-12-06, milestone "Phase 3 — Hub UI", on the branch
      `phase-3-hub-ui`):
-     - **3a, app shell, browser sign-in and the UI toolchain** (issue #24): `ui/` with Vite, React and TypeScript;
-       the engine serves the committed build in `src/praetorium/ui_dist/`; a token-for-cookie sign-in, good for
-       reads and the event stream only; the rail, breadcrumb bar, panes and dark design tokens from the concept art;
-       one event client; a Playwright harness on a recorded event stream.
+     - **3a, app shell, browser sign-in and the UI toolchain** (issue #24, built 2026-12-08): `ui/` with Vite,
+       React and TypeScript; the engine serves the committed build in `src/praetorium/ui_dist/`; a token-for-cookie
+       sign-in, good for reads and the event stream only; the rail, breadcrumb bar, panes and dark design tokens
+       from the concept art; one event client; a Playwright harness on a recorded event stream.
      - **3b, agent profiles (read-only) and vault files** (issue #25): `type: agent` profiles in `Agents/`, merged
        into `/agents`; the engine serves vault images (avatars, images in notes); an avatar or initials badge.
      - **3c, the live graph with presence** (issue #26).
