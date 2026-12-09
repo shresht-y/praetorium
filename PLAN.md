@@ -422,6 +422,9 @@ run alongside Phases 3–5, once Phase 2 is done.
      to legion's decision state, the review
      queue with diff, accept and revert, per-bullet history, and saved views (drafts, stale notes, superseded
      bullets).
+   - Engine tokens bound to the agents they may act as (issue #7, scheduled 2026-12-08). Once profiles can be edited
+     from the hub, who may act as whom matters, and it is the prerequisite for role permissions (#37, a draft idea
+     that isn't scope yet).
    - **Done when** you answer a real escalation and revert a real agent edit from the hub.
 5. **Editor.**
    - CodeMirror 6 source mode, then Live Preview; wikilink autocomplete; the properties panel; code blocks; rename
