@@ -1,0 +1,31 @@
+{
+  "about": "Which profile a seen agent has, and how it was found (api.py profile_for; ui/src/profiles.ts profileFor): by name in any letter case (folded with Python's lower(), which is JavaScript's toLowerCase()), else the one active profile with the agent's role. Both sides run these cases (tests/test_profiles.py, ui/src/profiles.test.ts).",
+  "profiles": [
+    {"name": "Finch", "role": "vault"},
+    {"name": "Iris", "role": "foreman"},
+    {"name": "Luna", "role": "Test"},
+    {"name": "George", "role": "test"},
+    {"name": "Moss", "role": null},
+    {"name": "Forge", "role": "build"},
+    {"name": "Rook", "role": "build", "active": false},
+    {"name": "Straße", "role": null}
+  ],
+  "cases": [
+    {"agent": "Finch", "role": "vault", "profile": "Finch", "by": "name"},
+    {"agent": "finch", "role": "", "profile": "Finch", "by": "name"},
+    {"agent": "FINCH", "role": "build", "profile": "Finch", "by": "name"},
+    {"agent": "vault", "role": "vault", "profile": "Finch", "by": "role"},
+    {"agent": "boss", "role": "FOREMAN", "profile": "Iris", "by": "role"},
+    {"agent": "luna", "role": "test", "profile": "Luna", "by": "name"},
+    {"agent": "test", "role": "test", "profile": null, "by": null},
+    {"agent": "Wren", "role": "", "profile": null, "by": null},
+    {"agent": "guest", "role": "", "profile": null, "by": null},
+    {"agent": "moss", "role": "research", "profile": "Moss", "by": "name"},
+    {"agent": "research", "role": "research", "profile": null, "by": null},
+    {"agent": "build", "role": "build", "profile": "Forge", "by": "role", "note": "a retired profile doesn't count for a role (audit 3b L6)"},
+    {"agent": "rook", "role": "", "profile": "Rook", "by": "name", "note": "a retired profile is still found by its name"},
+    {"agent": "STRAßE", "role": "", "profile": "Straße", "by": "name"},
+    {"agent": "STRASSE", "role": "", "profile": null, "by": null, "note": "casefold() would match; lower() and toLowerCase() don't (audit 3b L1)"},
+    {"agent": "ﬁnch", "role": "", "profile": null, "by": null, "note": "a ligature: casefold() gives finch; lower() and toLowerCase() don't (audit 3b L1)"}
+  ]
+}

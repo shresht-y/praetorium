@@ -84,8 +84,9 @@ def atomic_write(path: Path, text: str) -> None:
     raise WriteRefused(f"{path.name} stayed locked by another program, so it wasn't written.")
 
 
-def check_bullet(text: str, schema: Schema) -> str:
-    """Return the bullet's text without a leading list marker, or refuse it with a fix-it message."""
+def check_bullet(text: str, schema: Schema, *, dated: bool = True) -> str:
+    """Return the bullet's text without a leading list marker, or refuse it with a fix-it message. `dated`: it must
+    also start with a date or task ID (the note's type sets `dated_bullets`)."""
     text = text.strip()
     if text.startswith(("- ", "* ")):
         text = text[2:].lstrip()
@@ -93,7 +94,7 @@ def check_bullet(text: str, schema: Schema) -> str:
         raise WriteRefused("The bullet is empty.")
     if "\n" in text or "\r" in text:
         raise WriteRefused("A bullet must be one line. Split it into separate bullets.")
-    if not schema.bullet_pattern.match(text):
+    if dated and not schema.bullet_pattern.match(text):
         raise WriteRefused(
             "A bullet must start with a date or task ID, e.g. '2026-11-24: ...' or 'Task 033: ...' "
             f"(pattern {schema.bullet_pattern.pattern})."
@@ -342,8 +343,10 @@ class Store:
             return [scope_of(note, sec) if sec else scope_for(note)]
 
         with self._op("append", ref, scopes, wait) as ticket:
-            text = check_bullet(bullet, self.schema)
+            text = check_bullet(bullet, self.schema, dated=False)
             note = self._locked_note(ref, if_match, scopes, ticket)
+            if self.schema.dated_bullets(note.prop("type")):  # not a profile's duties, or a catalog's links
+                check_bullet(text, self.schema)
             taken = {b.block_id.lower() for b in note.blocks if b.block_id}
             if m := BLOCK_ID.search(text):
                 block = m.group(1)

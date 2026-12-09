@@ -99,6 +99,40 @@ test("L1: closing the last pane, then picking its screen in the rail, opens it a
   await expect(tab).toBeVisible();
 });
 
+test("profiles: an avatar from the vault, a badge without one, and agents matched by name or role", async ({ page }) => {
+  await signIn(page, "/app/agents");
+  const profiles = page.getByRole("region", { name: "Profiles" });
+  // the avatars sit beside the written names, so they are hidden from screen readers and found by tooltip (3b L6)
+  const scribe = profiles.getByTitle("Scribe, Note taker");
+  const image = scribe.locator("img");
+  await expect(image).toHaveAttribute("src", "/files/Agents/avatars/scribe.png?v=1-2ae"); // versioned (3b L3)
+  await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth)).toBe(48); // loaded, under the CSP
+  await expect(profiles.getByTitle("Warden, Fleet manager")).toHaveText("W"); // no image: the badge
+  // scout has no profile: once the recording reaches it, it shows as a badge
+  const unprofiled = page.getByRole("region", { name: "Seen without a profile" });
+  await expect(unprofiled.getByTitle("scout")).toHaveText("S", { timeout: 10_000 });
+
+  await page.getByRole("navigation", { name: "Screens" }).getByRole("button", { name: "Activity" }).click();
+  const agents = page.getByRole("region", { name: "Agents now" });
+  await expect(agents.getByTitle("scribe, Note taker").locator("img")).toBeVisible({ timeout: 10_000 });
+  // keeper has Warden's role: Warden's color, keeper's own letter, marked (3b L5)
+  await expect(agents.getByTitle("keeper, matched by role: Warden")).toHaveText("K", { timeout: 10_000 });
+});
+
+test.describe("in a short window", () => {
+  test.use({ viewport: { width: 1280, height: 250 } });
+
+  test("F1 (3b live check): the agents screen scrolls inside its pane", async ({ page }) => {
+    await signIn(page, "/app/agents");
+    const last = page.getByRole("region", { name: "Profiles" }).getByRole("listitem").last();
+    await expect(last).toContainText("Warden");
+    await expect(last).not.toBeInViewport(); // below the fold
+    await page.getByRole("heading", { name: "Agents", level: 1 }).hover();
+    await page.mouse.wheel(0, 2_000); // as a person scrolls: script could scroll even a clipped pane
+    await expect(last).toBeInViewport();
+  });
+});
+
 test.describe("on a phone", () => {
   test.use({ viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true });
 
@@ -112,5 +146,11 @@ test.describe("on a phone", () => {
     const feed = await page.getByRole("region", { name: "Live feed" }).boundingBox();
     expect(agents && feed && feed.y > agents.y + agents.height - 1).toBe(true); // one above the other
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375); // no sideways
+  });
+
+  test("the agents screen fits", async ({ page }) => {
+    await signIn(page, "/app/agents");
+    await expect(page.getByRole("region", { name: "Profiles" }).getByRole("listitem")).toHaveCount(2);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
   });
 });

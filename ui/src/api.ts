@@ -104,6 +104,29 @@ export interface AgentSeen {
   note: string | null;
   section: string | null;
   ts: string;
+  profile: string | null; // the name of its profile (docs/http-api.md, "Agent profiles")
+  profile_by: "name" | "role" | null; // how that profile was found
+}
+
+/** An agent's profile, a note with `type: agent` (usually `Agents/<Name>.md`), with the values the engine checked;
+ * anything else is null. */
+export interface AgentProfile {
+  name: string;
+  path: string;
+  role: string | null;
+  title: string | null;
+  summary: string | null;
+  status: string | null;
+  active: boolean; // false for a retired profile: found by its name, not by its role
+  color: string | null; // #rgb or #rrggbb
+  avatar: string | null; // the vault path of an image GET /files serves
+  avatar_version: string | null; // that image's version tag, so a replaced one gets a new URL
+  reports_to: string | null; // another profile's name
+}
+
+export interface Agents {
+  agents: AgentSeen[];
+  profiles: AgentProfile[];
 }
 
 export const api = {
@@ -113,5 +136,5 @@ export const api = {
   health: () => request("GET", "/health") as Promise<Health>,
   sync: () => request("GET", "/sync") as Promise<SyncStatus>,
   events: (limit: number) => request("GET", `/events?limit=${String(limit)}`) as Promise<{ events: VaultEvent[] }>,
-  agents: () => request("GET", "/agents") as Promise<{ agents: AgentSeen[] }>,
+  agents: () => request("GET", "/agents") as Promise<Agents>,
 };

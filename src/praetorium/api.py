@@ -8,20 +8,23 @@ caller's identity is the acting identity (`identity.py`), so the engine wraps ea
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from praetorium import events, migrate
 from praetorium.errors import UsageError, WriteRefused
+from praetorium.files import servable, version
 from praetorium.frontmatter import Value
 from praetorium.history import History
 from praetorium.identity import identity
 from praetorium.index import NoteMeta, VaultIndex, open_index
 from praetorium.leases import DEFAULT_TTL_S, MAX_HOLD_S, Lease, Leases, Scope, is_holder, scope_for
-from praetorium.parse import Note, estimate_tokens
+from praetorium.links import Resolver
+from praetorium.parse import Note, Props, estimate_tokens
 from praetorium.query import parse_query
-from praetorium.schema import load_schema
+from praetorium.schema import folder_matches, load_schema
 from praetorium.search import UNITS, Hit, fit, search
 from praetorium.search import recall as recall_bullets
 from praetorium.store import Store, WriteResult
@@ -33,6 +36,47 @@ AGENTS_WINDOW_S = 3600.0  # the Agents list shows agents seen this recently
 # Events after which an agent counts as editing. The presence rule in docs/events.md names lease, append and
 # supersede; the writes added since then count too.
 EDITING = frozenset({"lease", "append", "supersede", "set-props", "write", "create", "draft", "rename"})
+COLOR = re.compile(r"#(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})")  # a profile's identity color
+PROPERTY_LINK = re.compile(r"!?\[\[([^\[\]\n]*)\]\]")  # a property that is one wikilink (or embed), as Obsidian writes
+
+
+def _folder(path: str) -> str:
+    return path.rsplit("/", 1)[0] if "/" in path else ""
+
+
+def _text(m: Props, key: str) -> str | None:
+    """A text property, trimmed; None when it is missing, empty or not text."""
+    value = (m.prop(key) or "").strip()
+    return value or None
+
+
+def _link_target(value: str | None) -> str | None:
+    """What a property points at: a wikilink's target (without its heading, block or alias), else the text as a
+    path."""
+    if not value:
+        return None
+    if m := PROPERTY_LINK.fullmatch(value):
+        value = m.group(1).split("|", 1)[0].split("#", 1)[0]
+    return value.strip() or None
+
+
+def profile_for(profiles: list[dict], agent: str, role: str | None) -> tuple[str, str] | None:
+    """The profile an agent seen with this name and role has, and how it was found: `(name, "name")` for the profile
+    whose name is the agent's (any letter case), else `(name, "role")` for the one active profile whose `role` is the
+    agent's role. When several active profiles share that role (two testers, say), a role alone can't tell which
+    agent this is: None. A profile that isn't active (`active` false: a retired one) is still found by its name.
+
+    Letter case is folded with `str.lower()`, which is JavaScript's `toLowerCase()`, so the UI (`profileFor`) finds
+    the same profile; `casefold()` would also match `Straße` with `STRASSE` (audit 3b L1)."""
+    want = agent.lower()
+    for p in profiles:  # in name order; a name shared by two profiles finds the one listed first by `profiles`
+        if p["name"].lower() == want:
+            return str(p["name"]), "name"
+    if role:
+        same = [p for p in profiles if p.get("active", True) and (p["role"] or "").lower() == role.lower()]
+        if len(same) == 1:
+            return str(same[0]["name"]), "role"
+    return None
 
 
 def _hit_json(h: Hit) -> dict:
@@ -312,14 +356,17 @@ class Api:
 
     def agents(self, *, window: float = AGENTS_WINDOW_S) -> dict:
         """Agents seen in the last `window` seconds, newest first, each with its live state worked out from its
-        latest event (docs/events.md, "Presence"). Profiles (avatar, color, reports-to) come in Phase 4."""
+        latest event (docs/events.md, "Presence") and the name of its profile (`profile_for`); and every profile in
+        the vault (`profiles`), seen lately or not."""
         now = datetime.now(UTC)
         since = (now - timedelta(seconds=window)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
         with History(self.vault) as history:
             latest = history.latest_by_agent(since)
+        profiles = self.profiles()
         items = []
         for e in latest:
             age = (now - datetime.fromisoformat(e["ts"].replace("Z", "+00:00"))).total_seconds()
+            match = profile_for(profiles, e["agent"], e["role"])
             items.append(
                 {
                     "agent": e["agent"],
@@ -330,9 +377,62 @@ class Api:
                     "note": e["note"],
                     "section": e["section"],
                     "ts": e["ts"],
+                    "profile": match[0] if match else None,
+                    "profile_by": match[1] if match else None,
                 }
             )
-        return {"agents": items}
+        return {"agents": items, "profiles": profiles}
+
+    def profiles(self) -> list[dict]:
+        """Every agent profile (a note with `type: agent`), by name. A profile's name is its file's name, and only
+        checked values are given: `color` as `#rgb` or `#rrggbb`, `avatar` as the vault path of an image the engine
+        serves (files.py) with its `avatar_version` (the file's `/files` ETag, so a replaced image gets a new URL in the
+        UI), `reports_to` as the name of the profile its link reaches. Anything else is None. `active` is false for a
+        profile whose `status` is set and isn't one of the schema's active statuses (a retired one): it doesn't count
+        for a role. Two profiles with one name (any letter case) both appear; the one in the type's folder, then the
+        first path, is the one an agent's name finds."""
+        index = self.index
+        index.sync()
+        schema = index.schema
+        folders = schema.folders_for("agent")
+        metas = sorted(
+            (m for m in index.meta.values() if m.prop("type") == "agent"),
+            key=lambda m: (not any(folder_matches(_folder(m.path), f) for f in folders), m.path),
+        )
+        if not metas:
+            return []
+        resolver = Resolver(index.file_paths())
+        names = {m.path: m.title for m in metas}
+        active = schema.active_statuses
+        found = []
+        for m in metas:
+            color = _text(m, "color")
+            avatar = resolver.resolve(t, m.path) if (t := _link_target(_text(m, "avatar"))) else None
+            if avatar and not servable(avatar, schema.skip_dirs):
+                avatar = None
+            try:
+                avatar_version = version((self.vault / avatar).stat()) if avatar else None
+            except OSError:  # gone since the index listed it
+                avatar = avatar_version = None
+            status = _text(m, "status")
+            boss = resolver.resolve(t, m.path) if (t := _link_target(_text(m, "reports_to"))) else None
+            found.append(
+                {
+                    "name": m.title,
+                    "path": m.path,
+                    "role": _text(m, "role"),
+                    "title": _text(m, "title"),
+                    "summary": _text(m, "summary"),
+                    "status": status,
+                    "active": status is None or status in active,
+                    "color": color if color and COLOR.fullmatch(color) else None,
+                    "avatar": avatar,
+                    "avatar_version": avatar_version,
+                    "reports_to": names.get(boss) if boss else None,
+                }
+            )
+        rank = {m.path: i for i, m in enumerate(metas)}  # the type's folder first, then by path
+        return sorted(found, key=lambda p: (p["name"].lower(), rank[p["path"]]))
 
     # --- writing -----------------------------------------------------------------------------------------------
     def append(self, ref: str, section: str, text: str, *, if_match: str | None = None, wait: float = 0.0) -> dict:

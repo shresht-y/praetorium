@@ -43,3 +43,11 @@ def test_l4_the_fake_engine_sends_the_engines_csp():
 
     csp = Path(__file__).parent.parent / "ui" / "e2e" / "fixtures" / "csp.json"
     assert json.loads(csp.read_text(encoding="utf-8"))["content_security_policy"] == UI_CSP
+
+
+def test_l6_the_fake_engine_sends_the_engines_file_headers():
+    """Audit 3b L6: the browser tests' `/files` sends what the engine sends with a vault file."""
+    from praetorium.server import FILE_HEADERS
+
+    csp = Path(__file__).parent.parent / "ui" / "e2e" / "fixtures" / "csp.json"
+    assert json.loads(csp.read_text(encoding="utf-8"))["file_headers"] == FILE_HEADERS

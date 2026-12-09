@@ -227,7 +227,9 @@
 }
 
 /* --- activity: who is doing what now, and the live feed -------------------------------------------------------- */
-.activity {
+/* a screen taller than its pane scrolls inside it: the pane itself clips (live check 3b, F1) */
+.activity,
+.agents {
   height: 100%;
   overflow-y: auto;
 }
@@ -272,14 +274,21 @@
 
 .presence-row {
   display: grid;
-  grid-template-columns: auto auto 1fr;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   grid-template-areas:
-    "dot agent state"
-    ". where where";
-  column-gap: var(--space-2);
+    "avatar agent state"
+    "avatar title title"
+    "avatar where where";
+  column-gap: var(--space-3);
   align-items: center;
   padding: var(--space-2) 0;
   border-top: 1px solid var(--color-border);
+}
+
+.presence-avatar {
+  position: relative;
+  grid-area: avatar;
+  align-self: start;
 }
 
 .presence-row:first-child {
@@ -287,9 +296,12 @@
 }
 
 .presence-dot {
-  grid-area: dot;
-  width: 8px;
-  height: 8px;
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--color-bg-raised);
   border-radius: 50%;
   background: var(--color-idle);
 }
@@ -304,6 +316,16 @@
   justify-self: end;
   color: var(--color-text-muted);
   font-size: var(--text-xs);
+}
+
+.presence-title {
+  grid-area: title;
+  overflow: hidden;
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .presence-where {
@@ -352,6 +374,18 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.feed-agent {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  min-width: 0;
+}
+
+.feed-agent-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .feed-kind {
@@ -473,5 +507,104 @@
 
 .signin-error {
   color: var(--color-error);
+  font-size: var(--text-sm);
+}
+
+/* --- avatars (Task 3b): the profile's image in a ring of its color, else an initials badge ---------------------- */
+.avatar {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: 50%;
+  font-weight: var(--weight-bold);
+  line-height: 1;
+  user-select: none;
+}
+
+.avatar-sm {
+  width: var(--avatar-sm);
+  height: var(--avatar-sm);
+  font-size: 10px;
+}
+
+.avatar-md {
+  width: var(--avatar-md);
+  height: var(--avatar-md);
+  font-size: var(--text-xs);
+}
+
+.avatar-lg {
+  width: var(--avatar-lg);
+  height: var(--avatar-lg);
+  font-size: var(--text-md);
+}
+
+.avatar-image {
+  border: var(--avatar-ring) solid var(--color-border-strong);
+  background: var(--color-bg-hover);
+}
+
+.avatar-image img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* a profile lent by role: the agent's own initials on the profile's color, in a dashed ring (audit 3b L5) */
+.avatar-by-role {
+  outline: var(--avatar-ring) dashed var(--color-text-muted);
+  outline-offset: 1px;
+}
+
+/* --- the agents screen (Task 3b: the profiles; Task 3f: the profile page) --------------------------------------- */
+.agents .panel + .panel {
+  margin-top: var(--space-4);
+}
+
+.profile-list {
+  padding: 0;
+  list-style: none;
+}
+
+.profile-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas:
+    "avatar name"
+    "avatar title"
+    "avatar summary";
+  column-gap: var(--space-4);
+  align-items: center;
+  padding: var(--space-3) 0;
+  border-top: 1px solid var(--color-border);
+}
+
+.profile-row:first-child {
+  border-top: 0;
+}
+
+.profile-row .avatar {
+  grid-area: avatar;
+  align-self: start;
+}
+
+.profile-name {
+  grid-area: name;
+  font-size: var(--text-md);
+  font-weight: var(--weight-bold);
+}
+
+.profile-title {
+  grid-area: title;
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+
+.profile-summary {
+  grid-area: summary;
+  color: var(--color-text-muted);
   font-size: var(--text-sm);
 }

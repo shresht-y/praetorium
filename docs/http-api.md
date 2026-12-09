@@ -199,12 +199,12 @@ praetoriumd sync resume --vault PATH          # lift a halt after a conflict (se
   | 400 | `ambiguous` | the note reference matches several notes (`candidates` lists them) |
   | 401 | `unauthorized` | no token, or one not in the token file; the sign-in cookie on a write, a lease or `/mcp`; a sign-in with a token that isn't valid |
   | 403 | `forbidden` | `/mcp`: an `Origin` header naming a page that isn't on this machine or the tailnet ([MCP](mcp.md)); a request the sign-in cookie opens, or `POST`/`DELETE /session`, with an `Origin` that isn't the request's `Host` |
-  | 404 | `not_found` | no such note, stored version, endpoint or UI file (see the hub UI) |
-  | 405 | `method_not_allowed` | the path exists for another method, or no path takes the method (`PUT`, `OPTIONS`, …; `HEAD` outside the UI's paths) |
+  | 404 | `not_found` | no such note, stored version, endpoint or UI file (see the hub UI); a vault file `/files` doesn't serve, whatever the reason (see "Vault files") |
+  | 405 | `method_not_allowed` | the path exists for another method, or no path takes the method (`PUT`, `OPTIONS`, …; `HEAD` with the bearer token outside the UI's paths and `/files`: with the sign-in cookie it is `401`, as the cookie opens only reads) |
   | 408 | `request_timeout` | the body didn't arrive in time (see Limits); the connection is closed |
   | 409 | `refused` | a write refused by the schema, a hash that doesn't match (`if_match`), a lease request refused (bad TTL, over the cap, not the holder, lapsed), a name another note has (P2: `path`, `shared_with`, `links`: [{`note`, `line`, `target`, `dest`, `change`}], where `note` is the note the link is written in and `dest` the note it reaches now; `moved_from` when the note being moved already has the name; see [CLI](cli.md#shared-names)) |
   | 411 | `length_required` | a chunked body |
-  | 413 | `too_large` | a body over 1 MB |
+  | 413 | `too_large` | a body over 1 MB; a vault file over 25 MB (`/files`) |
   | 423 | `lease_held` | someone else holds a lease on the target, or queued first (`holders`, never their tokens; `queued`) |
   | 503 | `busy` | the engine is at its connection or stream limit, or the vault's write lock or database stayed busy; retry (`Retry-After`) |
   | 503 | `cancelled` | a wait was abandoned because the engine is stopping |
@@ -226,13 +226,62 @@ praetoriumd sync resume --vault PATH          # lift a halt after a conflict (se
 | `GET /notes/{note}/neighbors` | `hops` (1–5), `in`, `out`, `limit` | `{note, neighbors: [...]}` |
 | `GET /notes/{note}/backlinks` | `unlinked` | `{note, linked: [...], unlinked: [...]}` |
 | `GET /graph` | `local` (a note), `hops` | `{nodes: [{path, id, title, type, status, tokens}], edges: [{src, dest, target, links}]}`; unresolved targets are nodes with `path: null` and `target`, and their edges have `dest: null`; `links` counts the links one edge stands for |
-| `GET /agents` | | `{agents: [{agent, role, session, state, kind, note, section, ts}]}`: agents seen in the last hour, newest first; `state` follows the presence rule in [events](events.md). Profiles (avatar, color, reports-to) come in Phase 4 |
+| `GET /agents` | | `{agents: [{agent, role, session, state, kind, note, section, ts, profile, profile_by}], profiles: [{name, path, role, title, summary, status, active, color, avatar, avatar_version, reports_to}]}`: `agents` are the agents seen in the last hour, newest first, and `state` follows the presence rule in [events](events.md); `profiles` are every agent profile in the vault, seen lately or not (see "Agent profiles") |
 | `GET /versions/{note}` | `limit` | `{note, versions: [{seq, ts, op, hash, parent, agent, session, review, path}]}` |
 | `GET /versions/{note}/{hash}` | | `{note, hash, text}`: the note's text at that version |
 | `GET /leases` | `note` | `{leases: [...], waiting: [...]}`; a lease's `token` appears only for its holder |
 | `GET /health` | | `{version, vault, pid, started, listening, waiting, git_sync}`: the engine itself; `vault` is the vault folder's name (the UI's breadcrumb starts with it). `listening` and `waiting` are URLs; `waiting` holds the listen addresses this machine doesn't have yet (see "Listening") |
 | `GET /sync` | | `{enabled: false}` without `--git-sync`; else `{enabled: true, branch, remote, upstream, pull_every, commit_every, halted, last_commit, last_push, last}`: `halted` is `null` or the conflict sync is halted on (`files`, `remote`, `local`, `since`), and `last` holds the latest `outcome` and `ts` of each of `pull`, `commit` and `push` ([git sync](sync.md)) |
 | `GET /events` | `agent`, `note`, `kind`, `since` (ISO time), `limit` | `{events: [...]}`, newest first, each with its `seq`. With `Accept: text/event-stream`, a live stream instead, filtered by `agent` and `note`, resumable with `Last-Event-ID` (or `last_id=<seq>` in the query, for clients that can't set headers) or `since` (see [events](events.md), "Streaming") |
+
+### Agent profiles
+A profile is a note with `type: agent`, in any folder (usually `Agents/`; properties in
+[schema](schema.md#agent-profiles)).
+`GET /agents` gives each one checked, never as written:
+- `name` is the note's file name, and `path` its vault path;
+- `role`, `title`, `summary` and `status` are the text properties, or `null`;
+- `active` is `false` when `status` is set and isn't one of the schema's `active_statuses` (a retired profile kept
+  in an archive): it is still found by its name, but doesn't count for a role;
+- `color` is `#rgb` or `#rrggbb`, else `null`;
+- `avatar` is the vault path of the image the `avatar` property points at (a path or a `[[wikilink]]`, resolved as
+  Obsidian resolves links), and only one the engine serves (see "Vault files"); else `null`, and the UI shows an
+  initials badge;
+- `avatar_version` is that file's version tag (the `ETag` `/files` sends, unquoted), else `null`. The UI adds it to
+  the image's URL (`/files/<path>?v=<tag>`; `/files` ignores the query), so a picture replaced on disk is fetched
+  again. No event reports an image, so an open page asks `/agents` again once a minute;
+- `reports_to` is the name of the profile its link reaches, else `null`.
+
+A seen agent's `profile` names its profile, or is `null`, and `profile_by` says how it was found (`"name"`,
+`"role"` or `null`): the profile whose name is the agent's (any letter case, folded as JavaScript's `toLowerCase()`
+folds it, so `STRASSE` doesn't find `Straße`), else the one active profile whose `role` is the agent's role. When
+several active profiles share that role (two testers, say), a role alone can't tell which agent it is, and `profile`
+is `null`. A role match lends the profile to an agent of another name; the UI shows it with the profile's color and
+the agent's own initials, marked "matched by role". Two profiles with one name both appear, and an agent's name
+finds the one in the type's folder (`Agents/`), then the first by path.
+
+Each call reads the index and resolves every profile's links: cheap at a few dozen profiles, and the UI asks only
+after a change (debounced) and once a minute. Don't poll it in a tight loop.
+
+### Vault files
+`GET /files/<path>` (Task 3b) serves an image from the vault, for avatars and for images in notes. `<path>` is the
+vault path, each segment URL-encoded (`/files/Agents/avatars/finch.png`). The rules are in
+`src/praetorium/files.py`:
+- **Access:** the same as a read: the bearer token, or the sign-in cookie on a GET or HEAD from the engine's own
+  pages.
+- **Types:** png, jpg and jpeg, gif, webp, avif and svg, by extension, each with a fixed `Content-Type`.
+- **Paths:** every segment must be a plain name: not `.` or `..`, not hidden (starting with `.`, so never
+  `.praetorium/`, `.git/` or `.obsidian/`), and without `/`, `\`, `:` or NUL, encoded or not. No folder may be one of
+  the schema's `skip_dirs` (`Templates/`), in any letter case. The path must name a file inside the vault as it
+  resolves on disk, and the resolved path must pass the same rules, so a link, a junction or a Windows short name
+  can't lead out of the vault or into a hidden or skipped folder. Windows drops a trailing dot or space from a
+  name and answers to 8.3 short names (`TEMPLA~1`); both resolve to the real name, which is checked. A hard link is
+  the same file under a second name, so it is served under the name it has in the vault; making one needs write
+  access to the vault's disk, which already reads every file.
+- Anything else is `404`, whatever the reason; a file over 25 MB is `413`; methods other than GET and HEAD are `405`.
+- **Headers:** `ETag` (from the file's modification time and size; `If-None-Match` gets `304`),
+  `Cache-Control: private, no-cache`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
+  `Cross-Origin-Resource-Policy: same-origin`, and `Content-Security-Policy: default-src 'none'; style-src
+  'unsafe-inline'; sandbox` on every file, so an SVG opened on its own can't run its scripts in the hub's origin.
 
 ## Writing
 Writes that take `if_match` refuse with `409` when the note's hash differs, and every write returns the new `hash`.

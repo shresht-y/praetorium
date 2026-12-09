@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, type Mock, test, vi } from "vitest";
 import { api, engineSkewMs } from "./api.ts";
-import { BACKLOG, EventClient, FEED_SIZE, RETRY_MS } from "./events.ts";
+import { BACKLOG, EventClient, FEED_SIZE, PROFILES_AFTER_MS, PROFILES_EVERY_MS, RETRY_MS } from "./events.ts";
 import { presenceOf } from "./presence.ts";
 
 const [FIRST_WAIT, SECOND_WAIT] = RETRY_MS as [number, number];
-import { type FakeEngine, fakeEngine } from "./test/fakeEngine.ts";
+import { agentProfile, type FakeEngine, fakeEngine } from "./test/fakeEngine.ts";
 import { FakeEventSource, vaultEvent } from "./test/fakeEventSource.ts";
 
 let engine: FakeEngine;
@@ -50,7 +50,7 @@ describe("starting", () => {
 
   test("agents seen earlier in the hour come from GET /agents", async () => {
     const ts = new Date(Date.now() - 600_000).toISOString();
-    engine.agents = [{ agent: "dee", role: "dev", session: "s", state: "idle", kind: "read", note: null, section: null, ts }];
+    engine.agents = [{ agent: "dee", role: "dev", session: "s", state: "idle", kind: "read", note: null, section: null, ts, profile: null, profile_by: null }];
     client.start(signedOut);
     await settle();
     expect([...client.getSnapshot().sightings.keys()]).toEqual(["dee"]);
@@ -231,5 +231,115 @@ describe("losing the stream", () => {
     const source = FakeEventSource.latest();
     client.stop();
     expect(source.closed).toBe(true);
+  });
+});
+
+describe("profiles (Task 3b)", () => {
+  const profileCalls = () => engine.calls.filter((call) => call === "GET /agents").length;
+
+  test("come with the agents at the start", async () => {
+    engine.profiles = [agentProfile("Finch", { role: "vault" })];
+    client.start(signedOut);
+    await settle();
+    expect(client.getSnapshot().profiles.map((p) => p.name)).toEqual(["Finch"]);
+  });
+
+  test("are asked for again once after a burst of writes to them, and not after reads", async () => {
+    client.start(signedOut);
+    await settle();
+    const source = FakeEventSource.latest();
+    source.open();
+    expect(profileCalls()).toBe(1);
+    source.send(vaultEvent(1, "ada", "read", { note: "Agents/Finch.md" }));
+    await vi.advanceTimersByTimeAsync(PROFILES_AFTER_MS * 2);
+    expect(profileCalls()).toBe(1);
+
+    engine.profiles = [agentProfile("Finch", { color: "#f5a623" })];
+    source.send(vaultEvent(2, "ada", "create", { note: "Agents/Finch.md", detail: { type: "agent" } }));
+    await vi.advanceTimersByTimeAsync(PROFILES_AFTER_MS / 2);
+    source.send(vaultEvent(3, "ada", "set-props", { note: "Agents/Finch.md" }));
+    await vi.advanceTimersByTimeAsync(PROFILES_AFTER_MS);
+    expect(profileCalls()).toBe(2);
+    expect(client.getSnapshot().profiles[0]?.color).toBe("#f5a623");
+  });
+
+  test("a refresh answered 401 signs out; one that fails keeps the profiles shown", async () => {
+    engine.profiles = [agentProfile("Finch")];
+    client.start(signedOut);
+    await settle();
+    const source = FakeEventSource.latest();
+    source.open();
+    const working = globalThis.fetch;
+    vi.stubGlobal("fetch", () => Promise.reject(new TypeError("Failed to fetch")));
+    source.send(vaultEvent(1, "ada", "append", { note: "Agents/Finch.md" }));
+    await vi.advanceTimersByTimeAsync(PROFILES_AFTER_MS);
+    expect(client.getSnapshot().profiles.map((p) => p.name)).toEqual(["Finch"]);
+    expect(signedOut).not.toHaveBeenCalled();
+
+    vi.stubGlobal("fetch", working);
+    engine.signedIn = false;
+    source.send(vaultEvent(2, "ada", "append", { note: "Agents/Finch.md" }));
+    await vi.advanceTimersByTimeAsync(PROFILES_AFTER_MS);
+    expect(signedOut).toHaveBeenCalledOnce();
+  });
+
+  test("stopping drops a refresh that hasn't run", async () => {
+    client.start(signedOut);
+    await settle();
+    const source = FakeEventSource.latest();
+    source.open();
+    source.send(vaultEvent(1, "ada", "set-props", { note: "Agents/Finch.md" }));
+    client.stop();
+    await vi.advanceTimersByTimeAsync(PROFILES_AFTER_MS * 2);
+    expect(profileCalls()).toBe(1);
+  });
+
+  test("L2: a note outside Agents/ made a profile by set-props is picked up", async () => {
+    client.start(signedOut);
+    await settle();
+    const source = FakeEventSource.latest();
+    source.open();
+    engine.profiles = [agentProfile("Moss", { path: "Team/Moss.md", role: "research" })];
+    source.send(vaultEvent(1, "ada", "set-props", { note: "Team/Moss.md", detail: { props: { type: "agent" } } }));
+    await vi.advanceTimersByTimeAsync(PROFILES_AFTER_MS);
+    expect(client.getSnapshot().profiles.map((p) => p.path)).toEqual(["Team/Moss.md"]);
+  });
+
+  test("L2: a refresh that fails is tried once more, and the stream reopening asks again", async () => {
+    client.start(signedOut);
+    await settle();
+    const source = FakeEventSource.latest();
+    source.open();
+    const working = globalThis.fetch;
+    vi.stubGlobal("fetch", () => Promise.reject(new TypeError("Failed to fetch")));
+    engine.profiles = [agentProfile("Finch")];
+    source.send(vaultEvent(1, "ada", "create", { note: "Agents/Finch.md", detail: { type: "agent" } }));
+    await vi.advanceTimersByTimeAsync(PROFILES_AFTER_MS);
+    expect(client.getSnapshot().profiles).toEqual([]); // failed: the engine away for a moment
+    vi.stubGlobal("fetch", working);
+    await vi.advanceTimersByTimeAsync(RETRY_MS[0] ?? 1_000);
+    expect(client.getSnapshot().profiles.map((p) => p.name)).toEqual(["Finch"]);
+
+    engine.profiles = [agentProfile("Finch", { color: "#f5a623" })];
+    source.drop();
+    await settle();
+    const before = profileCalls();
+    source.open();
+    await vi.advanceTimersByTimeAsync(PROFILES_AFTER_MS);
+    expect(profileCalls()).toBe(before + 1);
+    expect(client.getSnapshot().profiles[0]?.color).toBe("#f5a623");
+  });
+
+  test("L3: an open page asks for the profiles every minute, since no event reports an image", async () => {
+    client.start(signedOut);
+    await settle();
+    FakeEventSource.latest().open();
+    engine.profiles = [agentProfile("Finch", { avatar: "Agents/avatars/finch.png", avatar_version: "2-9" })];
+    await vi.advanceTimersByTimeAsync(PROFILES_EVERY_MS + PROFILES_AFTER_MS);
+    expect(profileCalls()).toBe(2);
+    expect(client.getSnapshot().profiles[0]?.avatar_version).toBe("2-9");
+    client.stop();
+    await vi.advanceTimersByTimeAsync(PROFILES_EVERY_MS * 2);
+    expect(profileCalls()).toBe(2);
   });
 });

@@ -166,7 +166,8 @@ event; Phase 4's review queue reads it.
   holding backticks, since a backtick anywhere in a command keeps the command inside the sandbox, with no
   network. Give the text or `--file`, not both (exit 1).
 - The bullet must:
-  - start with a date or task ID (`2026-11-24:` or `Task 033:`);
+  - start with a date or task ID (`2026-11-24:` or `Task 033:`), unless the note's type sets `dated_bullets = false`
+    (catalogs and agent profiles, [schema](schema.md#default-types));
   - be one line;
   - stay within the schema's word limit (a block ID isn't a word).
 - If the section is missing but is one of the note type's fixed headings, it is created in its schema position.

@@ -1,6 +1,6 @@
 // A stand-in for the engine behind `fetch`: canned answers by method and path, and a log of what was asked.
 import { vi } from "vitest";
-import type { AgentSeen, Health, SyncStatus } from "../api.ts";
+import type { AgentProfile, AgentSeen, Health, SyncStatus } from "../api.ts";
 import type { VaultEvent } from "../event.ts";
 
 export const HEALTH: Health = {
@@ -24,6 +24,7 @@ export interface FakeEngine {
   sync: Answer;
   events: VaultEvent[] | "network-error"; // newest first, as `GET /events` lists them
   agents: AgentSeen[];
+  profiles: AgentProfile[];
   calls: string[];
   behindMs: number; // how far the engine's clock is behind the browser's, as its Date header shows
   signOut: Answer | null; // what DELETE /session answers instead of signing out, when set
@@ -37,6 +38,7 @@ export function fakeEngine(signedIn = false): FakeEngine {
     sync: { status: 200, body: SYNC_OFF },
     events: [],
     agents: [],
+    profiles: [],
     calls: [],
     behindMs: 0,
     signOut: null,
@@ -68,7 +70,7 @@ export function fakeEngine(signedIn = false): FakeEngine {
       case "GET /sync":
         return Promise.resolve(engine.signedIn ? reply(engine.sync) : reply(unauthorized));
       case "GET /agents":
-        return Promise.resolve(engine.signedIn ? reply({ status: 200, body: { agents: engine.agents } }) : reply(unauthorized));
+        return Promise.resolve(engine.signedIn ? reply({ status: 200, body: { agents: engine.agents, profiles: engine.profiles } }) : reply(unauthorized));
       default:
         if (method === "GET" && input.startsWith("/events?limit=")) {
           if (!engine.signedIn) return Promise.resolve(reply(unauthorized));
@@ -82,4 +84,22 @@ export function fakeEngine(signedIn = false): FakeEngine {
     }
   });
   return engine;
+}
+
+/** A profile as `GET /agents` gives it: only `name` is needed, the rest is null unless given. */
+export function agentProfile(name: string, fields: Partial<AgentProfile> = {}): AgentProfile {
+  return {
+    name,
+    path: `Agents/${name}.md`,
+    role: null,
+    title: null,
+    summary: null,
+    status: null,
+    active: true,
+    color: null,
+    avatar: null,
+    avatar_version: null,
+    reports_to: null,
+    ...fields,
+  };
 }

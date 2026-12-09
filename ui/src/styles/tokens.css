@@ -51,6 +51,16 @@
   --color-waiting: #b9a3f5;
   --color-idle: #6f6b79;
 
+  /* agents without a profile color: initials badges, one of these by name (profiles.ts, badgeColor), dark letters */
+  --color-badge-0: #f0b440;
+  --color-badge-1: #8fd6a8;
+  --color-badge-2: #7cc4f0;
+  --color-badge-3: #f08fb4;
+  --color-badge-4: #b9a3f5;
+  --color-badge-5: #f09a6c;
+  --color-badge-6: #6fd3cf;
+  --color-badge-7: #d4d47a;
+
   /* status */
   --color-ok: #8fd6a8;
   --color-warn: #f0b440;
@@ -82,6 +92,12 @@
   --radius-sm: 4px;
   --radius-md: 8px;
   --radius-lg: 12px;
+
+  /* avatars */
+  --avatar-sm: 20px;
+  --avatar-md: 32px;
+  --avatar-lg: 48px;
+  --avatar-ring: 2px;
 
   /* the shell's frame */
   --rail-width: 64px;

@@ -264,9 +264,12 @@ bypass the locks, presence and schema checks and turn every concurrent edit into
 | **Activity log** | Vault events in words ("Edit lock acquired", "Revision saved"), filterable by agent, note, kind and time, with links out to legion run records and Grafana |
 
 ## Profiles and the foreman inbox (vault conventions)
-- **`Agents/<Name>.md`**, one per legion role:
-  - frontmatter: `type: agent`, `role: vault`, `reports_to: "[[<Foreman name>]]"`, `color`,
-    `avatar: Agents/avatars/<name>.png`, `summary`;
+- **`Agents/<Name>.md`**, one per named agent; several agents may share a role, and a manager picks one by name
+  (owner decision 2026-12-08, Task 3b):
+  - frontmatter: `type: agent`, `role: vault`, `title: Vault maintainer` (optional), `reports_to: "[[<Foreman name>]]"`,
+    `color`, `avatar: Agents/avatars/<name>.png`, `summary` ([schema](docs/schema.md#agent-profiles));
+  - bullets needn't be dated (`dated_bullets = false`): a profile lists standing duties, and a history bullet in
+    Notes is dated by hand (owner decision 2026-12-08, Task 3b);
   - body: what the role does, and a link to its loop template;
   - agents can read their own profile, and `reports_to` appears as a graph edge.
 - **`Inbox/<date>-<slug>.md`** for the foreman's reports and escalations:
@@ -407,14 +410,19 @@ run alongside Phases 3–5, once Phase 2 is done.
        React and TypeScript; the engine serves the committed build in `src/praetorium/ui_dist/`; a token-for-cookie
        sign-in, good for reads and the event stream only; the rail, breadcrumb bar, panes and dark design tokens
        from the concept art; one event client; a Playwright harness on a recorded event stream.
-     - **3b, agent profiles (read-only) and vault files** (issue #25): `type: agent` profiles in `Agents/`, merged
-       into `/agents`; the engine serves vault images (avatars, images in notes); an avatar or initials badge.
+     - **3b, agent profiles (read-only) and vault files** (issue #25, built 2026-12-08): `type: agent` profiles,
+       matched to seen agents by name, else by a role only one active profile has, and marked when matched by role;
+       `/agents` gives them with checked values; `/files` serves vault images (avatars, images in notes) behind an
+       allowlist and a re-check of the resolved path; avatars or initials badges on the activity and agents screens,
+       refreshed live; profiles take plain bullets.
      - **3c, the live graph with presence** (issue #26).
      - **3d, notes: the folder tree, the reading view and the quick switcher** (issue #27).
      - **3e, the search screen and the recall inspector** (issue #28).
      - **3f, agents, the activity log and the command palette** (issue #29).
      - **3g, Sources** (issue #30) and **3h, `read --active` and the current-state toggle** (issue #31), from
        "Sources, lint and current state".
+     - **3i, property rules in the schema** (issue #40; added 2026-12-08, owner decision during 3b): writes check
+       property values, agent profiles first.
    - **Done when** you can watch a real legion run move through the vault, live, from a desktop browser and a phone
      over the tailnet.
 4. **Fleet screens.**

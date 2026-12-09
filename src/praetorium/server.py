@@ -12,6 +12,9 @@
   holds no data, and the page signs in before it reads anything. `/` redirects there; the API keeps its paths.
 - **Browser sign-in** (Task 3a). `POST /session` trades the token for a cookie (sessions.py). The cookie opens GETs
   from the engine's own pages (an `Origin` must match the `Host`), never a write, a lease or `/mcp`.
+- **Vault files** (Task 3b). `GET /files/<path>` serves an image from the vault (files.py), with the same credential
+  as a read: never a file outside the vault, hidden, in a skipped folder or of another type, as written or as it
+  resolves on disk.
 - **Holding a worker.** A request's line and headers must arrive within `IDLE_TIMEOUT_S`, and its body within a
   deadline scaled to its size, however slowly the bytes trickle in (`_Deadline`); one tailnet address holds at
   most `MAX_PER_PEER` workers at once. So nobody can keep the pool busy without a token. A worker waiting for a
@@ -44,7 +47,7 @@ import time
 import traceback
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -53,7 +56,7 @@ from socket import AF_INET, AF_INET6, MSG_PEEK, SHUT_WR, socket
 from typing import Any, TypeVar
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from praetorium import __version__, autostart, mcp
+from praetorium import __version__, autostart, files, mcp
 from praetorium.api import TIERS, Api
 from praetorium.errors import LeaseHeld, LockTimeout, SharedName, UsageError, WaitCancelled, WriteRefused
 from praetorium.history import History, now_iso
@@ -90,6 +93,19 @@ LATE_BIND_S = 2.0  # how often a listen address this machine doesn't have yet is
 HEARTBEAT_S = 10.0  # an idle event stream sends a comment this often, so proxies and clients keep it open
 CREDENTIAL_CHECK_S = 1.0  # an event stream checks this often that its token or sign-in still holds
 UI_DIST = Path(__file__).parent / "ui_dist"  # the built hub UI (ui/ builds it; committed, so installs need no Node)
+MAX_FILE = 25_000_000  # bytes in a vault file /files serves: images, not archives
+FILE_CHUNK = 65_536  # bytes sent at a time
+# A vault file can't run anything, if opened on its own: an SVG's scripts would otherwise run in the hub's origin
+FILE_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+# Sent with every vault file and its 304 (docs/http-api.md, "Vault files"); the browser tests' fake engine sends the
+# same, from ui/e2e/fixtures/csp.json, which tests/test_ui_fixtures.py keeps equal to this (audit 3b L6)
+FILE_HEADERS = {
+    "Cache-Control": "private, no-cache",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Cross-Origin-Resource-Policy": "same-origin",
+    "Content-Security-Policy": FILE_CSP,
+}
 UNSAFE_IN_NAME = frozenset("/\\:\x00")  # in a UI path segment: separators, a drive, NUL
 UI_ASSETS = "assets"  # Vite's folder of content-hashed files: cached for good, and never answered with the page
 # File types by extension, fixed here: `mimetypes` reads the Windows registry, which can map `.js` to text/plain
@@ -1008,7 +1024,8 @@ class Handler(BaseHTTPRequestHandler):
             if scheme.lower() == "bearer" and engine.tokens.check(token) is not None:
                 return lambda: engine.tokens.check(token) is not None
         elif (secret := self._cookie()) and engine.sessions.check(secret) is not None:
-            if method == "GET" and parts != ["mcp"]:
+            reading = method == "GET" or (method == "HEAD" and parts[:1] == ["files"])
+            if reading and parts != ["mcp"]:
                 self._check_origin()
                 self._check_fetch_site()
                 return lambda: engine.sessions.check(secret) is not None
@@ -1070,6 +1087,59 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             self.close_connection = True  # the client went away
         return 200
+
+    def _file(self, method: str, rest: list[str]) -> int:
+        """`/files/<vault path>`: an image in the vault (files.py), for avatars and images in notes. The path must be
+        servable as written and as it resolves on disk (a link, a junction or a short name can't lead out of the vault
+        or into a hidden or skipped folder); anything else is `404`, whatever the reason, so nothing is learnt about
+        files that aren't served. `ETag` lets a browser revalidate; SVG can't run scripts (`FILE_CSP`). Returns the
+        status."""
+        if method not in ("GET", "HEAD"):
+            self._skip_body(UNAUTH_DRAIN)
+            raise HttpError(405, "method_not_allowed", f"{method} isn't allowed on /files; it takes GET.")
+        engine = self.server.engine
+        skip = engine.api().index.schema.skip_dirs
+        missing = HttpError(404, "not_found", "No such image in the vault (/files serves images only).")
+        rel = "/".join(rest)
+        if not rest or not files.servable(rel, skip):
+            raise missing
+        root = engine.vault.resolve()
+        try:
+            path = root.joinpath(*rest).resolve()
+            real = path.relative_to(root).as_posix()
+        except (OSError, ValueError):  # outside the vault, or a link loop
+            raise missing from None
+        if not files.servable(real, skip) or not path.is_file():
+            raise missing
+        with ExitStack() as stack:
+            try:
+                f = stack.enter_context(open(path, "rb"))
+            except OSError:
+                raise missing from None
+            st = os.fstat(f.fileno())  # the file that was opened: what is sent is what this describes
+            if st.st_size > MAX_FILE:
+                raise HttpError(413, "too_large", f"That file is over {MAX_FILE // 1_000_000} MB: /files serves images")
+            etag = f'"{files.version(st)}"'
+            fresh = etag in [t.strip() for t in (self.headers.get("If-None-Match") or "").split(",")]
+            try:
+                self.send_response(304 if fresh else 200)
+                if not fresh:
+                    self.send_header("Content-Type", files.content_type(real))
+                    self.send_header("Content-Length", str(st.st_size))
+                self.send_header("ETag", etag)
+                for name, value in FILE_HEADERS.items():
+                    self.send_header(name, value)
+                self.end_headers()
+                if method == "GET" and not fresh:
+                    left = st.st_size
+                    while left and (chunk := f.read(min(FILE_CHUNK, left))):
+                        self.wfile.write(chunk)
+                        left -= len(chunk)
+                    if left:  # the file shrank mid-answer: the client can't trust this connection's framing
+                        self.close_connection = True
+            except OSError:
+                self.close_connection = True  # the client went away
+        return 304 if fresh else 200
 
     def _sessions_do(self, change: Callable[[], _T]) -> _T:
         """Change the sessions file; a file there that isn't one is the owner's to move, and the answer says so."""
@@ -1136,6 +1206,10 @@ class Handler(BaseHTTPRequestHandler):
             if parts == ["mcp"]:
                 status, who, detail = self._mcp(method)
                 engine.log(f"{method} {shown} {status} {who['agent']}{detail}")
+                return
+            if parts[0] == "files":  # a vault image (Task 3b): bytes, not JSON
+                status = self._file(method, parts[1:])
+                engine.log(f"{method} {shown} {status} -")
                 return
             body = self._body() if method in ("POST", "DELETE") else {}
             who = self._identity()

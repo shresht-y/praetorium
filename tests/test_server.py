@@ -144,6 +144,8 @@ def test_read_endpoints(client):
     status, body = client.get("/agents")
     me = next(a for a in body["agents"] if a["agent"] == "Finch")
     assert me["state"] == "reading" and me["session"] == "task-7/1"
+    assert me["profile"] is None and me["profile_by"] is None  # the fixture vault has no profiles (Task 3b)
+    assert body["profiles"] == []
 
 
 def test_write_endpoints(client, vault):

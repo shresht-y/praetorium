@@ -1,6 +1,7 @@
 // A stand-in for the engine, for the UI's browser tests: plain Node, no Python. It serves the built UI (`ui_dist`)
 // under /app/ and answers what the UI asks for (docs/http-api.md): signing in and out with a cookie, /health,
-// /sync, /agents and /events, the last as a list or as an event stream. The events are a recording of the real
+// /sync, /agents (with the profiles in e2e/fixtures/profiles.json), /files (their avatars) and /events, the last as
+// a list or as an event stream. The events are a recording of the real
 // engine's stream (e2e/fixtures/events.json, made by tools/record_events/record_events.py), replayed as if they
 // were happening now: new `seq` and `ts`, at the recorded pace.
 //
@@ -13,7 +14,9 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { extname, join, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import type { VaultEvent } from "../src/event.ts";
+import type { AgentProfile } from "../src/api.ts";
 import { presence } from "../src/presence.ts";
+import { profileFor } from "../src/profiles.ts";
 import { FAKE_PORT, FAKE_TOKEN, FAKE_VAULT } from "./constants.ts";
 
 const { values } = parseArgs({ options: { port: { type: "string", default: String(FAKE_PORT) }, speed: { type: "string", default: "1" } } });
@@ -23,18 +26,28 @@ const LEAD_MS = 500; // the first recorded event comes this long after a reset
 const COOKIE = `praetorium_session_${String(PORT)}`; // per port, as the engine names it (audit M1)
 // the engine's own policy (server.UI_CSP; tests/test_ui_fixtures.py keeps the two equal), so the browser tests run
 // the bundle under what protects it in use (audit L4)
-const CSP = (
-  JSON.parse(readFileSync(join(import.meta.dirname, "fixtures", "csp.json"), "utf-8")) as { content_security_policy: string }
-).content_security_policy;
+const ENGINE_HEADERS = JSON.parse(readFileSync(join(import.meta.dirname, "fixtures", "csp.json"), "utf-8")) as {
+  content_security_policy: string;
+  file_headers: Record<string, string>; // server.FILE_HEADERS, kept equal the same way (audit 3b L6)
+};
+const CSP = ENGINE_HEADERS.content_security_policy;
 const UI_DIST = resolve(import.meta.dirname, "..", "..", "src", "praetorium", "ui_dist");
 const CONTENT_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".svg": "image/svg+xml",
+  ".png": "image/png",
   ".woff2": "font/woff2",
   ".json": "application/json",
 };
+
+const fixtures = JSON.parse(readFileSync(join(import.meta.dirname, "fixtures", "profiles.json"), "utf-8")) as {
+  profiles: AgentProfile[];
+  files: Record<string, string>; // vault path -> fixture file
+};
+// the engine's headers for a vault file (docs/http-api.md, "Vault files")
+const FILE_HEADERS = ENGINE_HEADERS.file_headers;
 
 interface Recorded {
   at_ms: number;
@@ -145,7 +158,21 @@ function agents(): unknown[] {
     note: e.note,
     section: e.section,
     ts: e.ts,
+    ...(() => {
+      const match = profileFor(fixtures.profiles, e.agent, e.role);
+      return { profile: match?.profile.name ?? null, profile_by: match?.by ?? null };
+    })(),
   }));
+}
+
+function serveFile(res: ServerResponse, path: string): void {
+  const fixture = fixtures.files[decodeURIComponent(path.replace(/^\/files\//, ""))];
+  if (fixture === undefined) {
+    json(res, 404, { error: "not_found", message: "No such image in the vault (/files serves images only)." });
+    return;
+  }
+  res.writeHead(200, { "Content-Type": CONTENT_TYPES[extname(fixture)] ?? "application/octet-stream", ...FILE_HEADERS });
+  res.end(readFileSync(join(import.meta.dirname, "fixtures", fixture)));
 }
 
 function stream(req: IncomingMessage, res: ServerResponse, url: URL, session: string): void {
@@ -225,7 +252,7 @@ const server = createServer((req, res) => {
         json(res, 200, { enabled: false });
         return;
       case "GET /agents":
-        json(res, 200, { agents: agents() });
+        json(res, 200, { agents: agents(), profiles: fixtures.profiles });
         return;
       case "GET /events":
         if (req.headers.accept?.includes("text/event-stream")) {
@@ -236,6 +263,10 @@ const server = createServer((req, res) => {
         }
         return;
       default:
+        if (req.method === "GET" && url.pathname.startsWith("/files/")) {
+          serveFile(res, url.pathname);
+          return;
+        }
         json(res, 404, { error: "not_found", message: "The fake engine doesn't answer that." });
     }
   })();

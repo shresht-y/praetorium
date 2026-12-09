@@ -4,7 +4,7 @@ import { describe, expect, test, vi } from "vitest";
 import { App } from "./App.tsx";
 import { STATUS_EVERY_MS } from "./hooks.ts";
 import { LAYOUT_KEY } from "./layout.ts";
-import { fakeEngine } from "./test/fakeEngine.ts";
+import { agentProfile, fakeEngine } from "./test/fakeEngine.ts";
 import { FakeEventSource, vaultEvent } from "./test/fakeEventSource.ts";
 import { media } from "./test/setup.ts";
 
@@ -183,8 +183,8 @@ describe("the event stream", () => {
     const agents = await screen.findByRole("region", { name: "Agents now" });
     await waitFor(() => {
       expect(within(agents).getAllByRole("listitem").map((row) => row.textContent)).toEqual([
-        "adaeditingKnowledge/SQLite.md › Gotchas",
-        "boreadingKnowledge/SQLite.md",
+        "AadaeditingdevKnowledge/SQLite.md › Gotchas", // initials badge, name, state, role, where
+        "BboreadingdevKnowledge/SQLite.md",
       ]);
     });
     expect(screen.getByText("Connecting …")).toBeDefined();
@@ -198,8 +198,8 @@ describe("the event stream", () => {
     expect(screen.getByTitle("The live event stream").textContent).toBe("Live");
     const feed = screen.getByRole("list", { name: "Events, newest first" });
     const first = within(feed).getAllByRole("listitem")[0];
-    expect(first?.textContent).toMatch(/^\d\d:\d\d:\d\d\s*boleaseProjects\/Hub\.md$/);
-    expect(within(agents).getAllByRole("listitem")[0]?.textContent).toBe("boeditingProjects/Hub.md");
+    expect(first?.textContent).toMatch(/^\d\d:\d\d:\d\d\s*BboleaseProjects\/Hub\.md$/);
+    expect(within(agents).getAllByRole("listitem")[0]?.textContent).toBe("BboeditingdevProjects/Hub.md");
 
     act(() => {
       source.drop();
@@ -238,5 +238,64 @@ describe("the event stream", () => {
     });
     expect(await screen.findByLabelText("Token")).toBeDefined();
     expect(FakeEventSource.latest().closed).toBe(true);
+  });
+});
+
+describe("agent profiles (Task 3b)", () => {
+  test("the agents screen lists the profiles, and agents seen without one as badges", async () => {
+    const engine = fakeEngine(true);
+    engine.profiles = [
+      agentProfile("Finch", { role: "vault", title: "Vault maintainer", color: "#f5a623", avatar: "Agents/avatars/finch.png", summary: "Keeps notes current." }),
+      agentProfile("Luna", { role: "test" }),
+    ];
+    engine.events = [vaultEvent(2, "wren", "read", { ageS: 5 }), vaultEvent(1, "finch", "append", { ageS: 8 })]; // finch: by name
+    history.replaceState(null, "", "/app/agents");
+    const { container } = render(<App />);
+    const profiles = await screen.findByRole("region", { name: "Profiles" });
+    await waitFor(() => {
+      expect(within(profiles).getAllByRole("listitem")).toHaveLength(2);
+    });
+    const finch = within(profiles).getByTitle("Finch, Vault maintainer");
+    expect(finch.querySelector("img")?.getAttribute("src")).toBe("/files/Agents/avatars/finch.png");
+    expect(within(profiles).getByText("Keeps notes current.")).toBeDefined();
+    expect(within(profiles).getByTitle("Luna").textContent).toBe("L"); // no image: the badge
+    expect(within(profiles).queryAllByRole("img")).toEqual([]); // L6: the name is written beside each avatar
+    expect(within(profiles).getByText("test")).toBeDefined(); // no title: the role
+    const unprofiled = screen.getByRole("region", { name: "Seen without a profile" });
+    expect(within(unprofiled).getAllByRole("listitem").map((row) => row.textContent)).toEqual(["Wwrendev"]);
+    expect(container.querySelectorAll("img")).toHaveLength(1);
+  });
+
+  test("the activity screen shows an agent's own profile with its image and title", async () => {
+    const engine = fakeEngine(true);
+    engine.profiles = [agentProfile("Finch", { role: "dev", title: "Vault maintainer", avatar: "Agents/avatars/finch.png" })];
+    engine.events = [vaultEvent(1, "finch", "append", { ageS: 5 })];
+    history.replaceState(null, "", "/app/activity");
+    render(<App />);
+    const agents = await screen.findByRole("region", { name: "Agents now" });
+    const row = await within(agents).findByRole("listitem");
+    expect(within(row).getByTitle("finch, Vault maintainer").querySelector("img")).not.toBeNull();
+    expect(row.textContent).toBe("fincheditingVault maintainerKnowledge/SQLite.md");
+  });
+
+  test("L5: an agent whose profile was found by its role is marked, not shown as that profile's agent", async () => {
+    const engine = fakeEngine(true);
+    engine.profiles = [agentProfile("Finch", { role: "dev", title: "Vault maintainer", avatar: "Agents/avatars/finch.png" })];
+    engine.events = [vaultEvent(1, "builder", "append", { ageS: 5 })]; // named after its role, as today's legion
+    history.replaceState(null, "", "/app/activity");
+    const { container } = render(<App />);
+    const agents = await screen.findByRole("region", { name: "Agents now" });
+    const row = await within(agents).findByRole("listitem");
+    const avatar = within(row).getByTitle("builder, matched by role: Finch");
+    expect(avatar.className).toContain("avatar-by-role");
+    expect(container.querySelector("img")).toBeNull(); // Finch's picture isn't lent, in the row or the feed
+    expect(row.textContent).toBe("Bbuildereditingdev · by role: FinchKnowledge/SQLite.md");
+  });
+
+  test("with no profiles the agents screen says how to add one", async () => {
+    fakeEngine(true);
+    history.replaceState(null, "", "/app/agents");
+    render(<App />);
+    expect(await screen.findByText(/No profiles yet/)).toBeDefined();
   });
 });
