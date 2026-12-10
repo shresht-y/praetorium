@@ -562,6 +562,8 @@ def _node(m: NoteMeta) -> dict:
         "type": m.prop("type"),
         "status": m.prop("status"),
         "tokens": m.tokens,
+        "updated": m.prop("updated"),  # for the graph's freshness tint; None when the note has no `updated`
+        "tags": m.tags,  # frontmatter tags first, then inline, unique, without "#"
     }
 
 

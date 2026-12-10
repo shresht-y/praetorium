@@ -161,8 +161,13 @@ praetoriumd sync resume --vault PATH          # lift a halt after a conflict (se
     secret. HTTPS (`Secure`, the `__Host-` prefix) is the real fix, and is in the Backlog.
   - **What it opens:** `GET` requests (reads, `GET /events` and its stream, `/health`, `/sync`) without an
     `Authorization` header. Writes (`/ops/*`), leases (`POST /leases`, renew, release) and `/mcp` answer `401` to
-    it: they need the bearer token. Requests it opens run as the identity headers say, as any other (a guest
-    without them).
+    it: they need the bearer token. Requests it opens run as the reserved agent `hub` (no role or session),
+    whatever identity headers they carry: since its reads aren't logged, it mustn't let a token holder read as an
+    agent unseen.
+  - **Not logged:** what it reads leaves no event (`read`, `search`, `neighbors`, `backlinks`, and the `wait` of a
+    read that waits), so whoever watches from the hub never shows up as an agent reading (Task 3c). Changes are
+    logged as ever, an outside edit found meanwhile included; the sign-in can't make any itself
+    (`identity.observed`).
   - **Origin:** a request the cookie opens, and `POST`/`DELETE /session`, are refused `403 forbidden` when they
     carry an `Origin` that isn't the request's own `Host` (scheme aside), so pages that send an `Origin` can use or
     change the sign-in only if the engine served them. Browsers send no `Origin` on a plain `GET` from an `<img>` or
@@ -184,8 +189,8 @@ praetoriumd sync resume --vault PATH          # lift a halt after a conflict (se
   - requests without an agent are recorded as `guest`. Events, versions, leases and queue tickets carry the
     request's identity;
   - values are UTF-8 (the CLI sends them so). A value that isn't valid UTF-8 is taken as Latin-1;
-  - the agents `external` and `praetorium` (any letter case) are refused with `400`: outside changes and the
-    engine's git sync are recorded under them.
+  - the agents `external`, `praetorium` and `hub` (any letter case) are refused with `400`: outside changes and the
+    engine's git sync are recorded under the first two, and the browser sign-in's requests run as `hub`.
 - **Trust:** the bearer token is the trust boundary. Identity headers are self-asserted: any token holder can name
   any agent and session, and so act as that agent, see its lease tokens and renew or release its leases. Leases,
   the holder checks and attribution guard against mistakes between cooperating agents, not against a token holder
@@ -225,7 +230,7 @@ praetoriumd sync resume --vault PATH          # lift a halt after a conflict (se
 | `GET /notes/{note}` | `tier` (`summary`, `section`, `full`), `section`, `block`, `wait` (seconds) | the note slice as `prae read --json` gives it: `tier` (which read it was), `hash` (and `section_hash` for a section) and `lease`, someone else's lease on what was read, else `null` |
 | `GET /notes/{note}/neighbors` | `hops` (1–5), `in`, `out`, `limit` | `{note, neighbors: [...]}` |
 | `GET /notes/{note}/backlinks` | `unlinked` | `{note, linked: [...], unlinked: [...]}` |
-| `GET /graph` | `local` (a note), `hops` | `{nodes: [{path, id, title, type, status, tokens}], edges: [{src, dest, target, links}]}`; unresolved targets are nodes with `path: null` and `target`, and their edges have `dest: null`; `links` counts the links one edge stands for |
+| `GET /graph` | `local` (a note), `hops` | `{nodes: [{path, id, title, type, status, tokens, updated, tags}], edges: [{src, dest, target, links}]}`; `updated` is the note's `updated` property (`null` if it has none) and `tags` its tags without `#` (frontmatter first, then inline); unresolved targets are nodes with `path: null` and `target`, and their edges have `dest: null`; `links` counts the links one edge stands for. The answer carries an `ETag` (a hash of its body); a request whose `If-None-Match` names it gets `304` with no body. It stays `Cache-Control: no-store`, so the browser keeps nothing on disk: the hub keeps its last answer in memory and revalidates it itself |
 | `GET /agents` | | `{agents: [{agent, role, session, state, kind, note, section, ts, profile, profile_by}], profiles: [{name, path, role, title, summary, status, active, color, avatar, avatar_version, reports_to}]}`: `agents` are the agents seen in the last hour, newest first, and `state` follows the presence rule in [events](events.md); `profiles` are every agent profile in the vault, seen lately or not (see "Agent profiles") |
 | `GET /versions/{note}` | `limit` | `{note, versions: [{seq, ts, op, hash, parent, agent, session, review, path}]}` |
 | `GET /versions/{note}/{hash}` | | `{note, hash, text}`: the note's text at that version |

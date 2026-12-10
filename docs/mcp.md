@@ -111,7 +111,7 @@ prae mcp [--vault PATH]
   stdout carries only the protocol; notices and errors go to stderr.
 - Requests are answered one at a time, in order. A tool's `wait` holds the bridge for up to that long.
 - It opens the vault (or checks the engine's settings) at start, so a missing `PRAETORIUM_VAULT`, a
-  `PRAETORIUM_URL` without its token, a reserved agent (`external`, `praetorium`), or an agent, role or session
+  `PRAETORIUM_URL` without its token, a reserved agent (`external`, `praetorium`, `hub`), or an agent, role or session
   that isn't printable or is longer than 128 characters stops it at once with exit code 1.
 
 A client configuration, here for Claude Code (`.mcp.json`):

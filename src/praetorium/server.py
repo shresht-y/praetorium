@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import errno
+import hashlib
 import io
 import ipaddress
 import json
@@ -60,7 +61,7 @@ from praetorium import __version__, autostart, files, mcp
 from praetorium.api import TIERS, Api
 from praetorium.errors import LeaseHeld, LockTimeout, SharedName, UsageError, WaitCancelled, WriteRefused
 from praetorium.history import History, now_iso
-from praetorium.identity import MAX_ID_LEN, acting_as, checked, make
+from praetorium.identity import HUB, MAX_ID_LEN, acting_as, checked, make, observed
 from praetorium.leases import DEFAULT_TTL_S, MAX_WAIT_S, cancellable, lease_ref
 from praetorium.logfile import RotatingLog
 from praetorium.private import open_warning
@@ -865,6 +866,7 @@ class Handler(BaseHTTPRequestHandler):
     server_version = f"praetoriumd/{__version__}"
     timeout = IDLE_TIMEOUT_S
     server: Listener
+    _observer = False  # this request is the hub watching through its browser sign-in (_authorize)
 
     def do_GET(self) -> None:
         self._dispatch("GET")
@@ -966,6 +968,11 @@ class Handler(BaseHTTPRequestHandler):
         return body
 
     def _identity(self) -> dict[str, str]:
+        """Who the request runs as: what its `X-Praetorium-*` headers say, or, under the browser sign-in, the hub,
+        whatever they say. The sign-in's reads aren't logged, so it mustn't let an agent read as itself unseen
+        (audit 3c L1)."""
+        if self._observer:
+            return make(HUB)
         values = {}
         for key in ("agent", "role", "session"):
             value = self.headers.get(f"X-Praetorium-{key.capitalize()}", "")
@@ -1017,6 +1024,7 @@ class Handler(BaseHTTPRequestHandler):
         The bearer token opens everything. Without an `Authorization` header, the sign-in cookie opens GETs (reads,
         the event stream, `/health`, `/sync`) from the engine's own pages, never a write, a lease or `/mcp`."""
         engine = self.server.engine
+        self._observer = False  # set below for the browser sign-in: its reads aren't logged (identity.observed)
         header = self.headers.get("Authorization")
         if header is not None:
             scheme, _, token = header.partition(" ")
@@ -1028,6 +1036,7 @@ class Handler(BaseHTTPRequestHandler):
             if reading and parts != ["mcp"]:
                 self._check_origin()
                 self._check_fetch_site()
+                self._observer = True
                 return lambda: engine.sessions.check(secret) is not None
             self._skip_body(UNAUTH_DRAIN)
             raise HttpError(
@@ -1191,6 +1200,7 @@ class Handler(BaseHTTPRequestHandler):
         shown = _log_path(url.path, parts)
         who = {"agent": "-"}
         status = 500
+        tagged = False
         try:
             if not parts or parts[0] == "app":  # the hub UI: static files, served before any credential
                 status = self._ui(method, parts)
@@ -1221,6 +1231,7 @@ class Handler(BaseHTTPRequestHandler):
                 engine.log(f"{method} {shown} {status} {who['agent']}")
                 return
             handler, status = match(method, parts)
+            tagged = handler is r_graph  # the live graph asks again after every write: let it revalidate
             query = {k: v[-1] for k, v in parse_qs(url.query, keep_blank_values=True).items()}
             request = Request(method, parts, query, body)
             if handler is r_events and "text/event-stream" in (self.headers.get("Accept") or ""):
@@ -1228,14 +1239,15 @@ class Handler(BaseHTTPRequestHandler):
                     sent = self._stream(request, allowed)
                 engine.log(f"{method} {shown} 200 {who['agent']} (stream, {sent} events)")
                 return
-            with acting_as(who), cancellable(self._client_gone):
+            with acting_as(who), observed(self._observer), cancellable(self._client_gone):
                 payload = handler(engine.api(), request)
         except Exception as exc:  # every failure becomes a JSON error with its status
             err = error_for(exc)
             if err.status == 500:
                 engine.log(f"error in {method} {shown}: {traceback.format_exc()}")
             status, payload = err.status, {"error": err.code, "message": str(err), **err.extra}
-        self._send(status, payload)
+            tagged = False
+        status = self._send(status, payload, etag=tagged)
         engine.log(f"{method} {shown} {status} {who['agent']}")
 
     def _mcp(self, method: str) -> tuple[int, dict[str, str], str]:
@@ -1276,13 +1288,24 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             self.close_connection = True
 
-    def _send(self, status: int, payload: dict, headers: dict[str, str] | None = None) -> None:
+    def _send(self, status: int, payload: dict, headers: dict[str, str] | None = None, *, etag: bool = False) -> int:
+        """Send a JSON answer; returns the status sent. With `etag`, a 200 carries an `ETag` (a hash of the body),
+        and a request whose `If-None-Match` names it gets `304` with no body: the client keeps what it has. Still
+        `no-store`: the browser keeps nothing on disk, the client revalidates by itself (docs/http-api.md)."""
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        tag = None
+        if etag and status == 200:
+            tag = '"' + hashlib.sha256(data).hexdigest()[:32] + '"'
+            if tag in [t.strip() for t in (self.headers.get("If-None-Match") or "").split(",")]:
+                status, data = 304, b""
         try:
             self.send_response(status)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
+            if status != 304:
+                self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
+            if tag is not None:
+                self.send_header("ETag", tag)
             for name, value in (headers or {}).items():
                 self.send_header(name, value)
             if status == 503:
@@ -1294,6 +1317,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(data)
         except OSError:
             self.close_connection = True  # the client went away; nothing more to tell it
+        return status
 
     def _client_gone(self) -> bool:
         """Whether the client has closed its connection (or the engine is stopping): a wait checks this each poll."""

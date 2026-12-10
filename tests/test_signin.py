@@ -358,3 +358,87 @@ def test_l6_a_sign_in_without_content_length_is_a_usage_error(daemon):
     finally:
         conn.close()
     assert (resp.status, body["error"]) == (400, "usage") and "Content-Length" in body["message"]
+
+
+def test_the_hub_watching_is_not_logged_but_agents_reading_are(daemon, token, vault):
+    """Reads through the browser sign-in record no event (Task 3c): whoever watches from the hub must not show up as
+    an agent reading, on the live graph or the agents screen. With the token, the same reads are logged as ever."""
+    bearer = {"Authorization": f"Bearer {token}", "X-Praetorium-Agent": "moss", "X-Praetorium-Session": "moss-1"}
+    status, _, lease = call(daemon, "POST", "/leases", {"note": "demo-app"}, headers=bearer)
+    assert status == 201, lease
+    secret = sign_in(daemon, token)
+    before = events(vault, 500)
+    for path in (
+        "/notes/SQLite",
+        "/notes/SQLite?tier=full",
+        "/search?q=sqlite",
+        "/notes/SQLite/neighbors",
+        "/notes/SQLite/backlinks",
+        "/notes/demo-app?wait=1",  # behind moss's lease: a reader's wait, which logs `wait` events for an agent
+        "/leases?note=demo-app",
+        "/graph",
+        "/agents",
+    ):
+        status, _, body = call(daemon, "GET", path, headers=jar(secret, daemon))
+        assert status in (200, 504), (path, body)
+    assert events(vault, 500) == before
+
+    assert call(daemon, "GET", "/notes/SQLite", headers=bearer)[0] == 200
+    latest = events(vault, 500)[-1]
+    assert (latest["agent"], latest["kind"], latest["note"]) == ("moss", "read", "Knowledge/SQLite.md")
+
+
+def test_only_what_a_watcher_does_goes_unlogged(vault):
+    """`observed` drops reads, searches and waits, never a change: an outside edit or a write found while the hub
+    reads is still recorded."""
+    from praetorium.history import History
+    from praetorium.identity import OBSERVER_KINDS, observed
+
+    with observed(), History(vault) as history:
+        for kind in sorted(OBSERVER_KINDS):
+            history.record_event(kind, "Knowledge/SQLite.md", None, {})
+        history.record_event("external_change", "Knowledge/SQLite.md", None, {"hash": "abc"})
+        history.record_event("append", "Knowledge/SQLite.md", None, {"hash": "def"})
+    with observed(False), History(vault) as history:
+        history.record_event("read", "Home.md", None, {})
+    assert [(e["kind"], e["note"]) for e in events(vault)[-3:]] == [
+        ("external_change", "Knowledge/SQLite.md"),
+        ("append", "Knowledge/SQLite.md"),
+        ("read", "Home.md"),
+    ]
+
+
+def test_audit_l1_the_sign_in_runs_as_the_hub_whatever_headers_it_sends(daemon, token, vault, monkeypatch):
+    """Audit 3c L1: a token holder signed in, then read as `moss` through the cookie: a read as an agent, unseen. The
+    sign-in's requests now run as the reserved agent `hub`, whatever `X-Praetorium-*` headers they carry, and no
+    client can claim that name."""
+    from praetorium.api import Api
+    from praetorium.identity import identity
+
+    seen: list[tuple[str, str, str]] = []
+    for name in ("read", "search", "neighbors"):
+        original = getattr(Api, name)
+
+        def spy(self, *args, _original=original, _name=name, **kwargs):
+            who = identity()
+            seen.append((_name, who["agent"], who["session"]))
+            return _original(self, *args, **kwargs)
+
+        monkeypatch.setattr(Api, name, spy)
+    secret = sign_in(daemon, token)
+    posing = {**jar(secret, daemon), "X-Praetorium-Agent": "moss", "X-Praetorium-Session": "moss-1"}
+    before = events(vault, 500)
+    for path in ("/notes/SQLite?tier=full", "/search?q=sqlite", "/notes/SQLite/neighbors"):
+        status, _, body = call(daemon, "GET", path, headers=posing)
+        assert status == 200, (path, body)
+    assert seen == [("read", "hub", ""), ("search", "hub", ""), ("neighbors", "hub", "")]
+    assert events(vault, 500) == before  # still unlogged: the hub watching
+    status, _, body = call(daemon, "GET", "/agents", headers=posing)
+    assert status == 200 and all(a["agent"] != "moss" for a in body["agents"])
+
+    # the name is the hub's own: no client can act as it
+    for agent in ("hub", "HUB"):
+        status, _, body = call(
+            daemon, "GET", "/notes/SQLite", headers={"Authorization": f"Bearer {token}", "X-Praetorium-Agent": agent}
+        )
+        assert (status, body["error"]) == (400, "usage") and "reserved" in body["message"]

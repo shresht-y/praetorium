@@ -136,6 +136,9 @@ def test_read_endpoints(client):
     paths = {n["path"] for n in body["nodes"]}
     assert {"Home.md", "Knowledge/SQLite.md", "Projects/demo-app.md"} <= paths
     assert any(e["src"] == "Home.md" and e["dest"] == "Projects/demo-app.md" for e in body["edges"])
+    sqlite = next(n for n in body["nodes"] if n["path"] == "Knowledge/SQLite.md")
+    assert sqlite["updated"] == "2026-11-01" and sqlite["tags"][:2] == ["knowledge", "database"]  # Task 3c
+    assert all(set(n) == {"path", "target"} for n in body["nodes"] if n["path"] is None)  # unresolved: unchanged
     status, body = client.get("/graph?local=demo-app&hops=1")
     assert "Projects/demo-app.md" in {n["path"] for n in body["nodes"]}
     assert all(e["dest"] is None or e["dest"] in {n["path"] for n in body["nodes"]} for e in body["edges"])
@@ -883,3 +886,25 @@ def test_a_request_arriving_as_the_engine_stops_is_still_answered(vault, tokens)
         stopper.join(10)
     assert not stopper.is_alive()
     assert answer.startswith(b"HTTP/1.1 200 ")
+
+
+def test_audit_m3_the_graph_revalidates_with_an_etag(daemon, token, client):
+    """Task 3c, audit M3: the live graph asks again after every write; an unchanged answer is a bodiless 304."""
+    from test_vault_files import ask, bearer
+
+    status, headers, body = ask(daemon, "/graph", headers=bearer(token))
+    tag = headers["ETag"]
+    assert status == 200 and tag.startswith('"') and json.loads(body)["nodes"]
+    assert headers["Cache-Control"] == "no-store"  # nothing of the vault kept on the browser's disk
+    status, headers, body = ask(daemon, "/graph", headers={**bearer(token), "If-None-Match": f'"other", {tag}'})
+    assert (status, body, headers["ETag"]) == (304, b"", tag)
+    # the vault changes: the old tag no longer matches, and a new one comes with the new answer
+    status, _ = client.post(
+        "/ops/append", {"note": "SQLite", "section": "Gotchas", "text": "2026-12-09: a longer note, more tokens."}
+    )
+    assert status == 200
+    status, headers, body = ask(daemon, "/graph", headers={**bearer(token), "If-None-Match": tag})
+    assert status == 200 and headers["ETag"] != tag and json.loads(body)["nodes"]
+    # other answers carry no tag
+    _, headers, _ = ask(daemon, "/health", headers=bearer(token))
+    assert "ETag" not in headers

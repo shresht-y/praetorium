@@ -1,20 +1,29 @@
 // A stand-in for the engine, for the UI's browser tests: plain Node, no Python. It serves the built UI (`ui_dist`)
 // under /app/ and answers what the UI asks for (docs/http-api.md): signing in and out with a cookie, /health,
-// /sync, /agents (with the profiles in e2e/fixtures/profiles.json), /files (their avatars) and /events, the last as
-// a list or as an event stream. The events are a recording of the real
-// engine's stream (e2e/fixtures/events.json, made by tools/record_events/record_events.py), replayed as if they
+// /sync, /graph (the real engine's answer for eval/vault, e2e/fixtures/graph.json, made by
+// tools/record_events/record_graph.py, which records each note's summary tier for /notes beside it), /leases (from the
+// events played so far), /agents (with the profiles in e2e/fixtures/profiles.json), /files (their
+// avatars) and /events, the last as a list or as an event stream. The events are a recording of the real engine's
+// stream (e2e/fixtures/events.json, made by tools/record_events/record_events.py), replayed as if they
 // were happening now: new `seq` and `ts`, at the recorded pace.
 //
 //   node e2e/fake-engine.ts [--port 4719] [--speed 1]
 //
-// `POST /__fake/reset` signs everyone out, clears the events and starts the replay again: each test starts there.
-import { randomBytes } from "node:crypto";
+// `POST /__fake/reset` signs everyone out, clears the events and starts the replay again: each test starts there
+// (`?play=0`: without the replay).
+// `POST /__fake/replay` plays the recording once more on top, sessions and streams kept, its events numbered on from
+// the last: a test that needs the scene from its start, once the screen is up, asks for it.
+// `POST /__fake/graph` (a `/graph` answer) changes the vault's graph until the next reset, and `POST /__fake/event`
+// (an event's fields; the rest filled in) records one event now: a test plays a write with the two.
+// `POST /__fake/burst` (`{rate, events}`) plays those events at `rate` a second, paced here rather than by the test:
+// the performance test's load. A reset stops it.
+import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { extname, join, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import type { VaultEvent } from "../src/event.ts";
-import type { AgentProfile } from "../src/api.ts";
+import type { AgentProfile, VaultGraph } from "../src/api.ts";
 import { presence } from "../src/presence.ts";
 import { profileFor } from "../src/profiles.ts";
 import { FAKE_PORT, FAKE_TOKEN, FAKE_VAULT } from "./constants.ts";
@@ -46,6 +55,12 @@ const fixtures = JSON.parse(readFileSync(join(import.meta.dirname, "fixtures", "
   profiles: AgentProfile[];
   files: Record<string, string>; // vault path -> fixture file
 };
+const recordedGraph = JSON.parse(readFileSync(join(import.meta.dirname, "fixtures", "graph.json"), "utf-8")) as VaultGraph;
+// each note's summary tier, recorded with the graph (tools/record_events/record_graph.py): what Open note shows
+const summaries = JSON.parse(readFileSync(join(import.meta.dirname, "fixtures", "summaries.json"), "utf-8")) as Record<
+  string,
+  unknown
+>;
 // the engine's headers for a vault file (docs/http-api.md, "Vault files")
 const FILE_HEADERS = ENGINE_HEADERS.file_headers;
 
@@ -67,22 +82,31 @@ const state = {
   events: [] as VaultEvent[], // oldest first
   streams: new Set<Stream>(),
   timers: [] as NodeJS.Timeout[],
+  graph: recordedGraph, // what GET /graph answers: the recording's, until a test sets another
 };
 
-function reset(): void {
+function play(): void {
+  state.timers.push(
+    ...recording.map(({ at_ms, event }) =>
+      setTimeout(
+        () => {
+          happen(event);
+        },
+        LEAD_MS + at_ms / SPEED,
+      ),
+    ),
+  );
+}
+
+function reset(replay = true): void {
   for (const timer of state.timers) clearTimeout(timer);
   for (const stream of state.streams) stream.res.end();
   state.sessions.clear();
   state.events = [];
   state.streams.clear();
-  state.timers = recording.map(({ at_ms, event }) =>
-    setTimeout(
-      () => {
-        happen(event);
-      },
-      LEAD_MS + at_ms / SPEED,
-    ),
-  );
+  state.timers = [];
+  state.graph = recordedGraph;
+  if (replay) play();
 }
 
 function happen(recorded: VaultEvent): void {
@@ -93,6 +117,44 @@ function happen(recorded: VaultEvent): void {
 
 function send(res: ServerResponse, event: VaultEvent): void {
   res.write(`id: ${String(event.seq)}\ndata: ${JSON.stringify(event)}\n\n`);
+}
+
+/** `GET /leases?note=` as the events so far tell it: a `lease` holds until its `release` or `expire`, and a
+ * `wait` queues its writer until one with an `outcome` ends it. */
+function leasesOn(note: string): { leases: object[]; waiting: object[] } {
+  const held = new Map<string, VaultEvent>();
+  const waiting = new Map<string, { ticket: number; event: VaultEvent }>();
+  for (const event of state.events) {
+    if (event.note !== note) continue;
+    const who = `${event.agent}/${event.session}`;
+    if (event.kind === "lease") held.set(who, event);
+    if (event.kind === "release" || event.kind === "expire") held.delete(who);
+    if (event.kind === "wait" && "outcome" in event.detail) waiting.delete(who);
+    else if (event.kind === "wait" && !waiting.has(who)) waiting.set(who, { ticket: event.seq, event });
+  }
+  const scope = (event: VaultEvent) => (typeof event.detail.scope === "string" ? event.detail.scope : note);
+  return {
+    leases: [...held.values()].map((event) => ({
+      lease: `lease-${String(event.seq)}`,
+      note,
+      scope: scope(event),
+      section: event.section,
+      block: null,
+      agent: event.agent,
+      role: event.role,
+      session: event.session,
+      since: event.ts,
+      expires: new Date(Date.parse(event.ts) + 10 * 60_000).toISOString(),
+    })),
+    waiting: [...waiting.values()].map(({ ticket, event }) => ({
+      ticket,
+      note,
+      scope: scope(event),
+      agent: event.agent,
+      session: event.session,
+      since: event.ts,
+    })),
+  };
 }
 
 function json(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
@@ -203,8 +265,47 @@ const server = createServer((req, res) => {
       return;
     }
     if (route === "POST /__fake/reset") {
-      reset();
+      reset(url.searchParams.get("play") !== "0"); // ?play=0: a quiet engine, until /__fake/replay
       json(res, 200, { reset: true });
+      return;
+    }
+    if (route === "POST /__fake/replay") {
+      play();
+      json(res, 200, { replay: true });
+      return;
+    }
+    if (route === "POST /__fake/burst") {
+      void body(req).then((sent) => {
+        const { rate, events } = (sent ?? {}) as { rate?: unknown; events?: unknown };
+        if (typeof rate !== "number" || rate <= 0 || !Array.isArray(events)) {
+          json(res, 400, { error: "bad_request" });
+          return;
+        }
+        const blank = { v: 1, seq: 0, ts: "", agent: "guest", role: "", session: "", kind: "read", note: null };
+        events.forEach((fields: Partial<VaultEvent>, i) => {
+          state.timers.push(
+            setTimeout(() => {
+              happen({ ...blank, section: null, detail: {}, ...fields });
+            }, (i * 1000) / rate),
+          );
+        });
+        json(res, 200, { burst: events.length });
+      });
+      return;
+    }
+    if (route === "POST /__fake/graph" || route === "POST /__fake/event") {
+      void body(req).then((sent) => {
+        if (sent === null || typeof sent !== "object") {
+          json(res, 400, { error: "bad_request" });
+        } else if (route === "POST /__fake/graph") {
+          state.graph = sent as VaultGraph;
+          json(res, 200, { graph: true });
+        } else {
+          const blank = { v: 1, seq: 0, ts: "", agent: "guest", role: "", session: "", kind: "read", note: null };
+          happen({ ...blank, section: null, detail: {}, ...(sent as Partial<VaultEvent>) });
+          json(res, 200, { event: true });
+        }
+      });
       return;
     }
     const session = sessionOf(req);
@@ -253,6 +354,31 @@ const server = createServer((req, res) => {
         return;
       case "GET /agents":
         json(res, 200, { agents: agents(), profiles: fixtures.profiles });
+        return;
+      case "GET /graph": {
+        // as the engine: an ETag from the body, and a bodiless 304 when If-None-Match names it (audit M3)
+        const text = JSON.stringify(state.graph);
+        const tag = `"${createHash("sha256").update(text).digest("hex").slice(0, 32)}"`;
+        const asked = (req.headers["if-none-match"] ?? "").split(",").map((t) => t.trim());
+        if (asked.includes(tag)) {
+          res.writeHead(304, { "Cache-Control": "no-store", ETag: tag });
+          res.end();
+        } else {
+          json(res, 200, state.graph, { ETag: tag });
+        }
+        return;
+      }
+      case "GET /notes": {
+        const summary = summaries[url.searchParams.get("path") ?? ""];
+        if (summary === undefined || url.searchParams.get("tier") !== "summary") {
+          json(res, 404, { error: "not_found", message: "No note matches." });
+        } else {
+          json(res, 200, summary);
+        }
+        return;
+      }
+      case "GET /leases":
+        json(res, 200, leasesOn(url.searchParams.get("note") ?? ""));
         return;
       case "GET /events":
         if (req.headers.accept?.includes("text/event-stream")) {

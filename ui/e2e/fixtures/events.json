@@ -6,7 +6,7 @@
       "event": {
         "v": 1,
         "seq": 1,
-        "ts": "2026-12-06T23:36:23.713Z",
+        "ts": "2026-12-09T05:19:35.050Z",
         "agent": "scout",
         "role": "research",
         "session": "scout-1",
@@ -68,11 +68,28 @@
       }
     },
     {
-      "at_ms": 794,
+      "at_ms": 793,
       "event": {
         "v": 1,
         "seq": 2,
-        "ts": "2026-12-06T23:36:24.526Z",
+        "ts": "2026-12-09T05:19:35.862Z",
+        "agent": "scout",
+        "role": "research",
+        "session": "scout-1",
+        "kind": "read",
+        "note": "Home.md",
+        "section": null,
+        "detail": {
+          "tier": "summary"
+        }
+      }
+    },
+    {
+      "at_ms": 1588,
+      "event": {
+        "v": 1,
+        "seq": 3,
+        "ts": "2026-12-09T05:19:36.672Z",
         "agent": "scout",
         "role": "research",
         "session": "scout-1",
@@ -85,11 +102,11 @@
       }
     },
     {
-      "at_ms": 1586,
+      "at_ms": 2632,
       "event": {
         "v": 1,
-        "seq": 3,
-        "ts": "2026-12-06T23:36:25.537Z",
+        "seq": 4,
+        "ts": "2026-12-09T05:19:37.680Z",
         "agent": "scribe",
         "role": "dev",
         "session": "scribe-1",
@@ -151,11 +168,11 @@
       }
     },
     {
-      "at_ms": 2379,
+      "at_ms": 3161,
       "event": {
         "v": 1,
-        "seq": 4,
-        "ts": "2026-12-06T23:36:26.147Z",
+        "seq": 5,
+        "ts": "2026-12-09T05:19:38.289Z",
         "agent": "scribe",
         "role": "dev",
         "session": "scribe-1",
@@ -163,18 +180,18 @@
         "note": "Knowledge/Git.md",
         "section": "Gotchas",
         "detail": {
-          "lease": "b25e10cdaeae",
+          "lease": "a6a84e4baf37",
           "scope": "Knowledge/Git.md#Gotchas",
-          "expires": "2026-12-06T23:37:26Z"
+          "expires": "2026-12-09T05:20:38Z"
         }
       }
     },
     {
-      "at_ms": 2909,
+      "at_ms": 3691,
       "event": {
         "v": 1,
-        "seq": 5,
-        "ts": "2026-12-06T23:36:26.680Z",
+        "seq": 6,
+        "ts": "2026-12-09T05:19:38.797Z",
         "agent": "keeper",
         "role": "ops",
         "session": "keeper-1",
@@ -189,11 +206,28 @@
       }
     },
     {
-      "at_ms": 5262,
+      "at_ms": 4485,
       "event": {
         "v": 1,
-        "seq": 6,
-        "ts": "2026-12-06T23:36:29.165Z",
+        "seq": 7,
+        "ts": "2026-12-09T05:19:39.603Z",
+        "agent": "scribe",
+        "role": "dev",
+        "session": "scribe-1",
+        "kind": "read",
+        "note": "Knowledge/Windows.md",
+        "section": null,
+        "detail": {
+          "tier": "summary"
+        }
+      }
+    },
+    {
+      "at_ms": 6058,
+      "event": {
+        "v": 1,
+        "seq": 8,
+        "ts": "2026-12-09T05:19:41.313Z",
         "agent": "scout",
         "role": "research",
         "session": "scout-1",
@@ -209,11 +243,11 @@
       }
     },
     {
-      "at_ms": 6305,
+      "at_ms": 7117,
       "event": {
         "v": 1,
-        "seq": 7,
-        "ts": "2026-12-06T23:36:30.172Z",
+        "seq": 9,
+        "ts": "2026-12-09T05:19:42.333Z",
         "agent": "scribe",
         "role": "dev",
         "session": "scribe-1",
@@ -221,17 +255,17 @@
         "note": "Knowledge/Git.md",
         "section": "Gotchas",
         "detail": {
-          "lease": "b25e10cdaeae",
+          "lease": "a6a84e4baf37",
           "scope": "Knowledge/Git.md#Gotchas"
         }
       }
     },
     {
-      "at_ms": 6305,
+      "at_ms": 7382,
       "event": {
         "v": 1,
-        "seq": 8,
-        "ts": "2026-12-06T23:36:30.243Z",
+        "seq": 10,
+        "ts": "2026-12-09T05:19:42.422Z",
         "agent": "keeper",
         "role": "ops",
         "session": "keeper-1",
@@ -246,11 +280,11 @@
       }
     },
     {
-      "at_ms": 6569,
+      "at_ms": 7382,
       "event": {
         "v": 1,
-        "seq": 9,
-        "ts": "2026-12-06T23:36:30.265Z",
+        "seq": 11,
+        "ts": "2026-12-09T05:19:42.445Z",
         "agent": "keeper",
         "role": "ops",
         "session": "keeper-1",
@@ -258,20 +292,20 @@
         "note": "Knowledge/Git.md",
         "section": "Gotchas",
         "detail": {
-          "hash": "bd965dfc8788",
+          "hash": "a4a95914d84c",
           "line": 18,
           "review": false,
           "text": "2026-12-06: rebase onto the default branch first.",
-          "block": "b-b111"
+          "block": "b-3ebc"
         }
       }
     },
     {
-      "at_ms": 7363,
+      "at_ms": 8424,
       "event": {
         "v": 1,
-        "seq": 10,
-        "ts": "2026-12-06T23:36:31.297Z",
+        "seq": 12,
+        "ts": "2026-12-09T05:19:43.475Z",
         "agent": "scout",
         "role": "research",
         "session": "scout-1",
@@ -279,20 +313,20 @@
         "note": "Knowledge/SQLite.md",
         "section": "Gotchas",
         "detail": {
-          "hash": "781e10ed551c",
+          "hash": "754045221590",
           "line": 18,
           "review": false,
           "text": "2026-12-06: set busy_timeout before the first write.",
-          "block": "b-1e36"
+          "block": "b-6388"
         }
       }
     },
     {
-      "at_ms": 8672,
+      "at_ms": 9467,
       "event": {
         "v": 1,
-        "seq": 11,
-        "ts": "2026-12-06T23:36:32.502Z",
+        "seq": 13,
+        "ts": "2026-12-09T05:19:44.680Z",
         "agent": "scribe",
         "role": "dev",
         "session": "scribe-1",
@@ -305,11 +339,11 @@
       }
     },
     {
-      "at_ms": 9466,
+      "at_ms": 10260,
       "event": {
         "v": 1,
-        "seq": 12,
-        "ts": "2026-12-06T23:36:33.312Z",
+        "seq": 14,
+        "ts": "2026-12-09T05:19:45.488Z",
         "agent": "keeper",
         "role": "ops",
         "session": "keeper-1",

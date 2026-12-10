@@ -3,10 +3,11 @@
     uv run python tools/record_events/record_events.py [--out ui/e2e/fixtures/events.json]
 
 Starts an engine on a temporary copy of `eval/vault`, opens `GET /events` as an event stream, and plays a short
-scene with three agents: searches and reads, a lease, an append that waits behind it, the release, and more
-writes. Each event the stream carries is written with `at_ms`, its time after the first. The fake engine
-(`ui/e2e/fake-engine.ts`) replays them, stamped with the time of replay, so the UI's tests see the real engine's
-event shapes without live agents. Run it again when the event shape changes.
+scene with three agents: searches and reads (one along a link: Home, then SQLite), a lease, an append that waits
+behind it while the holder reads elsewhere, the release, and more writes. Each event the stream carries is
+written with `at_ms`, its time after the first. The fake engine (`ui/e2e/fake-engine.ts`) replays them, stamped
+with the time of replay, so the UI's tests see the real engine's event shapes without live agents. Run it again when
+the event shape changes.
 """
 
 from __future__ import annotations
@@ -72,7 +73,9 @@ def scene(client: Client) -> None:
 
     as_(SCOUT, lambda: client.search("database is locked when two workers write"))
     time.sleep(0.8)
-    as_(SCOUT, lambda: client.read("SQLite", tier="summary"))
+    as_(SCOUT, lambda: client.read("Home", tier="summary"))
+    time.sleep(0.8)
+    as_(SCOUT, lambda: client.read("SQLite", tier="summary"))  # Home links to it: a walk the live graph pulses
     time.sleep(1.0)
     as_(SCRIBE, lambda: client.search("git says every line changed after cloning on windows"))
     time.sleep(0.6)
@@ -82,7 +85,9 @@ def scene(client: Client) -> None:
     bullet = f"{DAY}: rebase onto the default branch first."
     keeper = threading.Thread(target=as_, args=(KEEPER, lambda: client.append("Git", "Gotchas", bullet, wait=30)))
     keeper.start()  # waits behind scribe's lease
-    time.sleep(2.5)
+    time.sleep(0.8)
+    as_(SCRIBE, lambda: client.read("Windows", tier="summary"))  # holding the lease: Git is left to keeper, waiting
+    time.sleep(1.7)
     as_(SCOUT, lambda: client.neighbors("SQLite"))
     time.sleep(1.0)
     as_(SCRIBE, lambda: client.release(lease["token"]))  # keeper's append goes in

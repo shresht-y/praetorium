@@ -256,7 +256,7 @@ bypass the locks, presence and schema checks and turn every concurrent edit into
 
 | Screen | Contents |
 |---|---|
-| **Live graph** | The vault graph with filters, color groups and local-graph mode. Live presence: a note's ring shows its state (reading, editing, waiting), with a legend, and edges pulse when an agent walks them. Side panel: each agent with its avatar, state and note, and the selected note's lease and queue |
+| **Live graph** | The vault graph with filters, color groups and local-graph mode. Live presence: a note's ring shows its state (reading, editing, waiting), with a legend, and edges pulse when an agent walks them. Side panel: each agent with its avatar, state and note; picking a note focuses the panel on it (the agents on it, its lease and queue, summary and links each way) until the pick is cleared |
 | **Search** | The query box with the grammar and filter menus that add grammar terms, results with breadcrumbs, token costs and why each matched, a preview (summary, links, full note), and the "what an agent would get" toggle. The recall inspector lives here |
 | **Notes** | A folder tree and the reading view (rendered markdown, backlinks, outline, hover preview, properties shown read-only with the agents who wrote the note); the editor in Phase 5 |
 | **Agents** | Profiles (avatar, color, role, what it does, who it reports to), the current activity and lease for each, its recent sessions and edits. Read-only in Phase 3; editing and the role graph with handoff edges, drawn from legion's graph definition, in Phase 4 |
@@ -306,7 +306,7 @@ comparison and reasoning are in `docs/research/llm-wiki.md`.
   the lint role. Each of its lines links the active bullets it summarises by block ID, and the engine refuses it if a
   cited block is missing or superseded. This needs block IDs (owner decision 2).
 - **When.** These are separate tasks after Phase 2, alongside Phases 3–5. Sources and `read --active` come first,
-  as the last two tasks of Phase 3 (3g and 3h, owner decision 2026-12-06), then `praetorium lint`, then the lint
+  in Phase 3 (3i and 3j since the 2026-12-09 renumbering; owner decision 2026-12-06), then `praetorium lint`, then the lint
   role. The generated section waits for the benchmark (see Testing).
 
 ## Changes on the legion side (wire-legion)
@@ -416,13 +416,19 @@ run alongside Phases 3–5, once Phase 2 is done.
        allowlist and a re-check of the resolved path; avatars or initials badges on the activity and agents screens,
        refreshed live; profiles take plain bullets.
      - **3c, the live graph with presence** (issue #26).
-     - **3d, notes: the folder tree, the reading view and the quick switcher** (issue #27).
-     - **3e, the search screen and the recall inspector** (issue #28).
-     - **3f, agents, the activity log and the command palette** (issue #29).
-     - **3g, Sources** (issue #30) and **3h, `read --active` and the current-state toggle** (issue #31), from
+     - **3d, the Synapse palette, presets, type and mark** (issue #43; added 2026-12-09, owner decision): presets as
+       five seed colors with derived tokens, readability checks enforced in code, a display font and a neuron mark.
+     - **3e, notes: the folder tree, the reading view and the quick switcher** (issue #27).
+     - **3f, the search screen and the recall inspector** (issue #28).
+     - **3g, agents, the activity log and the command palette** (issue #29).
+     - **3h, the living graph: agent trails, afterglow, flash on save and zero gravity** (issue #44; added
+       2026-12-09, owner decision), with folder regions and memory strength.
+     - **3i, Sources** (issue #30) and **3j, `read --active` and the current-state toggle** (issue #31), from
        "Sources, lint and current state".
-     - **3i, property rules in the schema** (issue #40; added 2026-12-08, owner decision during 3b): writes check
+     - **3k, property rules in the schema** (issue #40; added 2026-12-08, owner decision during 3b): writes check
        property values, agent profiles first.
+     - **3l, Settings › Appearance: presets, a palette builder and motion settings** (issue #45; added 2026-12-09,
+       owner decision).
    - **Done when** you can watch a real legion run move through the vault, live, from a desktop browser and a phone
      over the tailnet.
 4. **Fleet screens.**
@@ -530,6 +536,18 @@ Settled 2026-12-02:
   and none. Why: the misses left are word mismatches (a message and its bullet share almost no words), which BM25
   can't reach; they are the trigger for the `semantic` extra (Phases, item 6), not a reason to hold Phase 2.
 
+Settled 2026-12-09 (owner decision, from a review of the Phase 3 UI):
+- **A look of its own, Synapse by default:** the concept art's palette (near-black, soft purple accent) reads as
+  Obsidian, so the UI moves to the Synapse palette (ink-navy ground, ion-teal accent, coral for editing), with
+  Grey Matter and Brainbow as further presets. The art still sets the layout. The graph gains brain-like behaviour
+  (signals along links, afterglow, flash on save, zero-gravity dragging), and an appearance builder lets the owner
+  make a custom theme that must pass readability checks. The idea is issue #42.
+- **Scheduled in three slices, with the later tasks renumbered:** 3d, palette, presets, type and mark (#43), right
+  after 3c, so Notes, Search and Agents are built in the final look; 3h, the living graph (#44), after the screens,
+  as it builds on 3c's graph code; 3l, the appearance builder (#45), last. Notes, Search and Agents moved to 3e–3g,
+  Sources and `read --active` to 3i and 3j, property rules to 3k. The task letters in `ui/src` and the concept
+  README are updated in 3d, since 3c's work on those files is in progress.
+
 Settled 2026-12-06 (owner decisions, from Phase 3's planning):
 - **The built UI is committed** under `src/praetorium/ui_dist/`, and CI fails if a fresh build differs. Why:
   Praetorium is installed with `uv tool install git+…`, so the bundle must be in the tree; the hub then needs no
@@ -541,7 +559,8 @@ Settled 2026-12-06 (owner decisions, from Phase 3's planning):
 - **Dark theme first**, from the art, with colors as design tokens; light is a later task (issue #32).
 - **Agent profiles move up, read-only:** Phase 3 reads `Agents/<Name>.md` (Task 3b), because every screen in the
   art shows agents by avatar, title and color. Editing them stays in Phase 4.
-- **Sources and `read --active`** are Phase 3's last two tasks (3g, 3h), after the UI.
+- **Sources and `read --active`** are Phase 3's last two tasks (3g, 3h), after the UI. (Renumbered 3i and 3j on
+  2026-12-09; property rules, 3k, and the appearance builder, 3l, now follow them.)
 
 Settled 2026-12-06 (owner decision, from Phase 2's gate):
 - **One `nothing` case in the real-vault eval is replaced.** The vault has since gained a note on that case's topic,

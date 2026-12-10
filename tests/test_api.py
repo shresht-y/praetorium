@@ -124,3 +124,16 @@ def test_presence_cases_cover_the_rule():
     kinds = {c["kind"] for c in PRESENCE_CASES["cases"]}
     assert kinds >= EDITING  # every kind that means editing has a case
     assert {c["state"] for c in PRESENCE_CASES["cases"]} == {"reading", "editing", "waiting", "idle"}
+
+
+def test_graph_nodes_carry_updated_and_tags(vault):
+    """`/graph` gives each note its `updated` and tags, for the live graph's freshness tint and tag filter (Task 3c);
+    a note without `updated` gets None, and unresolved targets stay bare."""
+    (vault / "Loose.md").write_text("A note with no frontmatter, #inline-tag and [[Nowhere yet]].\n", encoding="utf-8")
+    with Api(vault) as api:
+        graph = api.graph()
+    nodes = {n["path"] or n["target"]: n for n in graph["nodes"]}
+    assert nodes["Knowledge/SQLite.md"]["updated"] == "2026-11-01"
+    assert nodes["Knowledge/SQLite.md"]["tags"][:2] == ["knowledge", "database"]
+    assert nodes["Loose.md"]["updated"] is None and nodes["Loose.md"]["tags"] == ["inline-tag"]
+    assert nodes["Nowhere yet"] == {"path": None, "target": "Nowhere yet"}

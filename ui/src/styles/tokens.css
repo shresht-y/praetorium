@@ -51,6 +51,25 @@
   --color-waiting: #b9a3f5;
   --color-idle: #6f6b79;
 
+  /* the live graph (Task 3c): sigma draws in WebGL, so the renderer reads these at start (graph/renderer.ts) */
+  --color-graph-node: #6c6875;
+  --color-graph-unresolved: #3f3c47;
+  --color-graph-edge: #34313b;
+  --color-graph-label: #a29eae;
+  --color-graph-label-hub: #ece9f2;
+  --color-graph-backdrop: #222027;
+  /* a note not updated in 180 days is moved this way (graph/view.ts STALE_DAYS) */
+  --color-graph-stale: #8a6f4e;
+  /* color groups (graph/view.ts): ordered queries, the first match colors a note. Kept apart from the presence
+     colors above, so a group never reads as a state */
+  --color-group-1: #7aa7f7;
+  --color-group-2: #ef8fc4;
+  --color-group-3: #62c7d6;
+  --color-group-4: #f2846f;
+  --color-group-5: #c4d36b;
+  --color-group-6: #d9b38c;
+  --color-scrim: rgba(0, 0, 0, 0.55); /* under a dialog */
+
   /* agents without a profile color: initials badges, one of these by name (profiles.ts, badgeColor), dark letters */
   --color-badge-0: #f0b440;
   --color-badge-1: #8fd6a8;

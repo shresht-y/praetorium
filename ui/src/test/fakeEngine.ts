@@ -1,6 +1,6 @@
 // A stand-in for the engine behind `fetch`: canned answers by method and path, and a log of what was asked.
 import { vi } from "vitest";
-import type { AgentProfile, AgentSeen, Health, SyncStatus } from "../api.ts";
+import type { AgentProfile, AgentSeen, Health, NoteLeases, NoteSummary, SyncStatus, VaultGraph } from "../api.ts";
 import type { VaultEvent } from "../event.ts";
 
 export const HEALTH: Health = {
@@ -25,6 +25,11 @@ export interface FakeEngine {
   events: VaultEvent[] | "network-error"; // newest first, as `GET /events` lists them
   agents: AgentSeen[];
   profiles: AgentProfile[];
+  graph: VaultGraph | "network-error"; // what GET /graph answers: an empty vault unless set
+  graphGate: Promise<void> | null; // when set, GET /graph answers only once it resolves (with `graph` as it is then)
+  graphAsked: (string | null)[]; // each GET /graph's If-None-Match (null without one); it answers 304 when it matches
+  summaries: Record<string, NoteSummary>; // GET /notes?path=…&tier=summary, by path (else 404)
+  leases: Record<string, NoteLeases>; // GET /leases?note=…, by path (else none held, none waiting)
   calls: string[];
   behindMs: number; // how far the engine's clock is behind the browser's, as its Date header shows
   signOut: Answer | null; // what DELETE /session answers instead of signing out, when set
@@ -39,6 +44,11 @@ export function fakeEngine(signedIn = false): FakeEngine {
     events: [],
     agents: [],
     profiles: [],
+    graph: { nodes: [], edges: [] },
+    graphGate: null,
+    graphAsked: [],
+    summaries: {},
+    leases: {},
     calls: [],
     behindMs: 0,
     signOut: null,
@@ -71,7 +81,37 @@ export function fakeEngine(signedIn = false): FakeEngine {
         return Promise.resolve(engine.signedIn ? reply(engine.sync) : reply(unauthorized));
       case "GET /agents":
         return Promise.resolve(engine.signedIn ? reply({ status: 200, body: { agents: engine.agents, profiles: engine.profiles } }) : reply(unauthorized));
+      case "GET /graph":
+        if (!engine.signedIn) return Promise.resolve(reply(unauthorized));
+        {
+          const asked = new Headers(init?.headers).get("If-None-Match");
+          engine.graphAsked.push(asked);
+          const answer = () => {
+            if (engine.graph === "network-error") return reply(engine.graph);
+            const text = JSON.stringify(engine.graph);
+            let hash = 7;
+            for (let i = 0; i < text.length; i += 1) hash = (hash * 31 + text.charCodeAt(i)) | 0;
+            const tag = `"${String(text.length)}-${String(hash)}"`;
+            const headers = { Date: new Date(Date.now() - engine.behindMs).toUTCString(), ETag: tag };
+            if (asked === tag) return new Response(null, { status: 304, headers });
+            return new Response(text, { status: 200, headers });
+          };
+          return engine.graphGate === null ? Promise.resolve(answer()) : engine.graphGate.then(answer);
+        }
       default:
+        if (method === "GET" && (input.startsWith("/notes?") || input.startsWith("/leases?"))) {
+          if (!engine.signedIn) return Promise.resolve(reply(unauthorized));
+          const params = new URLSearchParams(input.slice(input.indexOf("?") + 1));
+          if (input.startsWith("/leases?")) {
+            const held = engine.leases[params.get("note") ?? ""] ?? { leases: [], waiting: [] };
+            return Promise.resolve(reply({ status: 200, body: held }));
+          }
+          const summary = engine.summaries[params.get("path") ?? ""];
+          if (summary === undefined || params.get("tier") !== "summary") {
+            return Promise.resolve(reply({ status: 404, body: { error: "not_found", message: "No note matches." } }));
+          }
+          return Promise.resolve(reply({ status: 200, body: summary }));
+        }
         if (method === "GET" && input.startsWith("/events?limit=")) {
           if (!engine.signedIn) return Promise.resolve(reply(unauthorized));
           const limit = Number(input.slice("/events?limit=".length));

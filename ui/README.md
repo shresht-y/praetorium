@@ -23,7 +23,22 @@ npm run dev               # hot reload at http://localhost:5173/app/, API calls 
 - **Size** (`scripts/check-size.ts`): `ui_dist` stays under 4 MB (owner decision 2026-12-06).
 - **Browser tests** (`e2e/`, Playwright, Chromium) run the built UI against a fake engine in plain Node
   (`e2e/fake-engine.ts`): it serves `ui_dist`, signs in with the token in `e2e/constants.ts`, and answers `/health`,
-  `/sync`, `/agents` and `/events`. Its events are a recording of the real engine's stream while three agents work on
+  `/sync`, `/agents`, `/graph`, `/notes` (the summary tier), `/leases` and `/events`. Its graph and summaries are the
+  real engine's answers for `eval/vault` (`e2e/fixtures/graph.json` and `summaries.json`, made by
+  `uv run python tools/record_events/record_graph.py`; a Python test fails when they no longer match), and its leases
+  follow the events played so far. Its events are a recording of the real engine's stream while three agents work on
   a copy of `eval/vault` (`e2e/fixtures/events.json`), replayed at the recorded pace with new `seq` and `ts`.
-  Record it again when the event shape changes: `uv run python tools/record_events/record_events.py` from the
-  repository root.
+  Each test resets it first (`POST /__fake/reset`; with `?play=0` it stays quiet until `POST /__fake/replay`, for a
+  test that must see the scene from its start once the screen is up; `POST /__fake/event` plays one event and
+  `POST /__fake/graph` changes the graph, for a test that sets its own scene; `POST /__fake/burst` plays a list of
+  events at a given rate). Record it again when the event shape changes:
+  `uv run python tools/record_events/record_events.py` from the repository root.
+- **Performance** (`e2e/performance.spec.ts`): the live graph over a generated vault of 5,000 notes and 20,000
+  links (`e2e/generated-vault.ts`, seeded, so every run sees the same one) must draw within 3 s and keep every frame
+  under 50 ms while agents' events arrive at 50 a second. Headless Chromium draws WebGL in software (SwiftShader),
+  where one redraw of 20,000 links takes about 200 ms, so the burst changes presence only, which the overlay draws
+  without redrawing sigma, and the graph refetches that come back unchanged (a `304`: `/graph` carries an `ETag`).
+  Then a note arrives each second while the agents keep at it: the main thread's work for each changed answer
+  (building the new model, merging it in, copying the graph for the top-up; each timed with `performance.measure`,
+  `src/graph/timing.ts`) must stay under 50 ms. Frames there aren't held to a budget, since a change to the graph
+  redraws sigma: measure those by hand on a GPU (Chromium with `--use-angle=d3d11 --enable-gpu` on Windows).

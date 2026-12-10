@@ -33,7 +33,15 @@ def test_the_recording_shows_what_the_browser_tests_look_for():
     assert ("keeper", "wait", False) in kinds  # waiting behind scribe's lease
     assert ("keeper", "append", False) in kinds  # then in, on the release
     assert sum(e["kind"] == "append" for e in recorded) == 2
-    assert len(recorded) == 12  # ui/e2e/smoke.spec.ts counts the feed's rows
+    assert ("scout", "read", False) in kinds and [e["note"] for e in recorded if e["agent"] == "scout"][1:3] == [
+        "Home.md",
+        "Knowledge/SQLite.md",
+    ]  # a walk along Home's link to SQLite (the live graph's pulse, Task 3c)
+    notes = [(e["agent"], e["kind"], e["note"]) for e in recorded]
+    lease = notes.index(("scribe", "lease", "Knowledge/Git.md"))
+    elsewhere = notes.index(("scribe", "read", "Knowledge/Windows.md"))
+    assert lease < notes.index(("keeper", "wait", "Knowledge/Git.md")) < elsewhere  # Git left to keeper: waiting
+    assert len(recorded) == 14  # ui/e2e/smoke.spec.ts counts the feed's rows
 
 
 def test_l4_the_fake_engine_sends_the_engines_csp():
@@ -51,3 +59,21 @@ def test_l6_the_fake_engine_sends_the_engines_file_headers():
 
     csp = Path(__file__).parent.parent / "ui" / "e2e" / "fixtures" / "csp.json"
     assert json.loads(csp.read_text(encoding="utf-8"))["file_headers"] == FILE_HEADERS
+
+
+def test_the_graph_fixture_is_the_engines_graph_of_eval_vault():
+    """The browser tests' `/graph` (ui/e2e/fixtures/graph.json) is what the engine answers for eval/vault, the vault
+    the event recording plays out on (Task 3c). If this fails, run tools/record_events/record_graph.py."""
+    import importlib.util
+
+    tool = Path(__file__).parent.parent / "tools" / "record_events" / "record_graph.py"
+    spec = importlib.util.spec_from_file_location("record_graph", tool)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    fixtures = Path(__file__).parent.parent / "ui" / "e2e" / "fixtures"
+    assert json.loads((fixtures / "graph.json").read_text(encoding="utf-8")) == module.graph_of_eval_vault()
+    # and each note's summary tier, what Open note shows
+    summaries = json.loads((fixtures / "summaries.json").read_text(encoding="utf-8"))
+    assert summaries == module.summaries_of_eval_vault()
+    assert {"note", "hash", "tokens", "type", "status", "summary", "outline"} <= set(summaries["Knowledge/SQLite.md"])

@@ -53,7 +53,7 @@ test("events appear as the agents work, with their presence", async ({ page }) =
   await expect(agents.getByRole("listitem").filter({ hasText: "keeper" })).toContainText("waiting", { timeout: 10_000 });
   await expect(agents.getByRole("listitem").filter({ hasText: "keeper" })).toContainText("editing", { timeout: 10_000 });
   await expect(feed.getByRole("listitem").filter({ hasText: "append" })).toHaveCount(2, { timeout: 10_000 });
-  await expect(feed.getByRole("listitem")).toHaveCount(12, { timeout: 10_000 }); // each event once
+  await expect(feed.getByRole("listitem")).toHaveCount(14, { timeout: 10_000 }); // each event once
 });
 
 test("a reload keeps the session, the screen and the panes", async ({ page }) => {
@@ -119,6 +119,320 @@ test("profiles: an avatar from the vault, a badge without one, and agents matche
   await expect(agents.getByTitle("keeper, matched by role: Warden")).toHaveText("K", { timeout: 10_000 });
 });
 
+test("the live graph draws the vault, lays it out once, and opens as it was left (Task 3c)", async ({ page }) => {
+  await signIn(page, "/app/");
+  const graph = page.locator("section.graph"); // (dockview names its pane "Live graph" too)
+  await expect(graph.getByText(/^10 notes · 8 links/)).toBeVisible();
+  const canvas = graph.getByRole("img", {
+    name: "The vault's notes and the links between them",
+  });
+  await expect(canvas.locator("canvas").first()).toBeVisible(); // sigma's WebGL layers
+  const box = await canvas.boundingBox();
+  expect(box && box.width > 300 && box.height > 200).toBe(true); // fills the pane
+  await expect(graph).toHaveAttribute("data-layout", "settled", {
+    timeout: 10_000,
+  });
+  const saved = () => page.evaluate(() => localStorage.getItem("praetorium.graph.positions.v1"));
+  const first = JSON.parse((await saved()) ?? "{}") as Record<string, [number, number]>;
+  expect(Object.keys(first)).toHaveLength(10);
+  expect(Object.values(first).every(([x, y]) => Number.isFinite(x) && Number.isFinite(y))).toBe(true);
+
+  await page.reload();
+  await expect(graph.getByText(/^10 notes · 8 links$/)).toBeVisible(); // no "laying out": every note had its place
+  await expect(graph).toHaveAttribute("data-layout", "settled");
+  expect(JSON.parse((await saved()) ?? "{}")).toEqual(first);
+
+  await graph.getByRole("button", { name: "Fullscreen" }).click();
+  await expect
+    .poll(() => page.evaluate(() => document.fullscreenElement?.getAttribute("aria-labelledby")))
+    .toBe("screen-graph");
+  await graph.getByRole("button", { name: "Leave fullscreen" }).click();
+  await expect.poll(() => page.evaluate(() => document.fullscreenElement)).toBeNull();
+});
+
+test("the live graph shows presence: rings in each state, the legend's counts, and a walked edge's pulse", async ({
+  page,
+  request,
+}) => {
+  expect((await request.post("/__fake/reset?play=0")).ok()).toBe(true); // quiet until the graph is up
+  await signIn(page, "/app/");
+  const graph = page.locator("section.graph");
+  await expect(graph).toHaveAttribute("data-layout", "settled", {
+    timeout: 10_000,
+  });
+  const overlay = graph.locator("canvas.graph-presence");
+  const rings = () => overlay.getAttribute("data-rings");
+  const legend = (state: string) => graph.getByRole("list", { name: "Presence" }).locator(`li[data-state=${state}]`);
+  expect((await request.post("/__fake/replay")).ok()).toBe(true);
+
+  // scout reads Home, then SQLite, which Home links to: the edge pulses, and SQLite is rung as being read
+  await expect
+    .poll(() => overlay.getAttribute("data-pulses"), {
+      intervals: [50],
+      timeout: 5_000,
+    })
+    .toBe("Home.md>Knowledge/SQLite.md");
+  const pulseStart = Date.now();
+  await expect.poll(() => overlay.getAttribute("data-pulses"), { intervals: [50] }).toBe("");
+  expect(Date.now() - pulseStart).toBeGreaterThan(800); // played from its start: PULSE_MS is 1.2 s
+  await expect.poll(rings, { intervals: [50] }).toContain("Knowledge/SQLite.md:reading:1");
+  await expect(legend("reading")).toHaveAttribute("data-count", "1"); // Home's ring went with scout
+  // scribe leases Git and keeper waits behind it: one ring, editing, two agents
+  await expect.poll(rings, { intervals: [50], timeout: 5_000 }).toContain("Knowledge/Git.md:editing:2");
+  await expect(legend("editing")).toHaveAttribute("data-count", "1");
+  // scribe reads Windows while holding the lease: Git is left to keeper, waiting (dashed, with the hourglass)
+  await expect.poll(rings, { intervals: [50], timeout: 5_000 }).toContain("Knowledge/Git.md:waiting:1");
+  await expect(legend("waiting")).toHaveAttribute("data-count", "1");
+  await expect(legend("waiting").getByLabel("1 note")).toHaveText("1");
+  // the release lets keeper's append in: editing again
+  await expect.poll(rings, { intervals: [50], timeout: 6_000 }).toContain("Knowledge/Git.md:editing:2");
+  expect(await overlay.getAttribute("data-pulses")).toBe(""); // the pulse played once
+});
+
+test("the live graph's side panel: agents at work, a picked note's lease and queue, Open note, and the list", async ({
+  page,
+  request,
+}) => {
+  expect((await request.post("/__fake/reset?play=0")).ok()).toBe(true); // the test plays its own events, at its pace
+  await signIn(page, "/app/");
+  const graph = page.locator("section.graph");
+  await expect(graph).toHaveAttribute("data-layout", "settled", {
+    timeout: 10_000,
+  });
+  await expect(page.getByText("Live", { exact: true })).toBeVisible();
+  const overlay = graph.locator("canvas.graph-presence");
+  const canvas = graph.locator(".graph-canvas");
+  const panel = graph.getByRole("complementary", {
+    name: "Agents and the picked note",
+  });
+  await expect(panel.getByText("No agent is at work right now.")).toBeVisible();
+  const play = async (agent: string, kind: string, note: string, detail: Record<string, unknown> = {}) => {
+    const sent = {
+      agent,
+      role: "dev",
+      session: `${agent}-1`,
+      kind,
+      note,
+      detail,
+    };
+    expect((await request.post("/__fake/event", { data: sent })).ok()).toBe(true);
+  };
+
+  // scribe holds Git (the whole note), keeper waits for it, scout reads SQLite
+  await play("scribe", "lease", "Knowledge/Git.md", {
+    scope: "Knowledge/Git.md",
+  });
+  await play("keeper", "wait", "Knowledge/Git.md", {
+    scope: "Knowledge/Git.md",
+    queue_position: 1,
+  });
+  await play("scout", "read", "Knowledge/SQLite.md");
+  await expect.poll(() => overlay.getAttribute("data-rings")).toContain("Knowledge/Git.md:editing:2");
+  const agents = panel.getByRole("list", { name: "Agents at work" });
+  await expect(agents.getByRole("listitem").filter({ hasText: "keeper" })).toContainText("Waiting for accessGit");
+  await expect(agents.getByRole("listitem").filter({ hasText: "scribe" })).toContainText("EditingGit");
+
+  // a click on Git in the graph picks it: who holds it, who waits
+  const point = async (note: string): Promise<{ x: number; y: number }> => {
+    const entries = ((await overlay.getAttribute("data-points")) ?? "").split("|");
+    const at = entries.find((entry) => entry.startsWith(`${note}@`))?.split("@")[1] ?? "";
+    const [x = Number.NaN, y = Number.NaN] = at.split(",").map(Number);
+    expect(Number.isFinite(x) && Number.isFinite(y), `${note} is on screen`).toBe(true);
+    return { x, y };
+  };
+  const git = await point("Knowledge/Git.md");
+  await canvas.click({ position: git });
+  await expect(canvas).toHaveAttribute("data-selected", "Knowledge/Git.md");
+  await expect(panel.getByRole("heading", { name: "Git" })).toBeVisible();
+  const lease = panel.getByRole("list", { name: "Lease and queue" });
+  await expect(lease).toContainText("Exclusive edit");
+  await expect(lease).toContainText("scribe");
+  await expect(lease).toContainText("1 waiting");
+
+  // a double click opens it: the summary tier, as the engine answers it for this note
+  await canvas.dblclick({ position: git });
+  const dialog = page.getByRole("dialog", { name: "Git" });
+  await expect(dialog).toContainText("Git lessons: line endings, merges, large files");
+  await expect(dialog.getByRole("listitem").filter({ hasText: "Gotchas" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(canvas).toHaveAttribute("data-selected", "Knowledge/Git.md"); // Escape closed the dialog only
+
+  // scribe lets go and keeper is in: the panel asks again
+  await play("scribe", "release", "Knowledge/Git.md", {
+    scope: "Knowledge/Git.md",
+  });
+  await play("keeper", "wait", "Knowledge/Git.md", {
+    scope: "Knowledge/Git.md",
+    outcome: "in",
+  });
+  await expect(lease).toContainText("Free to edit");
+  await expect(lease).not.toContainText("waiting");
+
+  // the list icon: the notes agents are on, strongest first (keeper writing Git, scout reading SQLite); picking one
+  // shows it in the panel
+  await play("keeper", "append", "Knowledge/Git.md");
+  await graph.getByRole("button", { name: "Active notes" }).click();
+  const list = graph.getByRole("list", { name: "Active notes" });
+  await expect(list.getByRole("listitem")).toHaveCount(2);
+  await expect(list.getByRole("listitem").first()).toHaveAttribute("data-state", "editing");
+  await list.getByRole("button", { name: /SQLite/ }).click();
+  await expect(panel.getByRole("heading", { name: "SQLite" })).toBeVisible();
+  await graph.getByRole("button", { name: "Graph" }).click();
+  await expect(canvas).toHaveAttribute("data-selected", "Knowledge/SQLite.md");
+});
+
+test("the live graph keeps up with the vault: a new note joins after a write, placed and saved", async ({
+  page,
+  request,
+}) => {
+  expect((await request.post("/__fake/reset?play=0")).ok()).toBe(true);
+  await signIn(page, "/app/");
+  const graph = page.locator("section.graph");
+  await expect(graph).toHaveAttribute("data-layout", "settled", {
+    timeout: 10_000,
+  });
+  await expect(graph.locator(".graph-summary")).toHaveText("10 notes · 8 links");
+  await expect(page.getByText("Live", { exact: true })).toBeVisible(); // the stream is open: it hears the write
+  const saved = () =>
+    page.evaluate(() =>
+      Object.keys(JSON.parse(localStorage.getItem("praetorium.graph.positions.v1") ?? "{}") as object),
+    );
+  const before = await saved();
+  const vault = (await (await page.request.get("/graph")).json()) as {
+    nodes: object[];
+    edges: object[];
+  }; // signed in
+  const note = {
+    path: "Knowledge/Linux.md",
+    id: null,
+    title: "Linux",
+    type: null,
+    status: null,
+    tokens: 50,
+    updated: null,
+    tags: [],
+  };
+  const link = {
+    src: "Knowledge/Git.md",
+    dest: "Knowledge/Linux.md",
+    target: "Linux",
+    links: 1,
+  };
+  expect(
+    (
+      await request.post("/__fake/graph", {
+        data: { nodes: [...vault.nodes, note], edges: [...vault.edges, link] },
+      })
+    ).ok(),
+  ).toBe(true);
+  // an agent creates the note: the graph asks again about a second later, merges it in, and settles it in place
+  await request.post("/__fake/event", {
+    data: {
+      agent: "scribe",
+      role: "dev",
+      session: "s-1",
+      kind: "create",
+      note: "Knowledge/Linux.md",
+    },
+  });
+  await expect(graph.locator(".graph-summary")).toHaveText(/^11 notes · 9 links/, { timeout: 5_000 });
+  await expect(graph).toHaveAttribute("data-layout", "settled", {
+    timeout: 10_000,
+  });
+  expect((await saved()).sort()).toEqual([...before, "Knowledge/Linux.md"].sort());
+  // and it is drawn: an agent reading it gets a ring
+  await request.post("/__fake/event", {
+    data: {
+      agent: "scribe",
+      role: "dev",
+      session: "s-1",
+      kind: "read",
+      note: "Knowledge/Linux.md",
+    },
+  });
+  await expect(graph.locator("canvas.graph-presence")).toHaveAttribute("data-rings", "Knowledge/Linux.md:reading:1");
+});
+
+test("audit M1: a note added without links, or an outer note removed, moves nothing else on screen", async ({
+  page,
+  request,
+}) => {
+  expect((await request.post("/__fake/reset?play=0")).ok()).toBe(true);
+  await signIn(page, "/app/");
+  const graph = page.locator("section.graph");
+  await expect(graph).toHaveAttribute("data-layout", "settled", { timeout: 10_000 });
+  await expect(page.getByText("Live", { exact: true })).toBeVisible();
+  const overlay = graph.locator("canvas.graph-presence");
+  const play = async (kind: string, note: string, detail: Record<string, unknown> = {}) => {
+    const sent = { agent: "scout", role: "dev", session: "scout-1", kind, note, detail };
+    expect((await request.post("/__fake/event", { data: sent })).ok()).toBe(true);
+  };
+  // two notes with rings, so the overlay publishes where they are on screen
+  await play("read", "Home.md");
+  await request.post("/__fake/event", {
+    data: { agent: "moss", role: "dev", session: "moss-1", kind: "read", note: "Knowledge/Git.md", detail: {} },
+  });
+  const points = async () => {
+    const entries = ((await overlay.getAttribute("data-points")) ?? "").split("|").filter(Boolean);
+    return Object.fromEntries(entries.map((entry) => entry.split("@") as [string, string]));
+  };
+  await expect.poll(async () => Object.keys(await points()).sort()).toEqual(["Home.md", "Knowledge/Git.md"]);
+  const before = await points();
+  const near = async () => {
+    const now = await points();
+    return Object.keys(before).every((key) => {
+      const [x1 = NaN, y1 = NaN] = (before[key] ?? "").split(",").map(Number);
+      const [x2 = NaN, y2 = NaN] = (now[key] ?? "").split(",").map(Number);
+      return Math.hypot(x2 - x1, y2 - y1) <= 1;
+    });
+  };
+  const vault = (await (await page.request.get("/graph")).json()) as {
+    nodes: { path: string | null; id?: string | null; target?: string }[];
+    edges: { src: string; dest: string | null }[];
+  };
+
+  // a note made without links (as `prae create` makes one): it settles in, the rest of the picture stays
+  const loose = { path: "Inbox/Loose idea.md", id: null, title: "Loose idea", type: null, status: null, tokens: 9, updated: null, tags: [] };
+  await request.post("/__fake/graph", { data: { nodes: [...vault.nodes, loose], edges: vault.edges } });
+  await request.post("/__fake/event", {
+    data: { agent: "scribe", role: "dev", session: "scribe-1", kind: "create", note: "Inbox/Loose idea.md", detail: {} },
+  }); // another agent, so scout's and moss's rings stay where they are
+  await expect(graph.locator(".graph-summary")).toHaveText(/^11 notes/, { timeout: 5_000 });
+  await expect(graph).toHaveAttribute("data-layout", "settled", { timeout: 10_000 });
+  await expect(graph.locator(".graph-canvas")).toHaveAttribute("data-frame", "held");
+  expect(await near()).toBe(true);
+
+  // the outermost other note goes (deleted outside): the picture doesn't grow to fill the space
+  const saved = await page.evaluate(
+    () => JSON.parse(localStorage.getItem("praetorium.graph.positions.v1") ?? "{}") as Record<string, [number, number]>,
+  );
+  const keyOf = (node: { path: string | null; id?: string | null; target?: string }) =>
+    node.id ?? node.path ?? `?${node.target ?? ""}`;
+  const points2 = vault.nodes
+    .filter((node) => node.path !== null && node.path !== "Home.md" && node.path !== "Knowledge/Git.md")
+    .map((node) => ({ node, at: saved[keyOf(node)] }))
+    .filter((entry): entry is { node: (typeof vault.nodes)[number]; at: [number, number] } => entry.at !== undefined);
+  const cx = points2.reduce((sum, p) => sum + p.at[0], 0) / points2.length;
+  const cy = points2.reduce((sum, p) => sum + p.at[1], 0) / points2.length;
+  const outer = points2.sort((a, b) => Math.hypot(b.at[0] - cx, b.at[1] - cy) - Math.hypot(a.at[0] - cx, a.at[1] - cy))[0]
+    ?.node.path;
+  expect(outer).toBeDefined();
+  await request.post("/__fake/graph", {
+    data: {
+      nodes: [...vault.nodes, loose].filter((node) => node.path !== outer),
+      edges: vault.edges.filter((edge) => edge.src !== outer && edge.dest !== outer),
+    },
+  });
+  await request.post("/__fake/event", {
+    data: { agent: "external", role: "watcher", session: "w", kind: "external_change", note: outer, detail: { deleted: true } },
+  });
+  await expect(graph.locator(".graph-summary")).toHaveText(/^10 notes/, { timeout: 5_000 });
+  await expect(graph).toHaveAttribute("data-layout", "settled");
+  await page.waitForTimeout(300); // a frame or two for sigma to draw the merge
+  expect(await near()).toBe(true);
+});
+
 test.describe("in a short window", () => {
   test.use({ viewport: { width: 1280, height: 250 } });
 
@@ -131,6 +445,64 @@ test.describe("in a short window", () => {
     await page.mouse.wheel(0, 2_000); // as a person scrolls: script could scroll even a clipped pane
     await expect(last).toBeInViewport();
   });
+});
+
+test("the live graph's display: filters, a color group, local mode and old notes, kept for the next visit (Task 3c)", async ({
+  page,
+  request,
+}) => {
+  expect((await request.post("/__fake/reset?play=0")).ok()).toBe(true);
+  await signIn(page, "/app/");
+  // one note last updated long ago
+  const vault = (await (await page.request.get("/graph")).json()) as {
+    nodes: { path: string | null; updated?: string | null }[];
+    edges: object[];
+  };
+  const nodes = vault.nodes.map((node) =>
+    node.path === "Knowledge/Old tricks.md" ? { ...node, updated: "2025-01-02" } : node,
+  );
+  expect((await request.post("/__fake/graph", { data: { nodes, edges: vault.edges } })).ok()).toBe(true);
+  await page.reload();
+  const graph = page.locator("section.graph");
+  await expect(graph).toHaveAttribute("data-layout", "settled", { timeout: 10_000 });
+  await expect(page.getByText("Live", { exact: true })).toBeVisible();
+  const legend = graph.getByRole("list", { name: "Presence" });
+  await expect(legend.locator("[data-state=stale]")).toHaveAttribute("data-count", "1");
+  await expect(legend.locator("[data-state=stale]")).toContainText("Not updated in 180 days");
+  const summary = graph.locator(".graph-summary");
+  await expect(summary).toHaveText("10 notes · 8 links");
+
+  // filters: projects only
+  await graph.getByRole("button", { name: "Display" }).click();
+  const display = graph.getByRole("region", { name: "Display" });
+  await display.getByRole("button", { name: "project", exact: true }).click();
+  await expect(summary).toHaveText("2 of 10 notes shown · 0 of 8 links"); // they link only to Home, hidden
+  await display.getByRole("button", { name: "project", exact: true }).click();
+  await expect(summary).toHaveText("10 notes · 8 links");
+
+  // a color group, named in the legend
+  await display.getByRole("button", { name: "Add group" }).click();
+  await display.getByRole("textbox", { name: "Group 1 query" }).fill("tag:git");
+  await expect(legend.locator("[data-group]")).toHaveText("tag:git");
+
+  // local mode around Git, picked from the agents at work: Git and Home, the one note linking to it
+  await request.post("/__fake/event", {
+    data: { agent: "scout", role: "dev", session: "scout-1", kind: "read", note: "Knowledge/Git.md", detail: {} },
+  });
+  const panel = graph.getByRole("complementary", { name: "Agents and the picked note" });
+  await panel.getByRole("list", { name: "Agents at work" }).getByRole("button", { name: "Git" }).click();
+  await expect(graph.locator(".graph-canvas")).toHaveAttribute("data-selected", "Knowledge/Git.md");
+  await display.getByRole("checkbox", { name: "Only around the picked note" }).check();
+  await expect(summary).toHaveText("2 of 10 notes shown · 1 of 8 links · around Git");
+
+  // the next visit keeps the settings (the pick is not kept, so local mode waits for one)
+  await page.reload();
+  await expect(graph).toHaveAttribute("data-layout", "settled", { timeout: 10_000 });
+  await expect(legend.locator("[data-group]")).toHaveText("tag:git");
+  await expect(summary).toHaveText("10 notes · 8 links");
+  await graph.getByRole("button", { name: "Display" }).click();
+  await expect(display.getByRole("checkbox", { name: "Only around the picked note" })).toBeChecked();
+  await expect(display.getByText("Pick a note to centre it.")).toBeVisible();
 });
 
 test.describe("on a phone", () => {
@@ -146,6 +518,57 @@ test.describe("on a phone", () => {
     const feed = await page.getByRole("region", { name: "Live feed" }).boundingBox();
     expect(agents && feed && feed.y > agents.y + agents.height - 1).toBe(true); // one above the other
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375); // no sideways
+  });
+
+  test("the live graph fits", async ({ page }) => {
+    await signIn(page, "/app/");
+    const canvas = page.getByRole("img", {
+      name: "The vault's notes and the links between them",
+    });
+    await expect(canvas.locator("canvas").first()).toBeVisible();
+    const box = await canvas.boundingBox();
+    expect(box && box.width > 300 && box.height > 300).toBe(true);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+  });
+
+  test("F1 (3c live check): a picked note takes the panel's place of the agents, right below the graph", async ({
+    page,
+    request,
+  }) => {
+    expect((await request.post("/__fake/reset?play=0")).ok()).toBe(true);
+    await signIn(page, "/app/");
+    const graph = page.locator("section.graph");
+    await expect(graph).toHaveAttribute("data-layout", "settled", { timeout: 10_000 });
+    await expect(page.getByText("Live", { exact: true })).toBeVisible();
+    const reads = [
+      ["scout", "Knowledge/SQLite.md"],
+      ["moss", "Home.md"],
+      ["scribe", "Knowledge/Git.md"],
+    ] as const;
+    for (const [agent, note] of reads) {
+      const sent = { agent, role: "dev", session: `${agent}-1`, kind: "read", note, detail: {} };
+      expect((await request.post("/__fake/event", { data: sent })).ok()).toBe(true);
+    }
+    const panel = graph.getByRole("complementary", { name: "Agents and the picked note" });
+    const agents = panel.getByRole("list", { name: "Agents at work" });
+    await expect(agents.getByRole("listitem")).toHaveCount(3);
+    await agents.getByRole("button", { name: "Git" }).tap();
+
+    // the agents give way: the note's title sits where the agents list began, with its summary and links below
+    await expect(agents).toHaveCount(0);
+    const title = panel.getByRole("heading", { name: "Git" });
+    await expect(title).toBeVisible();
+    const canvas = await graph.locator(".graph-canvas").boundingBox();
+    const head = await title.boundingBox();
+    expect(canvas && head && head.y - (canvas.y + canvas.height)).toBeLessThan(80);
+    await expect(panel.getByRole("list", { name: "Agents on it" })).toContainText("scribe");
+    await expect(panel.getByLabel("Summary")).toContainText("Git lessons");
+    await expect(panel.getByRole("list", { name: "Links in" })).toContainText("Home");
+
+    await panel.getByRole("button", { name: "Back to the agents" }).tap();
+    await expect(agents.getByRole("listitem")).toHaveCount(3);
+    await expect(graph.locator(".graph-canvas")).toHaveAttribute("data-selected", "");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
   });
 
   test("the agents screen fits", async ({ page }) => {

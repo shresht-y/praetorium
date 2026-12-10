@@ -17,6 +17,20 @@ class NoResizeObserver {
   }
 }
 
+// jsdom has no WebGL, which sigma needs as soon as it loads: the graph's renderer is a stand-in in every test, and
+// the browser tests (e2e/) draw the real one. GraphScreen.test.tsx replaces it with one that counts calls.
+vi.mock("../graph/renderer.ts", () => ({
+  graphTheme: () => ({}),
+  createRenderer: () => ({
+    resize: () => undefined,
+    setPresence: () => undefined,
+    setSelected: () => undefined,
+    centre: () => undefined,
+    freeze: () => undefined,
+    kill: () => undefined,
+  }),
+}));
+
 export const media = { phone: false };
 
 beforeEach(() => {

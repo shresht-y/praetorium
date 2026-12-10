@@ -16,7 +16,7 @@ export default defineConfig({
     assetsDir: "assets", // content-hashed files: the engine caches these for good (server.py UI_ASSETS)
     sourcemap: false, // not committed: they would double the bundle
     target: "es2022",
-    chunkSizeWarningLimit: 1000, // the libraries' chunk (dockview is most of it); the cap is checked in CI instead
+    chunkSizeWarningLimit: 1200, // the libraries' chunk (dockview and sigma are most of it); the cap is checked in CI instead
     rolldownOptions: {
       output: {
         // the libraries in a chunk of their own: a change to the app's code leaves it (and its name) as it was,

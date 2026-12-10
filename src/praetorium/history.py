@@ -24,7 +24,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from praetorium.errors import LockTimeout
-from praetorium.identity import RESERVED, identity
+from praetorium.identity import OBSERVER_KINDS, RESERVED, identity, observing
 from praetorium.locks import file_lock
 
 EVENT_DAYS = 30
@@ -259,7 +259,10 @@ class History:
     def record_event(
         self, kind: str, note: str | None, section: str | None, detail: dict, who: Mapping[str, str] | None = None
     ) -> None:
-        """`who` defaults to this process's identity; an expired lease is recorded under its holder's."""
+        """`who` defaults to this process's identity; an expired lease is recorded under its holder's. What someone
+        watching from the hub does (reads, searches) isn't recorded at all (identity.observed)."""
+        if kind in OBSERVER_KINDS and observing():
+            return
         who = who or identity()
         self.db.execute(
             "INSERT INTO events(ts, agent, role, session, kind, note, section, detail) VALUES (?,?,?,?,?,?,?,?)",

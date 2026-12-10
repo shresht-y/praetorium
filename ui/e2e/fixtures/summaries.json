@@ -1,0 +1,367 @@
+{
+  "Home.md": {
+    "note": "Home.md",
+    "hash": "6eca6443c777",
+    "tokens": 151,
+    "type": "moc",
+    "status": "active",
+    "updated": null,
+    "summary": "Catalog of the eval vault, one line per note.",
+    "aliases": [],
+    "links": [
+      "SQLite",
+      "Git",
+      "Windows",
+      "Python packaging",
+      "Docker",
+      "GitHub Actions",
+      "weather-app",
+      "invoice-cli"
+    ],
+    "outline": [
+      {
+        "heading": "Home",
+        "level": 1,
+        "line": 6,
+        "tokens": 129
+      }
+    ],
+    "tier": "summary",
+    "lease": null
+  },
+  "Knowledge/Docker.md": {
+    "note": "Knowledge/Docker.md",
+    "hash": "b1ea76cf3522",
+    "tokens": 253,
+    "type": "knowledge",
+    "status": "active",
+    "updated": "2026-11-15",
+    "summary": "Docker lessons: build cache, image size, volumes, networking and containers that exit.",
+    "aliases": [
+      "containers",
+      "docker compose"
+    ],
+    "links": [],
+    "outline": [
+      {
+        "heading": "Docker",
+        "level": 1,
+        "line": 10,
+        "tokens": 194
+      },
+      {
+        "heading": "Gotchas",
+        "level": 2,
+        "line": 12,
+        "tokens": 156
+      },
+      {
+        "heading": "How-to",
+        "level": 2,
+        "line": 18,
+        "tokens": 35
+      }
+    ],
+    "tier": "summary",
+    "lease": null
+  },
+  "Knowledge/Git.md": {
+    "note": "Knowledge/Git.md",
+    "hash": "82815eed9c6f",
+    "tokens": 344,
+    "type": "knowledge",
+    "status": "active",
+    "updated": "2026-11-18",
+    "summary": "Git lessons: line endings, merges, large files, rebases and recovering lost work.",
+    "aliases": [
+      "version control",
+      "git history"
+    ],
+    "links": [],
+    "outline": [
+      {
+        "heading": "Git",
+        "level": 1,
+        "line": 10,
+        "tokens": 285
+      },
+      {
+        "heading": "Gotchas",
+        "level": 2,
+        "line": 12,
+        "tokens": 214
+      },
+      {
+        "heading": "How-to",
+        "level": 2,
+        "line": 19,
+        "tokens": 70
+      }
+    ],
+    "tier": "summary",
+    "lease": null
+  },
+  "Knowledge/GitHub Actions.md": {
+    "note": "Knowledge/GitHub Actions.md",
+    "hash": "3123ce935c25",
+    "tokens": 268,
+    "type": "knowledge",
+    "status": "active",
+    "updated": "2026-11-22",
+    "summary": "GitHub Actions lessons: triggers, caching, test matrices, secrets and permissions.",
+    "aliases": [
+      "CI",
+      "workflows",
+      "actions"
+    ],
+    "links": [],
+    "outline": [
+      {
+        "heading": "GitHub Actions",
+        "level": 1,
+        "line": 10,
+        "tokens": 211
+      },
+      {
+        "heading": "Gotchas",
+        "level": 2,
+        "line": 12,
+        "tokens": 169
+      },
+      {
+        "heading": "How-to",
+        "level": 2,
+        "line": 18,
+        "tokens": 39
+      }
+    ],
+    "tier": "summary",
+    "lease": null
+  },
+  "Knowledge/Old tricks.md": {
+    "note": "Knowledge/Old tricks.md",
+    "hash": "d1029475443f",
+    "tokens": 93,
+    "type": "knowledge",
+    "status": "archived",
+    "updated": "2026-09-01",
+    "summary": "Retired advice kept for history.",
+    "aliases": [],
+    "links": [],
+    "outline": [
+      {
+        "heading": "Old tricks",
+        "level": 1,
+        "line": 9,
+        "tokens": 58
+      },
+      {
+        "heading": "Gotchas",
+        "level": 2,
+        "line": 11,
+        "tokens": 55
+      }
+    ],
+    "tier": "summary",
+    "lease": null
+  },
+  "Knowledge/Python packaging.md": {
+    "note": "Knowledge/Python packaging.md",
+    "hash": "5dbe32b330c0",
+    "tokens": 308,
+    "type": "knowledge",
+    "status": "active",
+    "updated": "2026-11-19",
+    "summary": "Python packaging lessons: uv, lock files, entry points, wheels and virtual environments.",
+    "aliases": [
+      "uv",
+      "pip",
+      "pyproject",
+      "venv"
+    ],
+    "links": [],
+    "outline": [
+      {
+        "heading": "Python packaging",
+        "level": 1,
+        "line": 10,
+        "tokens": 248
+      },
+      {
+        "heading": "Gotchas",
+        "level": 2,
+        "line": 12,
+        "tokens": 173
+      },
+      {
+        "heading": "How-to",
+        "level": 2,
+        "line": 18,
+        "tokens": 70
+      }
+    ],
+    "tier": "summary",
+    "lease": null
+  },
+  "Knowledge/SQLite.md": {
+    "note": "Knowledge/SQLite.md",
+    "hash": "7c238ea696d8",
+    "tokens": 378,
+    "type": "knowledge",
+    "status": "active",
+    "updated": "2026-11-20",
+    "summary": "SQLite lessons: WAL mode, busy timeouts, FTS5 ranking, backups and Windows file locking.",
+    "aliases": [
+      "sqlite3",
+      "FTS5",
+      "database"
+    ],
+    "links": [],
+    "outline": [
+      {
+        "heading": "SQLite",
+        "level": 1,
+        "line": 10,
+        "tokens": 318
+      },
+      {
+        "heading": "Gotchas",
+        "level": 2,
+        "line": 12,
+        "tokens": 219
+      },
+      {
+        "heading": "Reference",
+        "level": 2,
+        "line": 19,
+        "tokens": 97
+      }
+    ],
+    "tier": "summary",
+    "lease": null
+  },
+  "Knowledge/Windows.md": {
+    "note": "Knowledge/Windows.md",
+    "hash": "a2ed6acd101b",
+    "tokens": 318,
+    "type": "knowledge",
+    "status": "active",
+    "updated": "2026-11-21",
+    "summary": "Windows lessons: Modern Standby, long paths, console encoding, file locks and PowerShell quirks.",
+    "aliases": [
+      "win11",
+      "PowerShell"
+    ],
+    "links": [],
+    "outline": [
+      {
+        "heading": "Windows",
+        "level": 1,
+        "line": 10,
+        "tokens": 258
+      },
+      {
+        "heading": "Gotchas",
+        "level": 2,
+        "line": 12,
+        "tokens": 216
+      },
+      {
+        "heading": "How-to",
+        "level": 2,
+        "line": 19,
+        "tokens": 40
+      }
+    ],
+    "tier": "summary",
+    "lease": null
+  },
+  "Projects/invoice-cli.md": {
+    "note": "Projects/invoice-cli.md",
+    "hash": "a226dcefbd24",
+    "tokens": 217,
+    "type": "project",
+    "status": "active",
+    "updated": "2026-11-16",
+    "summary": "A command-line tool that renders invoices from YAML to PDF with a Jinja template.",
+    "aliases": [
+      "invoices"
+    ],
+    "links": [],
+    "outline": [
+      {
+        "heading": "invoice-cli",
+        "level": 1,
+        "line": 10,
+        "tokens": 166
+      },
+      {
+        "heading": "Summary",
+        "level": 2,
+        "line": 12,
+        "tokens": 24
+      },
+      {
+        "heading": "Decisions",
+        "level": 2,
+        "line": 15,
+        "tokens": 59
+      },
+      {
+        "heading": "Gotchas",
+        "level": 2,
+        "line": 19,
+        "tokens": 82
+      }
+    ],
+    "tier": "summary",
+    "lease": null
+  },
+  "Projects/weather-app.md": {
+    "note": "Projects/weather-app.md",
+    "hash": "51f66f47c62d",
+    "tokens": 283,
+    "type": "project",
+    "status": "active",
+    "updated": "2026-11-23",
+    "summary": "A small forecast web app: Flask backend, a cached weather API client and a static frontend.",
+    "aliases": [
+      "forecast app"
+    ],
+    "links": [],
+    "outline": [
+      {
+        "heading": "weather-app",
+        "level": 1,
+        "line": 10,
+        "tokens": 228
+      },
+      {
+        "heading": "Summary",
+        "level": 2,
+        "line": 12,
+        "tokens": 26
+      },
+      {
+        "heading": "Stack",
+        "level": 2,
+        "line": 15,
+        "tokens": 24
+      },
+      {
+        "heading": "Decisions",
+        "level": 2,
+        "line": 18,
+        "tokens": 86
+      },
+      {
+        "heading": "Gotchas",
+        "level": 2,
+        "line": 22,
+        "tokens": 89
+      }
+    ],
+    "tier": "summary",
+    "lease": null
+  }
+}
