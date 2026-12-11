@@ -850,6 +850,10 @@ describe("the live graph screen", () => {
     };
     const { events } = show(<GraphScreen />);
     await screen.findByText(/2 notes/);
+    // the drawing is made in an effect after the summary shows: wait for it (#47, flaky under load)
+    await vi.waitFor(() => {
+      expect(renderer.graph).not.toBeNull();
+    });
     const attrs = (key: string) => {
       const graph = renderer.graph;
       if (graph === null) throw new Error("no graph");
