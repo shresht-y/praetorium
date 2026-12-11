@@ -136,6 +136,9 @@ def test_read_endpoints(client):
     paths = {n["path"] for n in body["nodes"]}
     assert {"Home.md", "Knowledge/SQLite.md", "Projects/demo-app.md"} <= paths
     assert any(e["src"] == "Home.md" and e["dest"] == "Projects/demo-app.md" for e in body["edges"])
+    sqlite = next(n for n in body["nodes"] if n["path"] == "Knowledge/SQLite.md")
+    assert sqlite["updated"] == "2026-11-01" and sqlite["tags"][:2] == ["knowledge", "database"]  # Task 3c
+    assert all(set(n) == {"path", "target"} for n in body["nodes"] if n["path"] is None)  # unresolved: unchanged
     status, body = client.get("/graph?local=demo-app&hops=1")
     assert "Projects/demo-app.md" in {n["path"] for n in body["nodes"]}
     assert all(e["dest"] is None or e["dest"] in {n["path"] for n in body["nodes"]} for e in body["edges"])
@@ -144,6 +147,8 @@ def test_read_endpoints(client):
     status, body = client.get("/agents")
     me = next(a for a in body["agents"] if a["agent"] == "Finch")
     assert me["state"] == "reading" and me["session"] == "task-7/1"
+    assert me["profile"] is None and me["profile_by"] is None  # the fixture vault has no profiles (Task 3b)
+    assert body["profiles"] == []
 
 
 def test_write_endpoints(client, vault):
@@ -830,3 +835,76 @@ def test_l10_a_crash_writes_its_traceback_to_the_log_file(vault, tokens, tmp_pat
         daemon_main(argv)
     text = log.read_text(encoding="utf-8")
     assert "Traceback (most recent call last)" in text and "RuntimeError: a bug in serve" in text
+
+
+def _keep_alive_daemon(vault, tokens):
+    token, _ = tokens.new("t")
+    d = Daemon(vault, tokens, [("127.0.0.1", 0)], quiet=True)
+    d.start()
+    host, port = d.urls[0].removeprefix("http://").rsplit(":", 1)
+    return d, token, (host, int(port))
+
+
+def test_an_idle_keep_alive_connection_does_not_hold_up_stop(vault, tokens):
+    """A browser keeps its connection open between requests (HTTP/1.1 keep-alive) and polls more often than the idle
+    timeout. A worker waiting for that connection's next request must give up as the engine stops, or a hub tab left
+    open holds up `praetoriumd stop` (Task 3a, increment 5 live check: about 80 s)."""
+    import http.client
+
+    from praetorium.server import IDLE_TIMEOUT_S
+
+    d, token, (host, port) = _keep_alive_daemon(vault, tokens)
+    conn = http.client.HTTPConnection(host, port, timeout=30)
+    try:
+        conn.request("GET", "/health", headers={"Authorization": f"Bearer {token}"})
+        reply = conn.getresponse()
+        reply.read()
+        assert reply.status == 200 and not reply.will_close  # the connection stays open for the next request
+    finally:
+        started = time.monotonic()
+        d.stop()
+        took = time.monotonic() - started
+        conn.close()
+    assert took < IDLE_TIMEOUT_S / 5, f"stop took {took:.1f} s with an idle connection open"
+
+
+def test_a_request_arriving_as_the_engine_stops_is_still_answered(vault, tokens):
+    """Only the wait for a request that hasn't begun is cut short: one partway in is read and answered."""
+    import threading
+
+    d, token, address = _keep_alive_daemon(vault, tokens)
+    with socket.create_connection(address, timeout=10) as sock:
+        sock.sendall(b"GET /health HTTP/1.1\r\nHost: x\r\n")  # the rest of the headers come later
+        time.sleep(0.2)  # the worker has the first bytes
+        stopper = threading.Thread(target=d.stop)
+        stopper.start()
+        time.sleep(0.5)
+        sock.sendall(f"Authorization: Bearer {token}\r\n\r\n".encode())
+        answer = b""
+        while chunk := sock.recv(65536):
+            answer += chunk
+        stopper.join(10)
+    assert not stopper.is_alive()
+    assert answer.startswith(b"HTTP/1.1 200 ")
+
+
+def test_audit_m3_the_graph_revalidates_with_an_etag(daemon, token, client):
+    """Task 3c, audit M3: the live graph asks again after every write; an unchanged answer is a bodiless 304."""
+    from test_vault_files import ask, bearer
+
+    status, headers, body = ask(daemon, "/graph", headers=bearer(token))
+    tag = headers["ETag"]
+    assert status == 200 and tag.startswith('"') and json.loads(body)["nodes"]
+    assert headers["Cache-Control"] == "no-store"  # nothing of the vault kept on the browser's disk
+    status, headers, body = ask(daemon, "/graph", headers={**bearer(token), "If-None-Match": f'"other", {tag}'})
+    assert (status, body, headers["ETag"]) == (304, b"", tag)
+    # the vault changes: the old tag no longer matches, and a new one comes with the new answer
+    status, _ = client.post(
+        "/ops/append", {"note": "SQLite", "section": "Gotchas", "text": "2026-12-09: a longer note, more tokens."}
+    )
+    assert status == 200
+    status, headers, body = ask(daemon, "/graph", headers={**bearer(token), "If-None-Match": tag})
+    assert status == 200 and headers["ETag"] != tag and json.loads(body)["nodes"]
+    # other answers carry no tag
+    _, headers, _ = ask(daemon, "/health", headers=bearer(token))
+    assert "ETag" not in headers

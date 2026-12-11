@@ -19,7 +19,8 @@ praetoriumd sync resume --vault PATH          # lift a halt after a conflict (se
 ```
 - **Stopping:** Ctrl+C, Ctrl+Break (Windows), SIGTERM (a service manager's stop) or `praetoriumd stop` stops the
   engine cleanly: it stops accepting, answers every waiting request `503 cancelled`, ends event streams, finishes the
-  requests already taken, makes git sync's last commit and push (with `--git-sync`; the push gets 20 s, and the
+  requests already taken (and closes kept-alive connections waiting for their next one, so an open hub page doesn't
+  hold it up), makes git sync's last commit and push (with `--git-sync`; the push gets 20 s, and the
   engine waits up to 60 s for both), closes its databases and exits 0.
   - `praetoriumd stop` writes a stop request in the vault's `.praetorium/` folder. The engine looks for it every
     0.5 s, and `stop` waits (`--wait`, default 90 s) until the engine has let the vault go. It then prints the
@@ -119,17 +120,80 @@ praetoriumd sync resume --vault PATH          # lift a halt after a conflict (se
     under `.praetorium/`, since git sync would commit and push it with every batch.
 
 ## Conventions
-- **Auth:** `Authorization: Bearer <PRAETORIUM_TOKEN>` on every request, or `401 unauthorized`. The token is
-  checked before the body is read: without one, a body up to 64 KB is read and discarded and a larger one closes
-  the connection unread. The UI's cookie exchange comes in Phase 3.
+- **Auth:** `Authorization: Bearer <PRAETORIUM_TOKEN>` on every request but the UI's files and `/session`
+  (below), or `401 unauthorized`. The token is checked before the body is read: without one, a body up to 64 KB
+  is read and discarded and a larger one closes the connection unread. A browser signs in once instead and gets a
+  cookie that opens reads and the event stream only (below). When an `Authorization` header is sent, it alone
+  decides: a wrong token isn't rescued by a cookie.
+- **The hub UI** (Task 3a): the engine serves the built UI at `/app/`, from `src/praetorium/ui_dist/` in the
+  installed package (built from `ui/` and committed, so an install needs no Node). The API keeps its paths.
+  - `GET /` and `GET /app` redirect (`302`) to `/app/`.
+  - `GET /app/<path>` is the file at that path, else the page (`index.html`), whose router shows the screen the path
+    names (`/app/notes/Knowledge/SQLite.md`). A missing file under `/app/assets/` is `404`, never the page.
+  - No credential is needed: the files hold no vault data, and the page signs in before it reads anything.
+  - GET, and HEAD (the same answer without its body); `405` otherwise. A segment that is `.` or `..`, starts with `.`, or holds `/`, `\`, `:` or NUL
+    (encoded or not) is `404`, and so is anything that resolves outside the folder (a link or junction).
+  - `Content-Type` comes from a fixed table by extension (the Windows registry can map `.js` wrongly); unknown
+    types are `application/octet-stream`. Every file has `X-Content-Type-Options: nosniff` and
+    `Referrer-Policy: no-referrer`.
+  - **Caching:** files under `/app/assets/` (named by their content hash) are
+    `Cache-Control: public, max-age=31536000, immutable`; everything else, the page included, is `no-cache`.
+  - **The page** carries `X-Frame-Options: DENY` and a `Content-Security-Policy` that lets it load only what the
+    engine serves: `default-src 'self'`, scripts from the engine only, inline styles allowed, images from the
+    engine, `data:` and `blob:`, workers from the engine and `blob:`, no framing, no plugins.
+  - Without a build (no `index.html`), `/app/` is `404` saying so.
+  - **`?theme=<id>`** on a page address (Task 3d) shows that color preset for the visit: `synapse` (the default),
+    `grey-matter` or `brainbow`, any letter case; anything else is the default. The page reads it; the engine
+    ignores it, and nothing is saved (Settings › Appearance, Task 3l, will save a choice).
+- **Signing in from a browser** (Task 3a; `src/praetorium/sessions.py`):
+
+  | Method and path | Body | Returns |
+  |---|---|---|
+  | `POST /session` | `{token}` (at most 4 KB, else `413`; without a `Content-Length`, `400 usage`) | `201 {signed_in: true, expires}` and the cookie; `401` for a token that isn't valid |
+  | `GET /session` | | `{signed_in, expires}` for the request's cookie (`expires` is `null` when not signed in) |
+  | `DELETE /session` | | `{signed_in: false, expires: null}`; ends the cookie's session, if any, and clears the cookie |
+
+  - These three need no credential: they are how a browser gets one.
+  - **The cookie:** `praetorium_session_<port>`, named for the port the engine listens on: browsers keep cookies by
+    host, not port, so engines on one host (the hub's and a test engine, say) each keep their own sign-in. It has
+    `Path=/`, `HttpOnly`, `SameSite=Strict`, and `Max-Age` 30 days from sign-in (not renewed by use). It holds a
+    random session secret, never the token. Moving the engine to another port signs browsers out.
+  - **No `Secure` flag:** the engine serves plain HTTP on loopback and the tailnet, whose WireGuard tunnel encrypts
+    it. Over plain HTTP the browser also sends the cookie to **every other web service on the hub's host name**, on
+    any port: don't run services you don't trust on that name, since whoever reads their requests could replay the
+    secret. HTTPS (`Secure`, the `__Host-` prefix) is the real fix, and is in the Backlog.
+  - **What it opens:** `GET` requests (reads, `GET /events` and its stream, `/health`, `/sync`) without an
+    `Authorization` header. Writes (`/ops/*`), leases (`POST /leases`, renew, release) and `/mcp` answer `401` to
+    it: they need the bearer token. Requests it opens run as the reserved agent `hub` (no role or session),
+    whatever identity headers they carry: since its reads aren't logged, it mustn't let a token holder read as an
+    agent unseen.
+  - **Not logged:** what it reads leaves no event (`read`, `search`, `neighbors`, `backlinks`, and the `wait` of a
+    read that waits), so whoever watches from the hub never shows up as an agent reading (Task 3c). Changes are
+    logged as ever, an outside edit found meanwhile included; the sign-in can't make any itself
+    (`identity.observed`).
+  - **Origin:** a request the cookie opens, and `POST`/`DELETE /session`, are refused `403 forbidden` when they
+    carry an `Origin` that isn't the request's own `Host` (scheme aside), so pages that send an `Origin` can use or
+    change the sign-in only if the engine served them. Browsers send no `Origin` on a plain `GET` from an `<img>` or
+    `<script>`; when they send `Sec-Fetch-Site` (to HTTPS and loopback origins), a request the cookie opens is
+    refused `403 forbidden` unless it says `same-origin` or `none`. A host name is fine, the hub's tailnet name included: a page on another name that
+    resolves to the engine (DNS rebinding) gets no cookie from the browser, and signing in needs the token.
+  - **Sessions are stored** next to the token file, in a file named after it with `.sessions` added (`tokens.sessions`
+    by default; owner-only like it): one line per session with
+    the SHA-256 of its secret, the digest of the token it was signed in with, and its creation and expiry times.
+    An engine restart keeps browsers signed in. At most 64 sessions are kept; a new sign-in drops expired and
+    revoked ones first, then the oldest. Engines that share a token file share the sessions file. If a file at that
+    path isn't a sessions file, the engine leaves it alone, and a sign-in answers `500 internal` saying so.
+  - **Ending a session:** signing out ends it at once; so does revoking the token it was signed in with
+    (`praetoriumd token revoke`), with no restart. An event stream ends within about a second of its credential
+    going (a revoked token, or an ended or expired session), whether it was opened with the cookie or the token.
 - **Identity:**
   - `X-Praetorium-Agent`, `X-Praetorium-Role` and `X-Praetorium-Session` headers;
   - the CLI fills them from the environment;
   - requests without an agent are recorded as `guest`. Events, versions, leases and queue tickets carry the
     request's identity;
   - values are UTF-8 (the CLI sends them so). A value that isn't valid UTF-8 is taken as Latin-1;
-  - the agents `external` and `praetorium` (any letter case) are refused with `400`: outside changes and the
-    engine's git sync are recorded under them.
+  - the agents `external`, `praetorium` and `hub` (any letter case) are refused with `400`: outside changes and the
+    engine's git sync are recorded under the first two, and the browser sign-in's requests run as `hub`.
 - **Trust:** the bearer token is the trust boundary. Identity headers are self-asserted: any token holder can name
   any agent and session, and so act as that agent, see its lease tokens and renew or release its leases. Leases,
   the holder checks and attribution guard against mistakes between cooperating agents, not against a token holder
@@ -141,14 +205,14 @@ praetoriumd sync resume --vault PATH          # lift a halt after a conflict (se
   |---|---|---|
   | 400 | `usage` | a bad parameter, body or query (including JSON nested too deep to parse); a missing section or block |
   | 400 | `ambiguous` | the note reference matches several notes (`candidates` lists them) |
-  | 401 | `unauthorized` | no token, or one not in the token file |
-  | 403 | `forbidden` | `/mcp` only: an `Origin` header naming a page that isn't on this machine or the tailnet ([MCP](mcp.md)) |
-  | 404 | `not_found` | no such note, stored version or endpoint |
-  | 405 | `method_not_allowed` | the path exists for another method |
+  | 401 | `unauthorized` | no token, or one not in the token file; the sign-in cookie on a write, a lease or `/mcp`; a sign-in with a token that isn't valid |
+  | 403 | `forbidden` | `/mcp`: an `Origin` header naming a page that isn't on this machine or the tailnet ([MCP](mcp.md)); a request the sign-in cookie opens, or `POST`/`DELETE /session`, with an `Origin` that isn't the request's `Host` |
+  | 404 | `not_found` | no such note, stored version, endpoint or UI file (see the hub UI); a vault file `/files` doesn't serve, whatever the reason (see "Vault files") |
+  | 405 | `method_not_allowed` | the path exists for another method, or no path takes the method (`PUT`, `OPTIONS`, …; `HEAD` with the bearer token outside the UI's paths and `/files`: with the sign-in cookie it is `401`, as the cookie opens only reads) |
   | 408 | `request_timeout` | the body didn't arrive in time (see Limits); the connection is closed |
   | 409 | `refused` | a write refused by the schema, a hash that doesn't match (`if_match`), a lease request refused (bad TTL, over the cap, not the holder, lapsed), a name another note has (P2: `path`, `shared_with`, `links`: [{`note`, `line`, `target`, `dest`, `change`}], where `note` is the note the link is written in and `dest` the note it reaches now; `moved_from` when the note being moved already has the name; see [CLI](cli.md#shared-names)) |
   | 411 | `length_required` | a chunked body |
-  | 413 | `too_large` | a body over 1 MB |
+  | 413 | `too_large` | a body over 1 MB; a vault file over 25 MB (`/files`) |
   | 423 | `lease_held` | someone else holds a lease on the target, or queued first (`holders`, never their tokens; `queued`) |
   | 503 | `busy` | the engine is at its connection or stream limit, or the vault's write lock or database stayed busy; retry (`Retry-After`) |
   | 503 | `cancelled` | a wait was abandoned because the engine is stopping |
@@ -169,14 +233,63 @@ praetoriumd sync resume --vault PATH          # lift a halt after a conflict (se
 | `GET /notes/{note}` | `tier` (`summary`, `section`, `full`), `section`, `block`, `wait` (seconds) | the note slice as `prae read --json` gives it: `tier` (which read it was), `hash` (and `section_hash` for a section) and `lease`, someone else's lease on what was read, else `null` |
 | `GET /notes/{note}/neighbors` | `hops` (1–5), `in`, `out`, `limit` | `{note, neighbors: [...]}` |
 | `GET /notes/{note}/backlinks` | `unlinked` | `{note, linked: [...], unlinked: [...]}` |
-| `GET /graph` | `local` (a note), `hops` | `{nodes: [{path, id, title, type, status, tokens}], edges: [{src, dest, target, links}]}`; unresolved targets are nodes with `path: null` and `target`, and their edges have `dest: null`; `links` counts the links one edge stands for |
-| `GET /agents` | | `{agents: [{agent, role, session, state, kind, note, section, ts}]}`: agents seen in the last hour, newest first; `state` follows the presence rule in [events](events.md). Profiles (avatar, color, reports-to) come in Phase 4 |
+| `GET /graph` | `local` (a note), `hops` | `{nodes: [{path, id, title, type, status, tokens, updated, tags}], edges: [{src, dest, target, links}]}`; `updated` is the note's `updated` property (`null` if it has none) and `tags` its tags without `#` (frontmatter first, then inline); unresolved targets are nodes with `path: null` and `target`, and their edges have `dest: null`; `links` counts the links one edge stands for. The answer carries an `ETag` (a hash of its body); a request whose `If-None-Match` names it gets `304` with no body. It stays `Cache-Control: no-store`, so the browser keeps nothing on disk: the hub keeps its last answer in memory and revalidates it itself |
+| `GET /agents` | | `{agents: [{agent, role, session, state, kind, note, section, ts, profile, profile_by}], profiles: [{name, path, role, title, summary, status, active, color, avatar, avatar_version, reports_to}]}`: `agents` are the agents seen in the last hour, newest first, and `state` follows the presence rule in [events](events.md); `profiles` are every agent profile in the vault, seen lately or not (see "Agent profiles") |
 | `GET /versions/{note}` | `limit` | `{note, versions: [{seq, ts, op, hash, parent, agent, session, review, path}]}` |
 | `GET /versions/{note}/{hash}` | | `{note, hash, text}`: the note's text at that version |
 | `GET /leases` | `note` | `{leases: [...], waiting: [...]}`; a lease's `token` appears only for its holder |
-| `GET /health` | | `{version, pid, started, listening, waiting, git_sync}`: the engine itself. `listening` and `waiting` are URLs; `waiting` holds the listen addresses this machine doesn't have yet (see "Listening") |
+| `GET /health` | | `{version, vault, pid, started, listening, waiting, git_sync}`: the engine itself; `vault` is the vault folder's name (the UI's breadcrumb starts with it). `listening` and `waiting` are URLs; `waiting` holds the listen addresses this machine doesn't have yet (see "Listening") |
 | `GET /sync` | | `{enabled: false}` without `--git-sync`; else `{enabled: true, branch, remote, upstream, pull_every, commit_every, halted, last_commit, last_push, last}`: `halted` is `null` or the conflict sync is halted on (`files`, `remote`, `local`, `since`), and `last` holds the latest `outcome` and `ts` of each of `pull`, `commit` and `push` ([git sync](sync.md)) |
 | `GET /events` | `agent`, `note`, `kind`, `since` (ISO time), `limit` | `{events: [...]}`, newest first, each with its `seq`. With `Accept: text/event-stream`, a live stream instead, filtered by `agent` and `note`, resumable with `Last-Event-ID` (or `last_id=<seq>` in the query, for clients that can't set headers) or `since` (see [events](events.md), "Streaming") |
+
+### Agent profiles
+A profile is a note with `type: agent`, in any folder (usually `Agents/`; properties in
+[schema](schema.md#agent-profiles)).
+`GET /agents` gives each one checked, never as written:
+- `name` is the note's file name, and `path` its vault path;
+- `role`, `title`, `summary` and `status` are the text properties, or `null`;
+- `active` is `false` when `status` is set and isn't one of the schema's `active_statuses` (a retired profile kept
+  in an archive): it is still found by its name, but doesn't count for a role;
+- `color` is `#rgb` or `#rrggbb`, else `null`;
+- `avatar` is the vault path of the image the `avatar` property points at (a path or a `[[wikilink]]`, resolved as
+  Obsidian resolves links), and only one the engine serves (see "Vault files"); else `null`, and the UI shows an
+  initials badge;
+- `avatar_version` is that file's version tag (the `ETag` `/files` sends, unquoted), else `null`. The UI adds it to
+  the image's URL (`/files/<path>?v=<tag>`; `/files` ignores the query), so a picture replaced on disk is fetched
+  again. No event reports an image, so an open page asks `/agents` again once a minute;
+- `reports_to` is the name of the profile its link reaches, else `null`.
+
+A seen agent's `profile` names its profile, or is `null`, and `profile_by` says how it was found (`"name"`,
+`"role"` or `null`): the profile whose name is the agent's (any letter case, folded as JavaScript's `toLowerCase()`
+folds it, so `STRASSE` doesn't find `Straße`), else the one active profile whose `role` is the agent's role. When
+several active profiles share that role (two testers, say), a role alone can't tell which agent it is, and `profile`
+is `null`. A role match lends the profile to an agent of another name; the UI shows it with the profile's color and
+the agent's own initials, marked "matched by role". Two profiles with one name both appear, and an agent's name
+finds the one in the type's folder (`Agents/`), then the first by path.
+
+Each call reads the index and resolves every profile's links: cheap at a few dozen profiles, and the UI asks only
+after a change (debounced) and once a minute. Don't poll it in a tight loop.
+
+### Vault files
+`GET /files/<path>` (Task 3b) serves an image from the vault, for avatars and for images in notes. `<path>` is the
+vault path, each segment URL-encoded (`/files/Agents/avatars/finch.png`). The rules are in
+`src/praetorium/files.py`:
+- **Access:** the same as a read: the bearer token, or the sign-in cookie on a GET or HEAD from the engine's own
+  pages.
+- **Types:** png, jpg and jpeg, gif, webp, avif and svg, by extension, each with a fixed `Content-Type`.
+- **Paths:** every segment must be a plain name: not `.` or `..`, not hidden (starting with `.`, so never
+  `.praetorium/`, `.git/` or `.obsidian/`), and without `/`, `\`, `:` or NUL, encoded or not. No folder may be one of
+  the schema's `skip_dirs` (`Templates/`), in any letter case. The path must name a file inside the vault as it
+  resolves on disk, and the resolved path must pass the same rules, so a link, a junction or a Windows short name
+  can't lead out of the vault or into a hidden or skipped folder. Windows drops a trailing dot or space from a
+  name and answers to 8.3 short names (`TEMPLA~1`); both resolve to the real name, which is checked. A hard link is
+  the same file under a second name, so it is served under the name it has in the vault; making one needs write
+  access to the vault's disk, which already reads every file.
+- Anything else is `404`, whatever the reason; a file over 25 MB is `413`; methods other than GET and HEAD are `405`.
+- **Headers:** `ETag` (from the file's modification time and size; `If-None-Match` gets `304`),
+  `Cache-Control: private, no-cache`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
+  `Cross-Origin-Resource-Policy: same-origin`, and `Content-Security-Policy: default-src 'none'; style-src
+  'unsafe-inline'; sandbox` on every file, so an SVG opened on its own can't run its scripts in the hub's origin.
 
 ## Writing
 Writes that take `if_match` refuse with `409` when the note's hash differs, and every write returns the new `hash`.

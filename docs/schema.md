@@ -64,11 +64,32 @@ text). Notes written by hand before the engine existed may already break rules; 
 can't add new breaks. New notes (`create`, `draft`) must pass every rule.
 
 ## Default types
-| Type | Folders | Fixed headings |
+| Type | Folders | Fixed headings | Dated bullets |
+|---|---|---|---|
+| `moc` | vault root | none | no: its bullets are links |
+| `project` | `Projects` | Summary, Stack, Where things live, Decisions, Gotchas, Related | yes |
+| `digest` | `Projects/*` | none (named after the codebase's areas) | yes |
+| `knowledge` | `Knowledge` | Gotchas, How-to, Reference | yes |
+| `agent` | `Agents` | Summary, Responsibilities, Notes | no: a profile lists standing duties |
+| `report` | `Inbox` | Report, Reply | yes |
+
+## Agent profiles
+An agent's profile is a note with `type: agent`, usually `Agents/<Name>.md`. Its name is the name the agent runs under
+(`PRAETORIUM_AGENT`), so the hub can show who is acting. The body says what the agent does and links its loop
+template. Its bullets needn't be dated (`dated_bullets = false`): Responsibilities are standing duties, not events;
+date a bullet in Notes when it records a change ("2026-12-08: moved from `build` to `test`"). Profiles are read-only
+in the hub until Phase 4. Properties, all optional:
+
+| Property | Holds | Example |
 |---|---|---|
-| `moc` | vault root | none |
-| `project` | `Projects` | Summary, Stack, Where things live, Decisions, Gotchas, Related |
-| `digest` | `Projects/*` | none (named after the codebase's areas) |
-| `knowledge` | `Knowledge` | Gotchas, How-to, Reference |
-| `agent` | `Agents` | Summary, Responsibilities, Notes |
-| `report` | `Inbox` | Report, Reply |
+| `role` | the legion role (loop) it runs; several agents may share one | `vault` |
+| `title` | a human-readable title, shown instead of `role` | `Vault maintainer` |
+| `reports_to` | a link to the profile of the agent it reports to | `"[[Iris]]"` |
+| `color` | its identity color, `#rgb` or `#rrggbb` | `"#f5a623"` |
+| `avatar` | an image in the vault: a path or a link (png, jpg, gif, webp, avif or svg) | `Agents/avatars/finch.png` |
+| `summary` | what it does, in a sentence (the usual `summary`) | `Keeps engineering notes current.` |
+| `status` | the usual `status`; a profile whose status isn't active (one of `active_statuses`) is retired: still found by its name, but not by its role | `retired` |
+
+Writes don't check these values. `GET /agents` ([HTTP API](http-api.md#agent-profiles)) gives only checked ones:
+a color that isn't hex, an avatar that isn't a servable image, or a `reports_to` that reaches no profile is left
+out, and the hub shows an initials badge in a color derived from the name instead.

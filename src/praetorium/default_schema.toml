@@ -43,6 +43,7 @@ headings = ["Gotchas", "How-to", "Reference"]
 [types.agent]
 folders = ["Agents"]
 headings = ["Summary", "Responsibilities", "Notes"]
+dated_bullets = false  # a profile describes standing duties; date a history bullet by hand (owner, 2026-12-08)
 
 [types.report]
 folders = ["Inbox"]

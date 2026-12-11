@@ -1,0 +1,34 @@
+{
+  "about": "Profiles the fake engine serves at GET /agents (e2e/fake-engine.ts), for the recording's agents: scribe has one by name, with an avatar; keeper (role ops) by its role; scout has none. Made up.",
+  "profiles": [
+    {
+      "name": "Scribe",
+      "path": "Agents/Scribe.md",
+      "role": "dev",
+      "title": "Note taker",
+      "summary": "Writes up what the fleet learns.",
+      "status": "active",
+      "active": true,
+      "color": "#f0b440",
+      "avatar": "Agents/avatars/scribe.png",
+      "avatar_version": "1-2ae",
+      "reports_to": "Warden"
+    },
+    {
+      "name": "Warden",
+      "path": "Agents/Warden.md",
+      "role": "ops",
+      "title": "Fleet manager",
+      "summary": "Runs the fleet.",
+      "status": "active",
+      "active": true,
+      "color": "#7cc4f0",
+      "avatar": null,
+      "avatar_version": null,
+      "reports_to": null
+    }
+  ],
+  "files": {
+    "Agents/avatars/scribe.png": "avatars/scribe.png"
+  }
+}

@@ -7,10 +7,11 @@ environment there only.
 
 **Trust.** An identity is what the caller says it is: the environment in direct mode, headers over HTTP. The bearer
 token is the engine's trust boundary; leases and attribution guard against mistakes, not against a token holder who
-lies (docs/http-api.md, "Conventions"). Two names are refused: `external`, under which Praetorium records changes
-made outside it, and `praetorium`, under which the engine records its own git sync, so that no client can pass its
-actions off as those (`checked`). So is any value that isn't printable or is longer than `MAX_ID_LEN`, from every
-transport: a name holding a line break would otherwise add lines of its own to a commit message (audit 2e L4).
+lies (docs/http-api.md, "Conventions"). Three names are refused: `external`, under which Praetorium records changes
+made outside it, `praetorium`, under which the engine records its own git sync, and `hub`, which every request the
+hub's browser sign-in opens runs as, so that no client can pass its actions off as those (`checked`). So is any
+value that isn't printable or is longer than `MAX_ID_LEN`, from every transport: a name holding a line break would
+otherwise add lines of its own to a commit message (audit 2e L4).
 """
 
 from __future__ import annotations
@@ -25,10 +26,32 @@ from praetorium.errors import UsageError
 GUEST = "guest"
 RESERVED = "external"  # the agent outside changes are recorded under (history.OUTSIDE); no client may use it
 ENGINE = "praetorium"  # the agent the engine's git sync is recorded under (sync.py); no client may use it either
-RESERVED_AGENTS = (RESERVED, ENGINE)
+HUB = "hub"  # what the browser sign-in's requests run as, whatever headers they carry (audit 3c L1)
+RESERVED_AGENTS = (RESERVED, ENGINE, HUB)
 MAX_ID_LEN = 128  # characters in an agent, role or session
 
 _current: ContextVar[dict[str, str] | None] = ContextVar("praetorium_identity", default=None)
+
+# What someone watching from the hub does (its browser sign-in can only read): not logged, so they don't show up as an
+# agent reading, on the live graph or anywhere else (docs/http-api.md, "Signing in from a browser"). Changes are
+# always logged; that sign-in can't make any.
+OBSERVER_KINDS = frozenset({"read", "search", "neighbors", "backlinks", "wait"})
+_observing: ContextVar[bool] = ContextVar("praetorium_observing", default=False)
+
+
+def observing() -> bool:
+    """Whether this thread's request is someone watching from the hub (`observed`)."""
+    return _observing.get()
+
+
+@contextmanager
+def observed(on: bool = True) -> Iterator[None]:
+    """Run the block as someone watching, in this thread only: its `OBSERVER_KINDS` events aren't recorded."""
+    token = _observing.set(on)
+    try:
+        yield
+    finally:
+        _observing.reset(token)
 
 
 def identity() -> dict[str, str]:
@@ -59,8 +82,8 @@ def checked(who: dict[str, str]) -> dict[str, str]:
             )
     if who["agent"].casefold() in RESERVED_AGENTS:
         raise UsageError(
-            f"The agent name '{who['agent']}' is reserved for Praetorium's own records (changes made outside it, and "
-            "its git sync). Use another name."
+            f"The agent name '{who['agent']}' is reserved for Praetorium's own records (changes made outside it, its "
+            "git sync, and the hub's browser sign-in). Use another name."
         )
     return who
 

@@ -122,6 +122,13 @@ The next task starts in a new session unless the owner says otherwise.
 - A phase is built on its own branch, started from `develop` (`phase-2-engine`). At the phase gate, once the
   phase's done-when checks in `PLAN.md` pass and the owner approves, it merges into `develop` through a pull
   request. Then tell the owner what is ready to try on `develop` and how to try it.
+- Once that pull request is merged, archive the phase branch (owner decision 2026-12-06), with the owner's
+  go-ahead:
+  - check that nothing is lost: `git log origin/develop..origin/<branch>` prints nothing, and the local branch
+    matches `origin/<branch>`;
+  - tag its tip with an annotated tag, `archive/<branch>`, whose message names the phase and the pull request, and
+    push the tag;
+  - delete the branch locally and on GitHub. `git switch -c <branch> archive/<branch>` brings it back.
 - A release is a pull request from `develop` into `main`, opened only once the owner says they have tested it and
   it works. Tag the merge (`v<major>.<minor>.<patch>`). The owner approves every release, and Claude never targets
   `main` otherwise.

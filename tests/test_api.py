@@ -1,6 +1,8 @@
 """The shared operations layer (api.py) and per-request identity (identity.py), Task 2d increment 1."""
 
+import json
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -102,12 +104,36 @@ def test_write_lock_holder_is_the_request_identity(vault):
     assert holder["agent"] == "Wren" and holder["session"] == "s1"
 
 
-def test_presence_rule():
+PRESENCE_CASES = json.loads(
+    (Path(__file__).parent / "fixtures" / "presence" / "cases.json").read_text(encoding="utf-8")
+)
+
+
+@pytest.mark.parametrize("case", PRESENCE_CASES["cases"], ids=lambda c: f"{c['kind']}-{c['age']}")
+def test_presence_rule(case):
+    """The cases the UI's presence runs too (ui/src/presence.test.ts): one rule on both sides (Task 3a)."""
     from praetorium.api import presence
 
-    assert presence("append", {}, 5) == "editing"
-    assert presence("lease", {}, 5) == "editing"
-    assert presence("wait", {"scope": "x"}, 5) == "waiting"
-    assert presence("wait", {"outcome": "in"}, 5) == "reading"
-    assert presence("search", {}, 5) == "reading"
-    assert presence("append", {}, 25) == "idle"
+    assert presence(case["kind"], case["detail"], case["age"]) == case["state"]
+
+
+def test_presence_cases_cover_the_rule():
+    from praetorium.api import EDITING, PRESENCE_S
+
+    assert PRESENCE_CASES["window_s"] == PRESENCE_S
+    kinds = {c["kind"] for c in PRESENCE_CASES["cases"]}
+    assert kinds >= EDITING  # every kind that means editing has a case
+    assert {c["state"] for c in PRESENCE_CASES["cases"]} == {"reading", "editing", "waiting", "idle"}
+
+
+def test_graph_nodes_carry_updated_and_tags(vault):
+    """`/graph` gives each note its `updated` and tags, for the live graph's freshness tint and tag filter (Task 3c);
+    a note without `updated` gets None, and unresolved targets stay bare."""
+    (vault / "Loose.md").write_text("A note with no frontmatter, #inline-tag and [[Nowhere yet]].\n", encoding="utf-8")
+    with Api(vault) as api:
+        graph = api.graph()
+    nodes = {n["path"] or n["target"]: n for n in graph["nodes"]}
+    assert nodes["Knowledge/SQLite.md"]["updated"] == "2026-11-01"
+    assert nodes["Knowledge/SQLite.md"]["tags"][:2] == ["knowledge", "database"]
+    assert nodes["Loose.md"]["updated"] is None and nodes["Loose.md"]["tags"] == ["inline-tag"]
+    assert nodes["Nowhere yet"] == {"path": None, "target": "Nowhere yet"}

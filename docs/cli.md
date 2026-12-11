@@ -10,7 +10,7 @@ the legion can be written against them.
 |---|---|---|
 | `PRAETORIUM_VAULT` | Vault root, for direct mode and for reads when the engine is down | none; `--vault` overrides |
 | `PRAETORIUM_URL`, `PRAETORIUM_TOKEN` | Engine address (`http://127.0.0.1:7341`) and token. When `PRAETORIUM_URL` is set, the CLI talks to the engine (client mode) | unset: direct mode |
-| `PRAETORIUM_AGENT` | Profile name, e.g. `Finch`. `external` (changes made outside Praetorium) and `praetorium` (its git sync) are reserved and refused (exit 1). The agent, role and session must be printable (no line breaks), at most 128 characters each, else exit 1 | `guest` |
+| `PRAETORIUM_AGENT` | Profile name, e.g. `Finch`. `external` (changes made outside Praetorium), `praetorium` (its git sync) and `hub` (the hub's browser sign-in) are reserved and refused (exit 1). The agent, role and session must be printable (no line breaks), at most 128 characters each, else exit 1 | `guest` |
 | `PRAETORIUM_ROLE` | Legion role, e.g. `vault` | empty |
 | `PRAETORIUM_SESSION` | One run: task and iteration | empty |
 
@@ -166,7 +166,8 @@ event; Phase 4's review queue reads it.
   holding backticks, since a backtick anywhere in a command keeps the command inside the sandbox, with no
   network. Give the text or `--file`, not both (exit 1).
 - The bullet must:
-  - start with a date or task ID (`2026-11-24:` or `Task 033:`);
+  - start with a date or task ID (`2026-11-24:` or `Task 033:`), unless the note's type sets `dated_bullets = false`
+    (catalogs and agent profiles, [schema](schema.md#default-types));
   - be one line;
   - stay within the schema's word limit (a block ID isn't a word).
 - If the section is missing but is one of the note type's fixed headings, it is created in its schema position.

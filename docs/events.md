@@ -70,6 +70,9 @@ looked for and what it decided. The Logs screen shows them, and the retrieval ev
   such as direct-mode CLI runs.
 - **Limits** (in code): 16 streams at once, `503 busy` beyond that; a stream that falls 2000 events behind is
   closed, and its client catches up by reconnecting with `Last-Event-ID`. Streams end when the engine stops.
+- **Access:** the bearer token, or a browser's sign-in cookie ([HTTP API](http-api.md), "Signing in from a
+  browser"). A stream ends within about a second of its credential going: a revoked token, a signed-out or
+  expired session. Its client then gets `401` when it reconnects.
 
 ## Presence (UI rule)
 An agent's state comes from its latest event within the last 20 seconds:
@@ -78,4 +81,55 @@ An agent's state comes from its latest event within the last 20 seconds:
 - `reading` after any other kind;
 - idle once no event has arrived for 20 seconds.
 
-`GET /agents` applies this rule (`src/praetorium/api.py`, `presence`).
+`GET /agents` applies this rule (`src/praetorium/api.py`, `presence`). Reads made through a browser sign-in aren't
+logged at all ([HTTP API](http-api.md), "Signing in from a browser"), so the hub's own reads never count.
+
+## The live graph (UI rules)
+The hub's live graph (`ui/src/graph/`) reads the stream with these rules:
+- **Rings:** each note an agent is on, by the presence rule above, gets one ring in the strongest state of the agents
+  on it (`editing` over `waiting` over `reading`) and a count when there are several. The ring fades over a second
+  once the last of them goes idle (`presence.ts`). Each state differs by more than its color: reading is one solid
+  ring, editing a double one, waiting a dashed one with an hourglass. Praetorium's own names (`external`,
+  `praetorium`, `hub`) aren't agents at work: an outside edit, a git sync or the hub watching rings no note, walks no
+  link and isn't listed in the side panel.
+- **Walks:** an agent that reads or writes one note and then, within 20 seconds and in the same session, a note it
+  links to or that links to it (a `read`, a write or a `rename`; not a `lease`), has walked that link: it pulses
+  once, in the agent's color (`presence.ts`).
+- **Refresh:** a write (`append`, `supersede`, `set-props`, `create`, `draft`, `write`, `migration`), a `rename` or
+  an `external_change` asks for `GET /graph` again once the stream has been quiet for a second, and at most five
+  seconds after the first such event, so a burst of writes is one request. Never while a layout is running or
+  another request is out: the request waits for it. The answer is merged into the graph on screen; notes keep their
+  places (`refresh.ts`), and only notes and links that changed are written. A note's place is kept by its id, so a
+  rename keeps it (a note without an id is followed through the `rename` event's `renamed_from`), and so does the
+  reader's pick. A change counts as fetched only once its answer comes: a request that fails is tried again, after
+  the event stream's own waits (1, 2, 5, 10, then every 30 seconds), and so is a first load that fails. When the
+  stream comes back after a drop, the graph is asked for once more, since what changed meanwhile may have no event.
+- **Layout:** the first layout places every note when most have no place yet; the frame (graph units to screen)
+  follows the notes only while it runs. After that the frame is held, and new notes, however many, settle in a short
+  layout in which every other note is held still (`layout.ts`): a note added, moved or removed at the edge doesn't
+  rescale the rest of the picture. A new note with no placed neighbour starts on a ring just inside the placed notes'
+  extent.
+
+Presence (rings, counts, pulses and the labels of notes agents are on) is drawn over the graph, never into it, so
+agents at work cost the same however large the vault is.
+
+The side panel lists the agents at work by the same presence rule. Picking a note focuses the panel on it instead:
+the agents on it now (each with its state and the time of its latest event), its lease and queue and its summary
+(asked again whenever an event touches the note), and its links each way, each of which picks the note at its other
+end. The back button, Escape in the panel, or a click on the graph's background clears the pick. When the pick is
+made or cleared from the panel, focus moves with it: to the picked note's heading, and back to the agent that picked
+it. Open note's dialog keeps Tab inside it until it closes.
+
+The reader's display settings change what the graph shows, never what the stream says (`view.ts`). They are kept in
+the browser, per engine:
+- **Filters:** type, status, folder (and the folders below it), tag (and its child tags), links to notes not written
+  yet, and notes with no links. A hidden note's links are hidden with it, and so are its rings and pulses. The
+  agents list still names it. The picked note always shows.
+- **Color groups:** ordered queries; the first that matches colors a note. A query is space-separated terms, all of
+  which must match: `type:`, `status:`, `folder:`, `tag:` or `path:` followed by a value, or a bare word looked for in
+  the title and path. A leading `-` negates a term, and quotes keep spaces in a value.
+- **Local graph:** only the picked note and the notes within 1 to 3 links of it, following links out, links in, or
+  both (at least one: neither is taken as both). Links between its neighbours can be left out.
+- **Freshness:** a note whose `updated` date is more than 180 days old is tinted. A note with no date isn't judged,
+  nor is one whose date is in any shape but `YYYY-MM-DD` (alone, or followed by `T` or a space and a time), so every
+  browser tints the same notes.

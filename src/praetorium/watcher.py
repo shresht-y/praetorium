@@ -104,10 +104,15 @@ class Watcher:
     def catch_up(self) -> list[str]:
         """At start: report notes whose files no longer hold what Praetorium last knew of them (edited while the
         engine was down): their last stored version, last recorded outside change or move by a rename, whichever is
-        newest. Notes it has no record of can't be judged and are left alone."""
+        newest. Notes it has no record of can't be judged and are left alone.
+
+        The files are looked at first and the history read after, so the baseline the next poll compares with is
+        never newer than what was judged here: a note written and then edited outside in between (no record when the
+        history was read, or the look taken after it) would otherwise enter the baseline unreported. A write through
+        Praetorium in between is no outside change: `_record` checks the file again, under the vault lock."""
+        now = self._look()
         with History(self.vault) as history:
             known = history.known_contents()
-        now = self._look()
         recorded = self._record(sorted(p for p, hashes in known.items() if now.get(p) not in hashes))
         self._seen = now
         return recorded

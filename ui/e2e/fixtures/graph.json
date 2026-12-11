@@ -1,0 +1,178 @@
+{
+  "nodes": [
+    {
+      "path": "Home.md",
+      "id": null,
+      "title": "Home",
+      "type": "moc",
+      "status": "active",
+      "tokens": 151,
+      "updated": null,
+      "tags": []
+    },
+    {
+      "path": "Knowledge/Docker.md",
+      "id": null,
+      "title": "Docker",
+      "type": "knowledge",
+      "status": "active",
+      "tokens": 253,
+      "updated": "2026-11-15",
+      "tags": [
+        "knowledge",
+        "docker"
+      ]
+    },
+    {
+      "path": "Knowledge/Git.md",
+      "id": null,
+      "title": "Git",
+      "type": "knowledge",
+      "status": "active",
+      "tokens": 344,
+      "updated": "2026-11-18",
+      "tags": [
+        "knowledge",
+        "git"
+      ]
+    },
+    {
+      "path": "Knowledge/GitHub Actions.md",
+      "id": null,
+      "title": "GitHub Actions",
+      "type": "knowledge",
+      "status": "active",
+      "tokens": 268,
+      "updated": "2026-11-22",
+      "tags": [
+        "knowledge",
+        "ci"
+      ]
+    },
+    {
+      "path": "Knowledge/Old tricks.md",
+      "id": null,
+      "title": "Old tricks",
+      "type": "knowledge",
+      "status": "archived",
+      "tokens": 93,
+      "updated": "2026-09-01",
+      "tags": [
+        "knowledge"
+      ]
+    },
+    {
+      "path": "Knowledge/Python packaging.md",
+      "id": null,
+      "title": "Python packaging",
+      "type": "knowledge",
+      "status": "active",
+      "tokens": 308,
+      "updated": "2026-11-19",
+      "tags": [
+        "knowledge",
+        "python"
+      ]
+    },
+    {
+      "path": "Knowledge/SQLite.md",
+      "id": null,
+      "title": "SQLite",
+      "type": "knowledge",
+      "status": "active",
+      "tokens": 378,
+      "updated": "2026-11-20",
+      "tags": [
+        "knowledge",
+        "database"
+      ]
+    },
+    {
+      "path": "Knowledge/Windows.md",
+      "id": null,
+      "title": "Windows",
+      "type": "knowledge",
+      "status": "active",
+      "tokens": 318,
+      "updated": "2026-11-21",
+      "tags": [
+        "knowledge",
+        "windows"
+      ]
+    },
+    {
+      "path": "Projects/invoice-cli.md",
+      "id": null,
+      "title": "invoice-cli",
+      "type": "project",
+      "status": "active",
+      "tokens": 217,
+      "updated": "2026-11-16",
+      "tags": [
+        "project"
+      ]
+    },
+    {
+      "path": "Projects/weather-app.md",
+      "id": null,
+      "title": "weather-app",
+      "type": "project",
+      "status": "active",
+      "tokens": 283,
+      "updated": "2026-11-23",
+      "tags": [
+        "project"
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "src": "Home.md",
+      "dest": "Knowledge/SQLite.md",
+      "target": "SQLite",
+      "links": 1
+    },
+    {
+      "src": "Home.md",
+      "dest": "Knowledge/Git.md",
+      "target": "Git",
+      "links": 1
+    },
+    {
+      "src": "Home.md",
+      "dest": "Knowledge/Windows.md",
+      "target": "Windows",
+      "links": 1
+    },
+    {
+      "src": "Home.md",
+      "dest": "Knowledge/Python packaging.md",
+      "target": "Python packaging",
+      "links": 1
+    },
+    {
+      "src": "Home.md",
+      "dest": "Knowledge/Docker.md",
+      "target": "Docker",
+      "links": 1
+    },
+    {
+      "src": "Home.md",
+      "dest": "Knowledge/GitHub Actions.md",
+      "target": "GitHub Actions",
+      "links": 1
+    },
+    {
+      "src": "Home.md",
+      "dest": "Projects/weather-app.md",
+      "target": "weather-app",
+      "links": 1
+    },
+    {
+      "src": "Home.md",
+      "dest": "Projects/invoice-cli.md",
+      "target": "invoice-cli",
+      "links": 1
+    }
+  ]
+}
