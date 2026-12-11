@@ -577,3 +577,79 @@ test.describe("on a phone", () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
   });
 });
+
+test("a preset for one visit: ?theme= colors the page and the graph, anything else is Synapse (Task 3d)", async ({
+  page,
+  request,
+}) => {
+  expect((await request.post("/__fake/reset?play=0")).ok()).toBe(true);
+  await signIn(page, "/app/?theme=grey-matter");
+  const background = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  // the heading font the page loaded (the face, not just the name: a family with no face would "pass" fonts.check)
+  const headingFont = () =>
+    page.evaluate(async () => {
+      await document.fonts.ready;
+      const family = getComputedStyle(document.querySelector("h1") ?? document.body).fontFamily;
+      const loaded = [...document.fonts].filter((f) => f.status === "loaded").map((f) => f.family.replaceAll('"', ""));
+      return { family, loaded };
+    });
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "grey-matter");
+  expect(await background()).toBe("rgb(21, 16, 16)"); // Grey Matter's ground, #151010
+  await expect.poll(headingFont).toMatchObject({ family: '"Fraunces Variable", serif' });
+  expect((await headingFont()).loaded).toContain("Fraunces Variable");
+  // audit 3d L5: the extended-Latin part is fetched only for a letter in its range, such as the ł of a note title
+  const frauncesParts = () =>
+    page.evaluate(() =>
+      [...document.fonts]
+        .filter((f) => f.family.replaceAll('"', "") === "Fraunces Variable" && f.status === "loaded")
+        .map((f) => (f.unicodeRange.toUpperCase().includes("U+100-2BA") ? "latin-ext" : "latin")),
+    );
+  expect(await frauncesParts()).toEqual(["latin"]);
+  await page.evaluate(() => document.fonts.load('600 1em "Fraunces Variable"', "Wrocław"));
+  expect((await frauncesParts()).sort()).toEqual(["latin", "latin-ext"]);
+
+  // the graph's renderer read the preset's tokens at start: a reading ring is drawn in Grey Matter's reading color
+  const graph = page.locator("section.graph");
+  await expect(graph).toHaveAttribute("data-layout", "settled", {
+    timeout: 10_000,
+  });
+  const overlay = graph.locator("canvas.graph-presence");
+  const sent = {
+    agent: "scout",
+    role: "dev",
+    session: "scout-1",
+    kind: "read",
+    note: "Knowledge/SQLite.md",
+    detail: {},
+  };
+  expect((await request.post("/__fake/event", { data: sent })).ok()).toBe(true);
+  await expect.poll(() => overlay.getAttribute("data-rings")).toBe("Knowledge/SQLite.md:reading:1");
+  const drawnIn = (rgb: readonly number[]) =>
+    overlay.evaluate((canvas: HTMLCanvasElement, want) => {
+      const at = (canvas.dataset.points ?? "").split("@")[1]?.split(",").map(Number) ?? [];
+      const [x = 0, y = 0] = at;
+      const ratio = canvas.width / canvas.getBoundingClientRect().width;
+      const box = Math.round(24 * ratio);
+      const ctx = canvas.getContext("2d");
+      if (ctx === null) return false;
+      const pixels = ctx.getImageData(Math.round(x * ratio) - box, Math.round(y * ratio) - box, 2 * box, 2 * box).data;
+      for (let i = 0; i < pixels.length; i += 4) {
+        const close = want.every((v, c) => Math.abs((pixels[i + c] ?? 0) - v) <= 12);
+        if (close && (pixels[i + 3] ?? 0) > 200) return true;
+      }
+      return false;
+    }, rgb);
+  await expect.poll(() => drawnIn([143, 211, 194])).toBe(true); // #8fd3c2
+  expect(await drawnIn([95, 184, 255])).toBe(false); // not Synapse's #5fb8ff
+
+  // an unknown name is the default, and the default sets nothing over the stylesheet
+  await page.goto("/app/?theme=nope");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "synapse");
+  expect(await background()).toBe("rgb(8, 12, 19)"); // #080c13
+  expect(await page.evaluate(() => document.documentElement.style.length)).toBe(0);
+  await expect(page.getByRole("img", { name: "Praetorium" })).toBeVisible(); // the neuron mark, in the rail
+  const synapse = await headingFont();
+  expect(synapse.family).toBe('"Space Grotesk Variable", sans-serif');
+  expect(synapse.loaded).toContain("Space Grotesk Variable");
+  expect(synapse.loaded).not.toContain("Fraunces Variable"); // only the font in use is fetched
+});

@@ -29,6 +29,12 @@ p {
   margin: 0;
 }
 
+/* titles in the preset's heading font; small labels (h3, .panel-title) stay in the UI font */
+h1,
+h2 {
+  font-family: var(--font-display);
+}
+
 a {
   color: var(--color-link);
 }

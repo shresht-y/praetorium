@@ -248,10 +248,15 @@ bypass the locks, presence and schema checks and turn every concurrent edit into
 - **The installable app (later, settled 2026-12-01):** a Tauri app with an installer, for the machine that becomes
   the hub (a server or a spare laptop). On first run it shows a setup wizard; after that, the same window is the hub
   UI. See "Owner decisions".
-- **Look:** the concept art in `docs/design/concept/` (six screens): a dark theme with a purple accent, monospace
-  for times, paths and roles, a breadcrumb bar that starts with the vault's name, and an avatar for every agent.
-  It is illustrative: written behaviour here, in the specs and in the issues wins over it. Dark comes first, with
-  colors as design tokens; a light theme is a later task.
+- **Look:** the concept art in `docs/design/concept/` (six screens) sets the layout: monospace for times, paths and
+  roles, a breadcrumb bar that starts with the vault's name, and an avatar for every agent. It is illustrative:
+  written behaviour here, in the specs and in the issues wins over it. Its colors don't apply (owner decision
+  2026-12-09): the UI is dark, in the Synapse palette (ink-navy ground, ion-teal accent), with Grey Matter and
+  Brainbow as further presets. Each preset is a few seed colors and a heading font, every other token is derived
+  from them, and readability checks are enforced in code (Task 3d, `ui/src/theme/`). The mark is a neuron. A light
+  theme (issue #32) needs more than a preset: the derivation assumes a dark ground (dark letters on the accent and
+  badges, the lightness of groups, badges and status colors, a rail darker than the ground, `color-scheme: dark`,
+  the graph's label shadow), so it must first learn the ground's polarity.
 - **Screens**, matching the concept art's left rail:
 
 | Screen | Contents |
@@ -415,9 +420,11 @@ run alongside Phases 3–5, once Phase 2 is done.
        `/agents` gives them with checked values; `/files` serves vault images (avatars, images in notes) behind an
        allowlist and a re-check of the resolved path; avatars or initials badges on the activity and agents screens,
        refreshed live; profiles take plain bullets.
-     - **3c, the live graph with presence** (issue #26).
-     - **3d, the Synapse palette, presets, type and mark** (issue #43; added 2026-12-09, owner decision): presets as
-       five seed colors with derived tokens, readability checks enforced in code, a display font and a neuron mark.
+     - **3c, the live graph with presence** (issue #26, built 2026-12-10).
+     - **3d, the Synapse palette, presets, type and mark** (issue #43; added 2026-12-09, owner decision; built
+       2026-12-10): presets as six seed colors (ground, text, accent and the three presence colors) and a heading
+       font, with every color token derived from them (`ui/src/theme/`) and 107 readability checks enforced in code;
+       Synapse, Grey Matter and Brainbow, picked for a visit with `?theme=`; a neuron mark and favicon.
      - **3e, notes: the folder tree, the reading view and the quick switcher** (issue #27).
      - **3f, the search screen and the recall inspector** (issue #28).
      - **3g, agents, the activity log and the command palette** (issue #29).

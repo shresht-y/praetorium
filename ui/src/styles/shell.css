@@ -34,6 +34,11 @@
   color: var(--color-text);
 }
 
+/* the mark's cell body (components/Mark.tsx) */
+.mark-soma {
+  fill: var(--color-accent);
+}
+
 .rail ul,
 .tabbar ul {
   display: flex;
@@ -258,6 +263,7 @@
   margin-bottom: var(--space-2);
   color: var(--color-text-muted);
   font-size: var(--text-sm);
+  font-family: var(--font-sans); /* a label, not a title (base.css) */
   font-weight: var(--weight-medium);
 }
 
@@ -447,6 +453,11 @@
   --dv-edge-dock-indicator-color: var(--color-accent);
   --dv-drag-over-background-color: var(--color-bg-selected);
   --dv-icon-hover-background-color: var(--color-bg-hover);
+  /* the rest of dockview's own colors, so none stays its default under another preset (audit 3d L6); its tab-group
+     colors are for a feature the hub doesn't use */
+  --dv-tabs-container-scrollbar-color: var(--color-border-strong);
+  --dv-floating-border: 1px solid var(--color-border-strong);
+  --dv-floating-box-shadow: 0 8px 32px var(--color-scrim);
   font-family: var(--font-sans);
 }
 
@@ -480,7 +491,7 @@
 }
 
 .signin-logo {
-  color: var(--color-accent);
+  color: var(--color-text);
 }
 
 .signin-card h1 {

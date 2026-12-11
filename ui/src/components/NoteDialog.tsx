@@ -1,5 +1,5 @@
 // "Open note" on the live graph (Task 3c): the note's summary tier (its props, summary and outline) in a dialog over
-// the graph, until the reading view (Task 3d) shows the note itself. Reading it here isn't logged: the hub watches.
+// the graph, until the reading view (Task 3e) shows the note itself. Reading it here isn't logged: the hub watches.
 import { X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api, type NoteSummary, SignedOut } from "../api.ts";

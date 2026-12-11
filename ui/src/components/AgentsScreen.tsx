@@ -4,7 +4,7 @@ import { Avatar } from "./Avatar.tsx";
 
 /** The agents screen, as far as Task 3b goes: every profile in the vault (avatar, name, title, what it does), and
  * the agents seen in the last hour that have none, as badges. The profile page, each agent's activity, lease and
- * sessions come in Task 3f; editing in Phase 4. */
+ * sessions come in Task 3g; editing in Phase 4. */
 export function AgentsScreen() {
   const { profiles, profileOf } = useProfiles();
   const unprofiled = usePresence().filter((agent) => profileOf(agent.agent, agent.role) === null);
@@ -16,7 +16,7 @@ export function AgentsScreen() {
       </h1>
       <p className="screen-note">
         Profiles are the vault's notes with <code>type: agent</code>, usually in <code>Agents/</code>. Profile pages
-        come in Task 3f.
+        come in Task 3g.
       </p>
       <section aria-labelledby="agent-profiles" className="panel">
         <h2 id="agent-profiles" className="panel-title">

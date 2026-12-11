@@ -15,11 +15,11 @@ export interface Screen {
 
 export const SCREENS: readonly Screen[] = [
   { id: "graph", title: "Live graph", short: "Graph", icon: Share2, builtIn: "Task 3c", available: true },
-  { id: "search", title: "Search", short: "Search", icon: Search, builtIn: "Task 3e", available: true },
-  { id: "notes", title: "Notes", short: "Notes", icon: FileText, builtIn: "Task 3d", available: true },
-  { id: "agents", title: "Agents", short: "Agents", icon: Users, builtIn: "Tasks 3b and 3f", available: true },
+  { id: "search", title: "Search", short: "Search", icon: Search, builtIn: "Task 3f", available: true },
+  { id: "notes", title: "Notes", short: "Notes", icon: FileText, builtIn: "Task 3e", available: true },
+  { id: "agents", title: "Agents", short: "Agents", icon: Users, builtIn: "Tasks 3b and 3g", available: true },
   { id: "inbox", title: "Inbox", short: "Inbox", icon: Inbox, builtIn: "Phase 4", available: false },
-  { id: "activity", title: "Activity log", short: "Activity", icon: Activity, builtIn: "Task 3f", available: true },
+  { id: "activity", title: "Activity log", short: "Activity", icon: Activity, builtIn: "Task 3g", available: true },
 ];
 
 export const DEFAULT_SCREEN: ScreenId = "graph";

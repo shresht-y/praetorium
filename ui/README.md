@@ -14,7 +14,16 @@ npm run check             # lint, types, unit tests, build, licence and size che
 npm run e2e               # the browser tests alone, against the last build
 npm run dev               # hot reload at http://localhost:5173/app/, API calls proxied to PRAETORIUM_URL
                           # (default http://127.0.0.1:7341)
+npm run tokens            # after changing a preset's seeds or the derivation (src/theme/): rewrites the derived
+                          # colors in src/styles/tokens.css, which a test keeps equal to the derivation
 ```
+
+- **Themes** (Task 3d, `src/theme/`): a preset is six seed colors and a heading font; every color token is derived
+  from them and must pass the readability checks (`readability.ts`), which the tests run on every preset.
+  `tokens.css` holds the default, Synapse. Until Settings › Appearance (Task 3l) saves a choice, another preset is
+  picked for one visit with `?theme=<id>` on the page address: `synapse`, `grey-matter` or `brainbow`, in any
+  letter case; anything else is Synapse. It isn't saved: moving to another screen keeps the preset on the page
+  but drops `?theme=` from the address, so a reload after that shows Synapse.
 
 - **Node** 22.18 or later (the check scripts are TypeScript run by Node itself).
 - **TypeScript** stays on 6.0 until typescript-eslint supports 7.

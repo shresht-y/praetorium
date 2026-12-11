@@ -142,6 +142,9 @@ praetoriumd sync resume --vault PATH          # lift a halt after a conflict (se
     engine serves: `default-src 'self'`, scripts from the engine only, inline styles allowed, images from the
     engine, `data:` and `blob:`, workers from the engine and `blob:`, no framing, no plugins.
   - Without a build (no `index.html`), `/app/` is `404` saying so.
+  - **`?theme=<id>`** on a page address (Task 3d) shows that color preset for the visit: `synapse` (the default),
+    `grey-matter` or `brainbow`, any letter case; anything else is the default. The page reads it; the engine
+    ignores it, and nothing is saved (Settings › Appearance, Task 3l, will save a choice).
 - **Signing in from a browser** (Task 3a; `src/praetorium/sessions.py`):
 
   | Method and path | Body | Returns |

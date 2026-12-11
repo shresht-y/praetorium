@@ -1,6 +1,8 @@
-/* Design tokens: the dark theme from the concept art (docs/design/concept/). Every color, size and font the UI
-   uses comes from here, so a light theme (issue #32) is a second set of these values, nothing more.
-   A test (tokens.test.ts) checks that every var(--…) used in the styles is defined in this file. */
+/* Design tokens. Every color, size and font the UI uses comes from here. The colors are the default preset's,
+   Synapse, derived from a few seed colors (ui/src/theme, Task 3d); another preset sets the same tokens to its own
+   values. The derivation assumes a dark ground, so a light theme (issue #32) needs it to learn the ground's polarity
+   first (PLAN.md, "UI design"). Tests (units.test.ts) check that every var(--…) the
+   styles use is defined here, and that the derived block matches what ui/src/theme gives for Synapse. */
 
 @font-face {
   font-family: "Inter Variable";
@@ -19,74 +21,144 @@
     format("woff2-variations");
 }
 
+/* heading fonts, one per preset (ui/src/theme/presets.ts DISPLAY_FONTS): a browser fetches only the one in use */
+
+/* heading fonts: each in two parts, Latin and extended Latin, so a note title with ł, ő or ș stays in one face; the
+   browser fetches a part only when a letter in its range is on screen (audit 3d L5) */
+@font-face {
+  font-family: "Space Grotesk Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 300 700;
+  src: url("@fontsource-variable/space-grotesk/files/space-grotesk-latin-wght-normal.woff2") format("woff2-variations");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F,
+    U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "Space Grotesk Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 300 700;
+  src: url("@fontsource-variable/space-grotesk/files/space-grotesk-latin-ext-wght-normal.woff2") format("woff2-variations");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF,
+    U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: "Fraunces Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("@fontsource-variable/fraunces/files/fraunces-latin-wght-normal.woff2") format("woff2-variations");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F,
+    U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "Fraunces Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("@fontsource-variable/fraunces/files/fraunces-latin-ext-wght-normal.woff2") format("woff2-variations");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF,
+    U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: "IBM Plex Sans Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 700;
+  src: url("@fontsource-variable/ibm-plex-sans/files/ibm-plex-sans-latin-wght-normal.woff2") format("woff2-variations");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F,
+    U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "IBM Plex Sans Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 700;
+  src: url("@fontsource-variable/ibm-plex-sans/files/ibm-plex-sans-latin-ext-wght-normal.woff2") format("woff2-variations");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF,
+    U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
 :root {
   color-scheme: dark;
 
+  /* derived colors: written by `npm run tokens` from ui/src/theme (presets.ts, derive.ts); don't edit by hand */
+
   /* surfaces, darkest first */
-  --color-bg-rail: #0c0b0e;
-  --color-bg: #121115;
-  --color-bg-raised: #19181d;
-  --color-bg-hover: #222027;
-  --color-bg-selected: #2b2637;
+  --color-bg-rail: #04060c;
+  --color-bg: #080c13;
+  --color-bg-raised: #0f131a;
+  --color-bg-hover: #171c23;
+  --color-bg-selected: #142a2c;
 
   /* lines */
-  --color-border: #2a2830;
-  --color-border-strong: #3d3a46;
+  --color-border: #1f242b;
+  --color-border-strong: #30363d;
 
   /* text */
-  --color-text: #ece9f2;
-  --color-text-muted: #a29eae;
-  --color-text-faint: #6f6b79;
+  --color-text: #e6f1f5;
+  --color-text-muted: #9ba4a9;
+  --color-text-faint: #656c73;
 
-  /* the purple accent: the active rail item, primary buttons, links, the current crumb */
-  --color-accent: #b9a3f5;
-  --color-accent-hover: #c9b8f8;
-  --color-on-accent: #17131f;
-  --color-link: #c4a8ff;
-  --color-focus: #d4c4ff;
+  /* the accent: the active rail item, primary buttons, links, the current crumb */
+  --color-accent: #3ee0c3;
+  --color-accent-hover: #55f1d3;
+  --color-on-accent: #0d1219;
+  --color-link: #79e5cf;
+  --color-focus: #9be9d9;
 
   /* presence (docs/events.md, "Presence"): the graph's rings, agents' states */
-  --color-reading: #8fd6a8;
-  --color-editing: #f0b440;
-  --color-waiting: #b9a3f5;
-  --color-idle: #6f6b79;
+  --color-reading: #5fb8ff;
+  --color-editing: #ff6b8b;
+  --color-waiting: #f2b84b;
+  --color-idle: #656c73;
 
-  /* the live graph (Task 3c): sigma draws in WebGL, so the renderer reads these at start (graph/renderer.ts) */
-  --color-graph-node: #6c6875;
-  --color-graph-unresolved: #3f3c47;
-  --color-graph-edge: #34313b;
-  --color-graph-label: #a29eae;
-  --color-graph-label-hub: #ece9f2;
-  --color-graph-backdrop: #222027;
-  /* a note not updated in 180 days is moved this way (graph/view.ts STALE_DAYS) */
-  --color-graph-stale: #8a6f4e;
-  /* color groups (graph/view.ts): ordered queries, the first match colors a note. Kept apart from the presence
-     colors above, so a group never reads as a state */
-  --color-group-1: #7aa7f7;
-  --color-group-2: #ef8fc4;
-  --color-group-3: #62c7d6;
-  --color-group-4: #f2846f;
-  --color-group-5: #c4d36b;
-  --color-group-6: #d9b38c;
-  --color-scrim: rgba(0, 0, 0, 0.55); /* under a dialog */
+  /* the live graph: sigma draws in WebGL, so the renderer reads these at start (graph/renderer.ts). Stale: a note
+     not updated in 180 days is moved toward it (graph/view.ts STALE_DAYS). Groups: ordered queries, the first match
+     colors a note (graph/view.ts) */
+  --color-graph-node: #60686f;
+  --color-graph-unresolved: #343a41;
+  --color-graph-edge: #2c3239;
+  --color-graph-label: #9ba4a9;
+  --color-graph-label-hub: #e6f1f5;
+  --color-graph-backdrop: #171c23;
+  --color-graph-stale: #86714e;
+  --color-group-1: #c77b67;
+  --color-group-2: #a49245;
+  --color-group-3: #5ba578;
+  --color-group-4: #38a1b9;
+  --color-group-5: #818dcf;
+  --color-group-6: #b97aaa;
 
-  /* agents without a profile color: initials badges, one of these by name (profiles.ts, badgeColor), dark letters */
-  --color-badge-0: #f0b440;
-  --color-badge-1: #8fd6a8;
-  --color-badge-2: #7cc4f0;
-  --color-badge-3: #f08fb4;
-  --color-badge-4: #b9a3f5;
-  --color-badge-5: #f09a6c;
-  --color-badge-6: #6fd3cf;
-  --color-badge-7: #d4d47a;
+  /* under a dialog */
+  --color-scrim: rgba(4, 6, 12, 0.6);
+
+  /* agents without a profile color: initials badges, one by name (profiles.ts badgeColor), dark letters */
+  --color-badge-0: #e39287;
+  --color-badge-1: #d89d66;
+  --color-badge-2: #bbac5e;
+  --color-badge-3: #91b978;
+  --color-badge-4: #64bfa0;
+  --color-badge-5: #50bdc8;
+  --color-badge-6: #c597d5;
+  --color-badge-7: #dc90b1;
 
   /* status */
-  --color-ok: #8fd6a8;
-  --color-warn: #f0b440;
-  --color-error: #f07a7a;
+  --color-ok: #75d78d;
+  --color-warn: #f7bc50;
+  --color-error: #f97770;
+  /* end of derived colors */
 
   /* type */
   --font-sans: "Inter Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+  /* headings: the preset's heading font (derive.ts displayFont; another preset sets its own, apply.ts) */
+  --font-display: "Space Grotesk Variable", sans-serif;
   --font-mono: "JetBrains Mono Variable", "Cascadia Mono", ui-monospace, "SF Mono", Menlo, monospace;
   --text-xs: 12px;
   --text-sm: 13px;

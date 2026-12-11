@@ -1,6 +1,6 @@
-import { Layers } from "lucide-react";
 import { type SyntheticEvent, useState } from "react";
 import { api, EngineError, SignedOut } from "../api.ts";
+import { Mark } from "./Mark.tsx";
 
 /** Give the engine's token once; the engine answers with a cookie good for reads (docs/http-api.md). */
 export function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
@@ -32,7 +32,7 @@ export function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
   return (
     <main className="signin">
       <form className="signin-card" onSubmit={(event) => void submit(event)}>
-        <Layers className="signin-logo" size={36} aria-hidden="true" />
+        <Mark className="signin-logo" size={36} />
         <h1>Praetorium</h1>
         <p className="signin-lead">Sign in with the engine's token. This browser stays signed in for 30 days.</p>
         <label className="signin-label" htmlFor="token">

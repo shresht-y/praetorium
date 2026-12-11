@@ -1,5 +1,5 @@
-import { Layers } from "lucide-react";
 import { SCREENS, type ScreenId } from "../screens.ts";
+import { Mark } from "./Mark.tsx";
 
 /** The left rail (desktop) or the bottom tab bar (phone): one button per screen, the current one marked. */
 export function Rail({
@@ -13,7 +13,7 @@ export function Rail({
 }) {
   return (
     <nav className={variant} aria-label="Screens">
-      {variant === "rail" && <Layers className="rail-logo" size={28} aria-label="Praetorium" role="img" />}
+      {variant === "rail" && <Mark className="rail-logo" size={28} label="Praetorium" />}
       <ul>
         {SCREENS.map(({ id, title, short, icon: Icon, builtIn, available }) => {
           const label = available ? title : `${title} (${builtIn})`;

@@ -40,7 +40,7 @@ function FeedRow({ event, match }: { event: VaultEvent; match: Match<AgentProfil
 }
 
 /** The activity screen, as far as Task 3b goes: who is doing what now, with their avatars, and the live feed. The
- * full log, with its filters, is Task 3f. */
+ * full log, with its filters, is Task 3g. */
 export function ActivityScreen() {
   const { events } = useEvents();
   const agents = usePresence();
