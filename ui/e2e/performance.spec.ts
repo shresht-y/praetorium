@@ -12,7 +12,10 @@ export const NOTES = 5_000;
 export const LINKS = 20_000;
 export const FIRST_DRAW_MS = 3_000;
 export const FRAME_MS = 50;
-export const MAIN_THREAD_MS = 50; // per step of a changed answer: build, merge, the top-up's copy
+// per step of a changed answer: build, merge, the top-up's copy. 50 ms on a desktop; CI's shared runners do the same
+// work 2-3 times slower (64-96 ms to build the model, 2026-12-10), so there it is 150 ms. That only catches a step
+// gone badly wrong: src/graph/cost.test.ts holds each step to the same standard on any machine
+export const MAIN_THREAD_MS = process.env.CI ? 150 : 50;
 const RATE = 50; // events a second
 const SECONDS = 6;
 

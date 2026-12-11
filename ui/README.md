@@ -49,5 +49,8 @@ npm run tokens            # after changing a preset's seeds or the derivation (s
   without redrawing sigma, and the graph refetches that come back unchanged (a `304`: `/graph` carries an `ETag`).
   Then a note arrives each second while the agents keep at it: the main thread's work for each changed answer
   (building the new model, merging it in, copying the graph for the top-up; each timed with `performance.measure`,
-  `src/graph/timing.ts`) must stay under 50 ms. Frames there aren't held to a budget, since a change to the graph
-  redraws sigma: measure those by hand on a GPU (Chromium with `--use-angle=d3d11 --enable-gpu` on Windows).
+  `src/graph/timing.ts`) must stay under 50 ms, or 150 ms on CI, whose shared runners do the same work 2-3 times
+  slower. To hold the code to one standard there too, `src/graph/cost.test.ts` times each of those steps against a
+  plain graphology build of the same graph on the same machine, and fails a step that takes more than its multiple
+  of it (`COST_LIMIT`). Frames there aren't held to a budget, since a change to the graph redraws sigma: measure those
+  by hand on a GPU (Chromium with `--use-angle=d3d11 --enable-gpu` on Windows).
