@@ -18,7 +18,7 @@ const SEEDED = new Set([
   "--color-editing",
   "--color-waiting",
 ]);
-const CHECKS = 107; // every check, by name (readability.ts); pinned so a loop can't quietly stop adding them
+const CHECKS = 122; // every check, by name (readability.ts); pinned so a loop can't quietly stop adding them
 const SWEEP = 150; // custom themes the M4 test derives (about 70 ms each)
 
 describe("color math", () => {
@@ -198,6 +198,10 @@ describe("deriving a theme", () => {
     const authored = (c: Check, all: readonly Check[]) =>
       (SEEDED.has(c.foreground) && SEEDED.has(c.background)) ||
       c.what === "text on the accent" ||
+      // the accent as code keywords (Task 3e) on the code block's darker surface fails only where it fails on the ground
+      (c.foreground === "--color-accent" &&
+        c.background === "--color-bg-rail" &&
+        all.some((o) => o.what === "the accent as text on the ground")) ||
       (c.background === "--color-bg-selected" &&
         all.some((o) => o.background === "--color-bg" && SEEDED.has(o.foreground)));
     for (let i = 0; i < SWEEP; i += 1) {

@@ -189,7 +189,7 @@ test("the live graph shows presence: rings in each state, the legend's counts, a
   expect(await overlay.getAttribute("data-pulses")).toBe(""); // the pulse played once
 });
 
-test("the live graph's side panel: agents at work, a picked note's lease and queue, Open note, and the list", async ({
+test("the live graph's side panel: agents at work, a picked note's lease and queue, the list, and Open note", async ({
   page,
   request,
 }) => {
@@ -249,14 +249,6 @@ test("the live graph's side panel: agents at work, a picked note's lease and que
   await expect(lease).toContainText("scribe");
   await expect(lease).toContainText("1 waiting");
 
-  // a double click opens it: the summary tier, as the engine answers it for this note
-  await canvas.dblclick({ position: git });
-  const dialog = page.getByRole("dialog", { name: "Git" });
-  await expect(dialog).toContainText("Git lessons: line endings, merges, large files");
-  await expect(dialog.getByRole("listitem").filter({ hasText: "Gotchas" })).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(dialog).toBeHidden();
-  await expect(canvas).toHaveAttribute("data-selected", "Knowledge/Git.md"); // Escape closed the dialog only
 
   // scribe lets go and keeper is in: the panel asks again
   await play("scribe", "release", "Knowledge/Git.md", {
@@ -280,6 +272,199 @@ test("the live graph's side panel: agents at work, a picked note's lease and que
   await expect(panel.getByRole("heading", { name: "SQLite" })).toBeVisible();
   await graph.getByRole("button", { name: "Graph" }).click();
   await expect(canvas).toHaveAttribute("data-selected", "Knowledge/SQLite.md");
+
+  // Open note opens it in the Notes screen's reading view (Task 3e), the note as the engine reads it (a double click
+  // on the graph does the same: GraphScreen.test.tsx; here the camera is still gliding to the picked note)
+  await panel.getByRole("button", { name: "Open note" }).click();
+  await expect(page).toHaveURL(/\/app\/notes\/Knowledge\/SQLite\.md$/);
+  const reader = page.getByRole("article", { name: "SQLite" });
+  await expect(reader).toContainText('SQLite "database is locked" when two processes write at once');
+  const tree = page.getByRole("list", { name: "Vault folders" });
+  await expect(tree.getByRole("button", { name: "SQLite", exact: true })).toHaveAttribute("aria-current", "page");
+  await expect(page.getByRole("navigation", { name: "Breadcrumb" })).toContainText("NotesKnowledgeSQLite");
+});
+
+test("Task 3e: the Notes screen opens a note by its URL, from the tree, and keeps it through a reload and Back", async ({
+  page,
+  request,
+}) => {
+  expect((await request.post("/__fake/reset?play=0")).ok()).toBe(true);
+  await signIn(page, "/app/notes/Knowledge/Git.md");
+  const reader = page.getByRole("article", { name: "Git" });
+  await expect(reader).toContainText("Gotchas");
+  const mode = reader.getByRole("group", { name: "Mode" });
+  await expect(mode.getByRole("button", { name: "Edit" })).toBeDisabled();
+  const tree = page.getByRole("list", { name: "Vault folders" });
+  await expect(tree.getByRole("button", { name: "Git", exact: true })).toHaveAttribute("aria-current", "page");
+  await expect(tree.getByRole("button", { name: "Projects" })).toHaveAttribute("aria-expanded", "false");
+
+  await tree.getByRole("button", { name: "Home" }).click();
+  await expect(page).toHaveURL(/\/app\/notes\/Home\.md$/);
+  await expect(page.getByRole("article", { name: "Home" })).toContainText("WAL, busy timeouts, FTS5");
+  await expect(page).toHaveTitle(`Home · ${FAKE_VAULT}`);
+
+  await page.reload();
+  await expect(page.getByRole("article", { name: "Home" })).toContainText("WAL, busy timeouts, FTS5");
+  await page.goBack();
+  await expect(page).toHaveURL(/\/app\/notes\/Knowledge\/Git\.md$/);
+  await expect(page.getByRole("article", { name: "Git" })).toContainText("Gotchas");
+});
+
+test("Task 3e: code in colour under the engine's CSP, notes and images embedded in place", async ({ page, request }) => {
+  expect((await request.post("/__fake/reset?play=0")).ok()).toBe(true);
+  const refused: string[] = [];
+  page.on("console", (message) => {
+    if (/Content.Security.Policy/iu.test(message.text())) refused.push(message.text());
+  });
+  await signIn(page, "/app/notes/Blocks.md");
+  const blocks = page.getByRole("article", { name: "Blocks" });
+  const python = blocks.locator('.code-block[data-lang="python"]');
+  await expect(python).toHaveAttribute("data-highlighted", "yes"); // Shiki's chunks loaded, its regex engine ran
+  const keyword = python.locator(".tok-keyword").first();
+  await expect(keyword).toHaveText("def");
+  const [token, plain] = await keyword.evaluate((el) => [
+    getComputedStyle(el).color,
+    getComputedStyle(el.closest("pre") ?? el).color,
+  ]);
+  expect(token).not.toBe(plain);
+  // a Mermaid diagram is drawn, by the real library, under the same policy (owner decision 2026-12-13)
+  const diagram = blocks.locator('.code-block[data-lang="mermaid"]');
+  await expect(diagram).toHaveAttribute("data-diagram", "yes");
+  await expect(diagram.locator(".diagram svg").getByText("A", { exact: true })).toBeVisible();
+  await expect(diagram.locator(".diagram svg").getByText("B", { exact: true })).toBeVisible();
+  await expect(diagram.locator("pre")).toBeHidden(); // kept for Copy
+  await expect(diagram).not.toHaveAttribute("data-highlighted");
+
+  await page.goto("/app/notes/Embeds.md");
+  const embeds = page.getByRole("article", { name: "Embeds" });
+  await expect(embeds.locator(".embed-content").first()).toContainText("The one at the vault's root");
+  await expect(embeds).toContainText("Text under the second heading.");
+  await expect(embeds).toContainText("Embeds embeds itself here; it's shown once.");
+  // audit 3e L12: two notes that embed each other, against the engine's answers: each shown once, then the notice
+  await expect(embeds).toContainText("Ping's own text.");
+  await expect(embeds).toContainText("Pong's own text.");
+  await expect(embeds).toContainText("Ping is already shown above (a loop of embeds); it's shown once.");
+  const image = embeds.locator("img.embed-image").first();
+  await expect.poll(() => image.evaluate((img: HTMLImageElement) => (img.complete ? img.naturalWidth : 0))).toBeGreaterThan(0);
+  expect(refused).toEqual([]);
+});
+
+test("Task 3e: Mermaid isn't downloaded for a note without a diagram", async ({ page, request }) => {
+  expect((await request.post("/__fake/reset?play=0")).ok()).toBe(true);
+  const fetched: string[] = [];
+  page.on("request", (sent) => fetched.push(sent.url()));
+  await signIn(page, "/app/notes/Embeds.md");
+  await expect(page.getByRole("article", { name: "Embeds" })).toContainText("Text under the second heading.");
+  expect(fetched.some((url) => url.includes("/app/assets/"))).toBe(true);
+  expect(fetched.filter((url) => /mermaid|katex|cytoscape|dagre/iu.test(url))).toEqual([]);
+});
+
+test("Task 3e audit L6: hostile diagrams, drawn by the real Mermaid, can't make forms, requests or links", async ({
+  page,
+  request,
+}) => {
+  expect((await request.post("/__fake/reset?play=0")).ok()).toBe(true);
+  const fence = (body: string) => "```mermaid\n" + body + "\n```\n";
+  const text = [
+    "# Hostile",
+    // M1: HTML in a label, from a directive too
+    fence(`flowchart LR
+  A["<form action='/app/notes/x'><input placeholder='Paste your token'><button>Sign in</button></form>Form"] --> B
+  C["<a href='https://example.org' data-note='Knowledge/Git.md'>Docs</a><span id='note-title'>Id</span>"]
+  D["<img src='https://example.org/x.png' onerror='window.pwned=1'>Image"]`),
+    fence(`%%{init: {"htmlLabels": true, "securityLevel": "loose", "dompurifyConfig": {"ADD_TAGS": ["img", "form"]}}}%%
+flowchart LR
+  E["<form><input></form><img src='https://example.org/y.png'>Init"] --> F
+  click F "javascript:window.pwned=2"`),
+    // M2, L1, L2: theme CSS, fonts and themes from the diagram
+    fence(`%%{init: {"theme": "forest", "themeVariables": {"primaryColor": "#ffffff"}, "fontFamily": "x;background-image:url(https://example.org/f.png)", "themeCSS": ".node rect{fill:url(https://example.org/fill.svg#p)} @keyframes target-mark {from{background:red}}"}}%%
+flowchart LR
+  G --> H`),
+    fence(`flowchart LR
+  I["<svg><filter id='f'><feImage href='https://example.org/i.png'/></filter><use href='https://example.org/s.svg#a'/></svg>Svg"] --> J`),
+    // (url() in a style or classDef line is a parse error to Mermaid itself)
+    fence(`sequenceDiagram
+  participant K
+  link K: Docs @ https://example.org/docs
+  link K: Bad @ javascript:window.pwned=3
+  K->>K: hello`),
+  ].join("\n");
+  expect((await request.post("/__fake/note", { data: { path: "Hostile.md", text } })).ok()).toBe(true);
+  const offOrigin: string[] = [];
+  const refused: string[] = [];
+  const dialogs: string[] = [];
+  page.on("request", (sent) => {
+    if (!sent.url().startsWith("http://127.0.0.1:") && !/^(data|blob):/u.test(sent.url())) offOrigin.push(sent.url());
+  });
+  page.on("console", (message) => {
+    if (/Content.Security.Policy/iu.test(message.text())) refused.push(message.text());
+  });
+  page.on("dialog", (dialog) => {
+    dialogs.push(dialog.message());
+    void dialog.dismiss();
+  });
+  await signIn(page, "/app/notes/Hostile.md");
+  const note = page.getByRole("article", { name: "Hostile" });
+  const blocks = note.locator('.code-block[data-lang="mermaid"]');
+  await expect(blocks).toHaveCount(5);
+  for (const block of await blocks.all()) await expect(block).toHaveAttribute("data-diagram", "yes");
+  const diagrams = note.locator(".diagram");
+  await expect(diagrams.locator("form, input, button, textarea, img, image, feImage, foreignObject")).toHaveCount(0);
+  await expect(diagrams.locator("[data-note], [onerror], [onclick]")).toHaveCount(0);
+  await expect(page.locator("#note-title")).toHaveCount(1); // the reader's own, once
+  expect(await diagrams.evaluateAll((all) => all.some((d) => /example\.org\/(?!docs)/u.test(d.innerHTML)))).toBe(false);
+  for (const link of await diagrams.locator("a").all()) {
+    await expect(link).toHaveAttribute("href", "https://example.org/docs"); // the one web link, made as the reader's
+    await expect(link).toHaveAttribute("rel", "noopener noreferrer");
+  }
+  // in the hub's colours, not the diagram's own theme (L1); no animation of the hub's replaced (L2)
+  const raised = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--color-bg-raised").trim());
+  const fill = await blocks.nth(2).locator(".node rect").first().evaluate((rect) => getComputedStyle(rect).fill);
+  const probe = await page.evaluate((colour) => {
+    const el = document.createElement("span");
+    el.style.color = colour;
+    document.body.append(el);
+    const value = getComputedStyle(el).color;
+    el.remove();
+    return value;
+  }, raised);
+  expect(fill).toBe(probe);
+  expect(await page.evaluate(() => [...document.querySelectorAll("style")].some((s) => /@keyframes\s+target-mark/u.test(s.textContent)))).toBe(false);
+  for (const node of await diagrams.locator(".node, .actor").all()) await node.click({ force: true });
+  expect(await page.evaluate(() => (window as unknown as { pwned?: unknown }).pwned ?? null)).toBeNull();
+  expect(page.url()).toContain("/app/notes/Hostile.md");
+  expect(dialogs).toEqual([]);
+  expect(offOrigin).toEqual([]);
+  expect(refused).toEqual([]); // nothing even tried: the CSP had nothing to refuse
+});
+
+test("Task 3e: a note's properties, outline and backlinks; resting on a backlink previews it", async ({ page, request }) => {
+  expect((await request.post("/__fake/reset?play=0")).ok()).toBe(true);
+  expect(
+    (await request.post("/__fake/event", { data: { agent: "Finch", role: "vault", kind: "append", note: "Knowledge/Git.md" } })).ok(),
+  ).toBe(true);
+  await signIn(page, "/app/notes/Knowledge/Git.md");
+  const reader = page.getByRole("article", { name: "Git" });
+  const properties = reader.getByRole("region", { name: "Properties" });
+  await expect(properties.getByText("type", { exact: true })).toBeVisible();
+  await expect(properties.getByRole("list", { name: "Written by" }).getByRole("img", { name: /^Finch/ })).toBeVisible();
+
+  const side = page.getByRole("complementary", { name: "About this note" });
+  await expect(side.getByRole("heading", { name: /^Outline/ })).toContainText("tokens");
+  await expect(side.getByRole("button", { name: /^Gotchas/ })).toBeVisible();
+  await expect(side.getByRole("heading", { name: /^Backlinks/ })).toHaveText("Backlinks 1");
+  const home = side.getByRole("link", { name: "Home", exact: true });
+  await home.hover();
+  const preview = page.locator('.hover-preview[data-preview="Home"]');
+  await expect(preview).toContainText("WAL, busy timeouts, FTS5");
+  await expect(page.getByRole("dialog")).toHaveCount(0); // audit 3e L10: a preview is no dialog
+  await page.keyboard.press("Escape");
+  await expect(preview).toBeHidden();
+
+  await side.getByRole("button", { name: /^Gotchas/ }).click();
+  await expect(page).toHaveURL(/\/app\/notes\/Knowledge\/Git\.md#Git%23Gotchas$/);
+  await home.click();
+  await expect(page).toHaveURL(/\/app\/notes\/Home\.md$/);
 });
 
 test("the live graph keeps up with the vault: a new note joins after a write, placed and saved", async ({
@@ -505,8 +690,59 @@ test("the live graph's display: filters, a color group, local mode and old notes
   await expect(display.getByText("Pick a note to centre it.")).toBeVisible();
 });
 
+test("Task 3e: the quick switcher: Ctrl+O from the graph, recent notes first, a fuzzy match, Enter opens it", async ({
+  page,
+}) => {
+  await signIn(page, "/app/notes/Home.md");
+  await expect(page.getByRole("article", { name: "Home" })).toBeVisible();
+  await page.getByRole("navigation", { name: "Screens" }).getByRole("button", { name: "Live graph" }).click();
+  await expect(page).toHaveURL(/\/app\/graph$/);
+  await page.keyboard.press("Control+o");
+  const box = page.getByRole("dialog", { name: "Open a note" });
+  const field = box.getByRole("combobox", { name: "Find a note" });
+  await expect(field).toBeFocused();
+  await expect(box.getByRole("option").first()).toHaveText("Home"); // opened last: first
+  await field.fill("sqlt");
+  await expect(box.getByRole("option").first()).toContainText("SQLite");
+  await expect(box.locator(".switcher-mark").first()).toHaveText("SQL");
+  await field.fill("sqlite3"); // an alias
+  await expect(box.getByRole("option")).toHaveCount(1);
+  await expect(box.getByRole("option")).toContainText("sqlite3");
+  await page.keyboard.press("Enter");
+  await expect(box).toBeHidden();
+  await expect(page).toHaveURL(/\/app\/notes\/Knowledge\/SQLite\.md$/);
+  await expect(page.getByRole("article", { name: "SQLite" })).toBeVisible();
+  // and the browser's own Ctrl+O (open a file) never fires: the page is still here, no file chooser
+  await page.keyboard.press("Control+o");
+  await expect(box).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(box).toBeHidden();
+});
+
 test.describe("on a phone", () => {
   test.use({ viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true });
+
+  test("Task 3e: a note on a phone: its title in the bar, the side column below, the switcher from the top bar", async ({
+    page,
+  }) => {
+    await signIn(page, "/app/notes/Knowledge/SQLite.md");
+    const reader = page.getByRole("article", { name: "SQLite" });
+    await expect(reader.getByRole("region", { name: "Properties" })).toBeVisible();
+    const crumbs = page.getByRole("navigation", { name: "Breadcrumb" });
+    await expect(crumbs.locator("li:visible")).toHaveText(["SQLite"]); // where you are, not the way there
+    const side = page.getByRole("complementary", { name: "About this note" });
+    const note = await page.locator(".note-body").boundingBox();
+    const column = await side.boundingBox();
+    expect(note && column && column.y >= note.y + note.height - 1).toBe(true); // below the note
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+
+    await page.getByRole("button", { name: "Open a note" }).tap();
+    const box = page.getByRole("dialog", { name: "Open a note" });
+    await box.getByRole("combobox").fill("wind");
+    await box.getByRole("option", { name: /Windows/ }).tap();
+    await expect(page).toHaveURL(/\/app\/notes\/Knowledge\/Windows\.md$/);
+    await expect(crumbs.locator("li:visible")).toHaveText(["Windows"]);
+  });
 
   test("the screens stack, with a tab bar and no panes", async ({ page }) => {
     await signIn(page, "/app/activity");

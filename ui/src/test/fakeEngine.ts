@@ -1,6 +1,18 @@
 // A stand-in for the engine behind `fetch`: canned answers by method and path, and a log of what was asked.
 import { vi } from "vitest";
-import type { AgentProfile, AgentSeen, Health, NoteLeases, NoteSummary, SyncStatus, VaultGraph } from "../api.ts";
+import type {
+  AgentProfile,
+  AgentSeen,
+  Backlink,
+  Health,
+  Mention,
+  NoteLeases,
+  NoteRendered,
+  NoteSummary,
+  NoteVersion,
+  SyncStatus,
+  VaultGraph,
+} from "../api.ts";
 import type { VaultEvent } from "../event.ts";
 
 export const HEALTH: Health = {
@@ -29,7 +41,10 @@ export interface FakeEngine {
   graphGate: Promise<void> | null; // when set, GET /graph answers only once it resolves (with `graph` as it is then)
   graphAsked: (string | null)[]; // each GET /graph's If-None-Match (null without one); it answers 304 when it matches
   summaries: Record<string, NoteSummary>; // GET /notes?path=…&tier=summary, by path (else 404)
+  notes: Record<string, NoteRendered>; // GET /notes?path=…&tier=full&render=1, by path (else 404)
   leases: Record<string, NoteLeases>; // GET /leases?note=…, by path (else none held, none waiting)
+  versions: Record<string, NoteVersion[]>; // GET /versions/{note}, by path, newest first (else none)
+  backlinks: Record<string, { linked: Backlink[]; unlinked: Mention[] }>; // GET /notes/{note}/backlinks (else none)
   calls: string[];
   behindMs: number; // how far the engine's clock is behind the browser's, as its Date header shows
   signOut: Answer | null; // what DELETE /session answers instead of signing out, when set
@@ -48,7 +63,10 @@ export function fakeEngine(signedIn = false): FakeEngine {
     graphGate: null,
     graphAsked: [],
     summaries: {},
+    notes: {},
     leases: {},
+    versions: {},
+    backlinks: {},
     calls: [],
     behindMs: 0,
     signOut: null,
@@ -106,11 +124,27 @@ export function fakeEngine(signedIn = false): FakeEngine {
             const held = engine.leases[params.get("note") ?? ""] ?? { leases: [], waiting: [] };
             return Promise.resolve(reply({ status: 200, body: held }));
           }
-          const summary = engine.summaries[params.get("path") ?? ""];
-          if (summary === undefined || params.get("tier") !== "summary") {
+          const summary =
+            params.get("tier") === "full" && params.get("render") === "1"
+              ? engine.notes[params.get("path") ?? ""]
+              : params.get("tier") === "summary"
+                ? engine.summaries[params.get("path") ?? ""]
+                : undefined;
+          if (summary === undefined) {
             return Promise.resolve(reply({ status: 404, body: { error: "not_found", message: "No note matches." } }));
           }
           return Promise.resolve(reply({ status: 200, body: summary }));
+        }
+        if (method === "GET" && (input.startsWith("/versions/") || /^\/notes\/[^?/]+\/backlinks/.test(input))) {
+          if (!engine.signedIn) return Promise.resolve(reply(unauthorized));
+          const [route, search = ""] = input.split("?");
+          const path = decodeURIComponent((route ?? "").split("/")[2] ?? "");
+          if (input.startsWith("/versions/")) {
+            return Promise.resolve(reply({ status: 200, body: { note: path, versions: engine.versions[path] ?? [] } }));
+          }
+          const found = engine.backlinks[path] ?? { linked: [], unlinked: [] };
+          const unlinked = new URLSearchParams(search).get("unlinked") === "1" ? found.unlinked : [];
+          return Promise.resolve(reply({ status: 200, body: { note: path, linked: found.linked, unlinked } }));
         }
         if (method === "GET" && input.startsWith("/events?limit=")) {
           if (!engine.signedIn) return Promise.resolve(reply(unauthorized));
@@ -142,4 +176,14 @@ export function agentProfile(name: string, fields: Partial<AgentProfile> = {}): 
     reports_to: null,
     ...fields,
   };
+}
+
+/** A note as the reading view reads it: `text` as given, its outline from its headings, links resolved as given. */
+export function renderedNote(path: string, text: string, resolved: Record<string, string | null> = {}): NoteRendered {
+  const outline = text
+    .split("\n")
+    .map((line, i) => ({ line: i + 1, match: /^(#{1,6})\s+(.*)$/.exec(line) }))
+    .filter((row) => row.match !== null)
+    .map(({ line, match }) => ({ heading: match?.[2] ?? "", level: match?.[1]?.length ?? 1, line, tokens: 10 }));
+  return { note: path, hash: `h-${String(text.length)}`, tokens: 100, text, tier: "full", properties: {}, outline, resolved, lease: null };
 }

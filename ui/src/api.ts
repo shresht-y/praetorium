@@ -183,6 +183,7 @@ export interface GraphNote {
   tokens: number;
   updated: string | null; // its `updated` property as written, usually YYYY-MM-DD
   tags: string[];
+  aliases: string[]; // for the quick switcher (Task 3e)
 }
 
 /** A link target no note has (yet): a node of its own, as in Obsidian. */
@@ -216,6 +217,66 @@ export interface NoteSummary {
   aliases: string[];
   links: string[];
   outline: { heading: string; level: number; line: number; tokens: number }[];
+}
+
+/** A heading of a note's outline, with its section's token cost (subsections included). */
+export interface OutlineEntry {
+  heading: string;
+  level: number;
+  line: number; // 1-based
+  tokens: number;
+}
+
+/** A note as the reading view reads it (`GET /notes?path=…&tier=full&render=1`, Task 3e): its text, its frontmatter,
+ * its outline, and where each link target written in it leads (a vault path, or null when it leads nowhere). */
+export interface NoteRendered {
+  note: string;
+  hash: string;
+  tokens: number;
+  text: string;
+  tier: "full";
+  properties: Record<string, string | string[]>;
+  outline: OutlineEntry[];
+  resolved: Record<string, string | null>;
+  lease: LeaseHeld | null;
+}
+
+/** One stored version of a note (`GET /versions/{note}`, newest first): who wrote it, when, and how. */
+export interface NoteVersion {
+  seq: number;
+  ts: string;
+  op: string; // append, supersede, write, rename, baseline …
+  hash: string;
+  parent: string | null;
+  agent: string | null;
+  role: string | null;
+  session: string | null;
+  review: boolean;
+  path: string;
+}
+
+/** A link to a note from another (`GET /notes/{note}/backlinks`): where it is, and the block it sits in. */
+export interface Backlink {
+  note: string;
+  line: number;
+  kind: string;
+  embed: boolean;
+  heading: string | null;
+  block: string | null;
+  text: string;
+}
+
+/** A note's name written in another without a link (`?unlinked=1`). */
+export interface Mention {
+  note: string;
+  line: number;
+  text: string;
+}
+
+export interface Backlinks {
+  note: string;
+  linked: Backlink[];
+  unlinked: Mention[];
 }
 
 /** A lease as others see it (`GET /leases`): its token only for its holder, so never here. */
@@ -263,4 +324,12 @@ export const api = {
   // the browser sign-in's reads aren't logged: opening a note here doesn't make the reader an agent reading it
   summary: (path: string) => request("GET", `/notes?${query({ path, tier: "summary" })}`) as Promise<NoteSummary>,
   leases: (path: string) => request("GET", `/leases?${query({ note: path })}`) as Promise<NoteLeases>,
+  note: (path: string) =>
+    request("GET", `/notes?${query({ path, tier: "full", render: "1" })}`) as Promise<NoteRendered>,
+  // the path as one segment (`/` encoded): the engine decodes each segment after splitting the URL
+  versions: (path: string) =>
+    request("GET", `/versions/${encodeURIComponent(path)}?limit=200`) as Promise<{ note: string; versions: NoteVersion[] }>,
+  backlinks: (path: string) => request("GET", `/notes/${encodeURIComponent(path)}/backlinks`) as Promise<Backlinks>,
+  mentions: (path: string) =>
+    request("GET", `/notes/${encodeURIComponent(path)}/backlinks?unlinked=1`) as Promise<Backlinks>,
 };

@@ -14,7 +14,7 @@ import { buildGraph } from "./model.ts";
 import { loadPositions, POSITIONS_KEY, savePositions } from "./positions.ts";
 
 function note(path: string): GraphNote {
-  return { path, id: null, title: path.replace(".md", ""), type: null, status: null, tokens: 1, updated: null, tags: [] };
+  return { path, id: null, title: path.replace(".md", ""), type: null, status: null, tokens: 1, updated: null, tags: [], aliases: [] };
 }
 
 test("positions round-trip through storage, to two decimals", () => {

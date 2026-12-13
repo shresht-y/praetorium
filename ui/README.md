@@ -29,18 +29,32 @@ npm run tokens            # after changing a preset's seeds or the derivation (s
 - **TypeScript** stays on 6.0 until typescript-eslint supports 7.
 - **Licences** (`scripts/check-licences.ts`): anything in the bundle must be permissive (MIT, ISC, BSD, Apache-2.0,
   OFL, …); build and test tools may also be MPL-2.0 or CC-BY, since they are never distributed.
-- **Size** (`scripts/check-size.ts`): `ui_dist` stays under 4 MB (owner decision 2026-12-06).
+- **Licences without a licence field:** a package whose `package.json` names none is allowed by its own licence
+  file, which the check reads (`LICENCE_FILES`). One excluded from the bundle (`NOT_BUNDLED`) must stay out of it: the
+  check fails if its marker shows up. Mermaid's ELK layout (`elkjs`, EPL-2.0 or GPL-3.0) is replaced by
+  `src/notes/no-elk.ts` (`vite.config.ts`).
+- **Size** (`scripts/check-size.ts`, owner decision 2026-12-13, replacing 2026-12-06's single 4 MB cap): two budgets.
+  The scripts and styles every page loads (the files `index.html` names and what they import statically) stay under
+  1.5 MB; the fonts those styles name aren't counted, and their total is printed beside it. Libraries loaded when a
+  note needs them (Shiki, Mermaid: `LAZY` in `vite.config.ts`) must not reach it. All of
+  `ui_dist` stays under 8 MB. The budgets are there to keep the hub from bloating: raise one when a feature is worth
+  it, in its own decision.
 - **Browser tests** (`e2e/`, Playwright, Chromium) run the built UI against a fake engine in plain Node
   (`e2e/fake-engine.ts`): it serves `ui_dist`, signs in with the token in `e2e/constants.ts`, and answers `/health`,
-  `/sync`, `/agents`, `/graph`, `/notes` (the summary tier), `/leases` and `/events`. Its graph and summaries are the
-  real engine's answers for `eval/vault` (`e2e/fixtures/graph.json` and `summaries.json`, made by
+  `/sync`, `/agents`, `/graph`, `/notes` (the summary tier, and the full tier with `render`), `/notes/{note}/backlinks`
+  (`e2e/fixtures/backlinks.json`), `/versions` (the notes the events played so far wrote), `/files` (agents' avatars
+  and the render fixtures' image), `/leases` and `/events`.
+  Its graph and notes are the real engine's answers for `eval/vault` (`e2e/fixtures/graph.json`, `summaries.json` and
+  `notes.json`, made by
   `uv run python tools/record_events/record_graph.py`; a Python test fails when they no longer match), and its leases
-  follow the events played so far. Its events are a recording of the real engine's stream while three agents work on
+  follow the events played so far. It also answers the render fixture vault's notes (`tests/fixtures/render`, from
+  `src/notes/fixtures/render.json`, the same recorder) and its image, by URL only: they aren't in its graph. Its events are a recording of the real engine's stream while three agents work on
   a copy of `eval/vault` (`e2e/fixtures/events.json`), replayed at the recorded pace with new `seq` and `ts`.
   Each test resets it first (`POST /__fake/reset`; with `?play=0` it stays quiet until `POST /__fake/replay`, for a
   test that must see the scene from its start once the screen is up; `POST /__fake/event` plays one event and
-  `POST /__fake/graph` changes the graph, for a test that sets its own scene; `POST /__fake/burst` plays a list of
-  events at a given rate). Record it again when the event shape changes:
+  `POST /__fake/graph` changes the graph, for a test that sets its own scene; `POST /__fake/note` (`{path, text}`)
+  serves a note with that text in the reading view, for what the fixture vaults shouldn't hold, such as hostile
+  diagrams; `POST /__fake/burst` plays a list of events at a given rate). Record it again when the event shape changes:
   `uv run python tools/record_events/record_events.py` from the repository root.
 - **Performance** (`e2e/performance.spec.ts`): the live graph over a generated vault of 5,000 notes and 20,000
   links (`e2e/generated-vault.ts`, seeded, so every run sees the same one) must draw within 3 s and keep every frame

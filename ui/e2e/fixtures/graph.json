@@ -8,7 +8,8 @@
       "status": "active",
       "tokens": 151,
       "updated": null,
-      "tags": []
+      "tags": [],
+      "aliases": []
     },
     {
       "path": "Knowledge/Docker.md",
@@ -21,6 +22,10 @@
       "tags": [
         "knowledge",
         "docker"
+      ],
+      "aliases": [
+        "containers",
+        "docker compose"
       ]
     },
     {
@@ -34,6 +39,10 @@
       "tags": [
         "knowledge",
         "git"
+      ],
+      "aliases": [
+        "version control",
+        "git history"
       ]
     },
     {
@@ -47,6 +56,11 @@
       "tags": [
         "knowledge",
         "ci"
+      ],
+      "aliases": [
+        "CI",
+        "workflows",
+        "actions"
       ]
     },
     {
@@ -59,7 +73,8 @@
       "updated": "2026-09-01",
       "tags": [
         "knowledge"
-      ]
+      ],
+      "aliases": []
     },
     {
       "path": "Knowledge/Python packaging.md",
@@ -72,6 +87,12 @@
       "tags": [
         "knowledge",
         "python"
+      ],
+      "aliases": [
+        "uv",
+        "pip",
+        "pyproject",
+        "venv"
       ]
     },
     {
@@ -84,6 +105,11 @@
       "updated": "2026-11-20",
       "tags": [
         "knowledge",
+        "database"
+      ],
+      "aliases": [
+        "sqlite3",
+        "FTS5",
         "database"
       ]
     },
@@ -98,6 +124,10 @@
       "tags": [
         "knowledge",
         "windows"
+      ],
+      "aliases": [
+        "win11",
+        "PowerShell"
       ]
     },
     {
@@ -110,6 +140,9 @@
       "updated": "2026-11-16",
       "tags": [
         "project"
+      ],
+      "aliases": [
+        "invoices"
       ]
     },
     {
@@ -122,6 +155,9 @@
       "updated": "2026-11-23",
       "tags": [
         "project"
+      ],
+      "aliases": [
+        "forecast app"
       ]
     }
   ],

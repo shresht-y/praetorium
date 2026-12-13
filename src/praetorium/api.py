@@ -93,8 +93,9 @@ def _hit_json(h: Hit) -> dict:
     }
 
 
-def _summary(note: Note) -> dict:
-    outline = [
+def _outline(note: Note) -> list[dict]:
+    """The note's headings in order, each with its section's token cost (subsections included)."""
+    return [
         {
             "heading": s.heading,
             "level": s.level,
@@ -104,6 +105,10 @@ def _summary(note: Note) -> dict:
         for s in note.sections
         if s.level
     ]
+
+
+def _summary(note: Note) -> dict:
+    outline = _outline(note)
     return {
         "note": note.path,
         "hash": note.hash,
@@ -227,9 +232,14 @@ class Api:
             return {"results": []}
         return {"results": [_hit_json(h) for h in hits], "tokens": sum(h.tokens for h in hits)}
 
-    def read(self, ref: str, *, tier: str | None = None, wait: float = 0.0) -> dict:
+    def read(self, ref: str, *, tier: str | None = None, wait: float = 0.0, render: bool = False) -> dict:
         """`ref` is `Note`, `Note#Heading` or `Note#^block`. The payload's `tier` says which read it was (`summary`,
-        `section`, `full` or `block`), and `lease` is someone else's lease on what was read, if any."""
+        `section`, `full` or `block`), and `lease` is someone else's lease on what was read, if any.
+
+        `render` (the hub's reading view, Task 3e) adds what a browser needs to show the note as Obsidian does:
+        `properties` (the frontmatter, in file order), `outline` (as the summary tier gives it) and `resolved`, each
+        distinct target written in the note mapped to the vault path it resolves to, or None. A target resolves the
+        same way wherever it is written in one note, so the map is enough to resolve every link in the text."""
         if tier is not None and tier not in TIERS:
             raise UsageError(f"tier must be one of {', '.join(TIERS)}.")
         index = self.index
@@ -245,6 +255,12 @@ class Api:
             note = index.note(path)
         holders = leases.held(scope)
         payload = self._read_payload(note, tier, heading, block_id)
+        if render:
+            payload |= {
+                "properties": dict(note.fm),
+                "outline": _outline(note),
+                "resolved": {ln.target: ln.dest for ln in index.outlinks(path)},
+            }
         return {**payload, "tier": tier, "lease": holders[0].to_json() if holders else None}
 
     def _read_payload(self, note: Note, tier: str, heading: str | None, block_id: str | None) -> dict:
@@ -519,6 +535,7 @@ class Api:
                 "hash": v.hash,
                 "parent": v.parent,
                 "agent": v.agent,
+                "role": v.role,
                 "session": v.session,
                 "review": v.review,
                 "path": v.path,
@@ -564,6 +581,7 @@ def _node(m: NoteMeta) -> dict:
         "tokens": m.tokens,
         "updated": m.prop("updated"),  # for the graph's freshness tint; None when the note has no `updated`
         "tags": m.tags,  # frontmatter tags first, then inline, unique, without "#"
+        "aliases": m.prop_list("aliases"),  # for the quick switcher (Task 3e)
     }
 
 

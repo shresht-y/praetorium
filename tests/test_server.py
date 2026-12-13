@@ -908,3 +908,17 @@ def test_audit_m3_the_graph_revalidates_with_an_etag(daemon, token, client):
     # other answers carry no tag
     _, headers, _ = ask(daemon, "/health", headers=bearer(token))
     assert "ETag" not in headers
+
+
+def test_render_read_over_http(client):
+    """`render=1` (Task 3e) adds properties, the outline and the resolved links; graph nodes carry aliases."""
+    status, body = client.get("/notes?path=" + quote("Knowledge/SQLite.md") + "&tier=full&render=1")
+    assert status == 200 and body["tier"] == "full" and body["text"].startswith("---")
+    assert body["properties"]["aliases"] == ["sqlite3", "FTS5"]
+    assert body["resolved"]["demo-app"] == "Projects/demo-app.md"
+    _, summary = client.get("/notes/SQLite?tier=summary")
+    assert body["outline"] == summary["outline"]
+    _, plain = client.get("/notes/SQLite?tier=full&render=0")
+    assert "resolved" not in plain and "properties" not in plain
+    _, graph = client.get("/graph")
+    assert next(n for n in graph["nodes"] if n["path"] == "Knowledge/SQLite.md")["aliases"] == ["sqlite3", "FTS5"]

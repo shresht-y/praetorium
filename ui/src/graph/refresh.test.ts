@@ -18,7 +18,7 @@ function event(seq: number, kind: string): VaultEvent {
 }
 
 const note = (path: string, id: string | null, title: string, tags: string[] = []) =>
-  ({ path, id, title, type: null, status: null, tokens: 10, updated: null, tags }) as const;
+  ({ path, id, title, type: null, status: null, tokens: 10, updated: null, tags, aliases: [] as string[] }) as const;
 
 const BEFORE: VaultGraph = {
   nodes: [note("Home.md", "n-home", "Home"), note("Git.md", "n-git", "Git"), note("Old.md", null, "Old"), { path: null, target: "Someday" }],

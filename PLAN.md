@@ -425,7 +425,12 @@ run alongside Phases 3–5, once Phase 2 is done.
        2026-12-10): presets as six seed colors (ground, text, accent and the three presence colors) and a heading
        font, with every color token derived from them (`ui/src/theme/`) and 107 readability checks enforced in code;
        Synapse, Grey Matter and Brainbow, picked for a visit with `?theme=`; a neuron mark and favicon.
-     - **3e, notes: the folder tree, the reading view and the quick switcher** (issue #27).
+     - **3e, notes: the folder tree, the reading view and the quick switcher** (issue #27, built 2026-12-13): the
+       folder tree, a reading view rendered as Obsidian renders it (callouts, embeds, footnotes, tags, highlights,
+       code in colour by Shiki, Mermaid diagrams drawn lazily and locked down), properties read-only, the outline,
+       backlinks and hover previews, kept live as agents write, rename and delete; the quick switcher (Ctrl+O) with
+       recent notes; the page budget split into two (owner decision 2026-12-13); `set-props` refuses values written
+       over several lines (#50).
      - **3f, the search screen and the recall inspector** (issue #28).
      - **3g, agents, the activity log and the command palette** (issue #29).
      - **3h, the living graph: agent trails, afterglow, flash on save and zero gravity** (issue #44; added
@@ -450,6 +455,9 @@ run alongside Phases 3–5, once Phase 2 is done.
 5. **Editor.**
    - CodeMirror 6 source mode, then Live Preview; wikilink autocomplete; the properties panel; code blocks; rename
      with link updates from the UI; owner leases.
+   - The properties panel takes Obsidian's look (owner, 2026-12-13): a "Properties" heading that folds, an icon per
+     property type, "Add property", tags as chips removed with ×, values edited in place. Ticking a task's checkbox
+     in the reading view comes with the editor too; until then both stay read-only and Obsidian edits them.
    - **Done when** you go a week without opening Obsidian.
 6. **Later.**
    - Hybrid search with embeddings, as the `semantic` extra: vectors in SQLite, a plain scan first and turbovec at

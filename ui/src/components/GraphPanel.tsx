@@ -3,8 +3,9 @@
 // it, who holds it ("Exclusive edit") and how many wait, its summary, its links each way, and Open note, until the
 // pick is cleared (the back button, Escape, or a click on the graph's background).
 import { ArrowLeft, ExternalLink, FileText, Hourglass, Lock, LockOpen } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
-import { type AgentProfile, api, type NoteLeases, type NoteSummary, SignedOut } from "../api.ts";
+import { useEffect, useRef } from "react";
+import { type AgentProfile, api, type NoteLeases, type NoteSummary } from "../api.ts";
+import { useNoteAnswer } from "../answer.ts";
 import type { NodeAttributes } from "../graph/model.ts";
 import type { AgentPresence, ActiveState } from "../presence.ts";
 import type { Match } from "../profiles.ts";
@@ -26,31 +27,6 @@ export function leaseText(lease: { section: string | null; block: string | null 
 /** Writers queued on the note: one per ticket (a ticket has a row per scope it waits for). */
 export function waitingCount(leases: NoteLeases): number {
   return new Set(leases.waiting.map((waiter) => waiter.ticket)).size;
-}
-
-type Answer<T> = { path: string } & ({ state: "ready"; value: T } | { state: "failed" });
-
-/** One of the engine's answers about the note (its leases, its summary), asked again whenever something happens on
- * the note (`version`, the newest event's seq there). What was shown stays until the new answer comes, so the panel
- * doesn't flicker; null while the first answer for this note is on its way. */
-function useNoteAnswer<T>(path: string | null, version: number, ask: (path: string) => Promise<T>): Answer<T> | null {
-  const [answer, setAnswer] = useState<Answer<T> | null>(null);
-  useEffect(() => {
-    if (path === null) return;
-    let live = true;
-    ask(path).then(
-      (value) => {
-        if (live) setAnswer({ path, state: "ready", value });
-      },
-      (error: unknown) => {
-        if (live && !(error instanceof SignedOut)) setAnswer({ path, state: "failed" });
-      },
-    );
-    return () => {
-      live = false;
-    };
-  }, [path, version, ask]);
-  return path === null || answer?.path !== path ? null : answer;
 }
 
 /** A note one link away from the picked one. */

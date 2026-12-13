@@ -4,20 +4,10 @@
 // new notes start next to their neighbours and settle in a short layout. Pure, so it is tested without WebGL.
 import type { VaultEvent } from "../event.ts";
 import { RETRY_MS } from "../events.ts";
+import { GRAPH_KINDS } from "./kinds.ts";
 import type { NodeAttributes, VaultGraphModel } from "./model.ts";
 
-/** The kinds that can change the graph: every write, a rename, and a change made outside Praetorium. */
-export const GRAPH_KINDS: ReadonlySet<string> = new Set([
-  "append",
-  "supersede",
-  "set-props",
-  "create",
-  "draft",
-  "write",
-  "rename",
-  "migration",
-  "external_change",
-]);
+export { GRAPH_KINDS };
 
 export const REFETCH_DEBOUNCE_MS = 1_000; // a fetch waits until the writes pause this long...
 export const REFETCH_MAX_WAIT_MS = 5_000; // ...or until the first unfetched change is this old, whichever is first

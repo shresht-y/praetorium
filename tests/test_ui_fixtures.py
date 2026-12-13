@@ -73,7 +73,31 @@ def test_the_graph_fixture_is_the_engines_graph_of_eval_vault():
     spec.loader.exec_module(module)
     fixtures = Path(__file__).parent.parent / "ui" / "e2e" / "fixtures"
     assert json.loads((fixtures / "graph.json").read_text(encoding="utf-8")) == module.graph_of_eval_vault()
-    # and each note's summary tier, what Open note shows
+    # and each note's summary tier, what the side panel shows
     summaries = json.loads((fixtures / "summaries.json").read_text(encoding="utf-8"))
     assert summaries == module.summaries_of_eval_vault()
     assert {"note", "hash", "tokens", "type", "status", "summary", "outline"} <= set(summaries["Knowledge/SQLite.md"])
+    # and each note as the Notes screen reads it (Task 3e)
+    notes = json.loads((fixtures / "notes.json").read_text(encoding="utf-8"))
+    assert notes == module.notes_of_eval_vault()
+    assert {"text", "properties", "outline", "resolved"} <= set(notes["Knowledge/SQLite.md"])
+    # and each note's backlinks, linked and unlinked (the reading view's right column, Task 3e)
+    backlinks = json.loads((fixtures / "backlinks.json").read_text(encoding="utf-8"))
+    assert backlinks == module.backlinks_of_eval_vault()
+    assert backlinks["Knowledge/SQLite.md"]["linked"]
+
+
+def test_the_render_fixtures_are_the_engines_reads_of_the_render_vault():
+    """The reading view's rendering tests (ui/src/notes/markdown.test.ts) render tests/fixtures/render with the links
+    the engine resolved there (Task 3e). If this fails, run tools/record_events/record_graph.py."""
+    import importlib.util
+
+    tool = Path(__file__).parent.parent / "tools" / "record_events" / "record_graph.py"
+    spec = importlib.util.spec_from_file_location("record_graph", tool)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    recorded = json.loads(module.RENDER_OUT.read_text(encoding="utf-8"))
+    assert recorded == module.notes_of_render_vault()
+    assert recorded["Links.md"]["resolved"]["Same name"] == "Same name.md"  # next to the note, first
+    assert recorded["Links.md"]["resolved"]["Someday note"] is None

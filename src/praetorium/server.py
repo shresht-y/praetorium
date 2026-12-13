@@ -357,7 +357,7 @@ def r_note(api: Api, r: Request) -> dict:
         ref = f"{ref}#^{block.lstrip('^')}"
     elif section := r.q("section"):
         ref = f"{ref}#{section}"
-    return api.read(ref, tier=tier, wait=r.wait())
+    return api.read(ref, tier=tier, wait=r.wait(), render=r.flag("render"))
 
 
 def r_neighbors(api: Api, r: Request) -> dict:

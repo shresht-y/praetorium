@@ -1,0 +1,436 @@
+{
+  "Home.md": {
+    "note": "Home.md",
+    "hash": "6eca6443c777",
+    "tokens": 151,
+    "text": "---\ntype: moc\nstatus: active\nsummary: Catalog of the eval vault, one line per note.\n---\n# Home\n\n- [[SQLite]]: WAL, busy timeouts, FTS5 and copying databases.\n- [[Git]]: merges, line endings, large files and history rewrites.\n- [[Windows]]: sleep, paths, consoles and file locking.\n- [[Python packaging]]: uv, wheels, entry points and virtual environments.\n- [[Docker]]: images, volumes, networking and build cache.\n- [[GitHub Actions]]: workflow triggers, caching, matrices and secrets.\n- [[weather-app]]: a small forecast web app.\n- [[invoice-cli]]: a command-line tool that renders invoices to PDF.\n",
+    "properties": {
+      "type": "moc",
+      "status": "active",
+      "summary": "Catalog of the eval vault, one line per note."
+    },
+    "outline": [
+      {
+        "heading": "Home",
+        "level": 1,
+        "line": 6,
+        "tokens": 129
+      }
+    ],
+    "resolved": {
+      "SQLite": "Knowledge/SQLite.md",
+      "Git": "Knowledge/Git.md",
+      "Windows": "Knowledge/Windows.md",
+      "Python packaging": "Knowledge/Python packaging.md",
+      "Docker": "Knowledge/Docker.md",
+      "GitHub Actions": "Knowledge/GitHub Actions.md",
+      "weather-app": "Projects/weather-app.md",
+      "invoice-cli": "Projects/invoice-cli.md"
+    },
+    "tier": "full",
+    "lease": null
+  },
+  "Knowledge/Docker.md": {
+    "note": "Knowledge/Docker.md",
+    "hash": "b1ea76cf3522",
+    "tokens": 253,
+    "text": "---\ntype: knowledge\nstatus: active\nsummary: Docker lessons: build cache, image size, volumes, networking and containers that exit.\naliases: [containers, docker compose]\ntags: [knowledge, docker]\ncreated: 2026-10-01\nupdated: 2026-11-15\n---\n# Docker\n\n## Gotchas\n- 2026-10-07: every build reinstalls all dependencies: copying the whole source before installing invalidates the layer cache. Copy the lock file first, install, then copy the rest.\n- 2026-10-13: a container cannot reach a service on the host at `localhost`, which is the container itself. Use `host.docker.internal`.\n- 2026-10-18: files written by a container into a bind mount are owned by root on Linux hosts. Run the container with `--user $(id -u):$(id -g)`.\n- 2026-11-15: the container exits right after starting because its main process runs in the background. Run the server in the foreground as PID 1.\n\n## How-to\n- 2026-10-27: shrink an image with a multi-stage build: compile in a full image, copy only the output into a slim runtime image.\n",
+    "properties": {
+      "type": "knowledge",
+      "status": "active",
+      "summary": "Docker lessons: build cache, image size, volumes, networking and containers that exit.",
+      "aliases": [
+        "containers",
+        "docker compose"
+      ],
+      "tags": [
+        "knowledge",
+        "docker"
+      ],
+      "created": "2026-10-01",
+      "updated": "2026-11-15"
+    },
+    "outline": [
+      {
+        "heading": "Docker",
+        "level": 1,
+        "line": 10,
+        "tokens": 194
+      },
+      {
+        "heading": "Gotchas",
+        "level": 2,
+        "line": 12,
+        "tokens": 156
+      },
+      {
+        "heading": "How-to",
+        "level": 2,
+        "line": 18,
+        "tokens": 35
+      }
+    ],
+    "resolved": {},
+    "tier": "full",
+    "lease": null
+  },
+  "Knowledge/Git.md": {
+    "note": "Knowledge/Git.md",
+    "hash": "82815eed9c6f",
+    "tokens": 344,
+    "text": "---\ntype: knowledge\nstatus: active\nsummary: Git lessons: line endings, merges, large files, rebases and recovering lost work.\naliases: [version control, git history]\ntags: [knowledge, git]\ncreated: 2026-10-01\nupdated: 2026-11-18\n---\n# Git\n\n## Gotchas\n- 2026-10-02: every line shows as changed after cloning on Windows: `core.autocrlf` turned LF into CRLF. Add a `.gitattributes` with `* text=auto eol=lf` and renormalize once with `git add --renormalize .`.\n- 2026-10-06: a rebase that hits the same conflict at every commit: turn on `rerere` (`git config rerere.enabled true`) so Git replays your resolution.\n- 2026-10-11: pushing a file over 100 MB is rejected by GitHub even after deleting it in a later commit, because it is still in history. Remove it with `git filter-repo --path big.bin --invert-paths`.\n- 2026-10-19: `git stash` does not save untracked files unless you pass `-u`; new files are left behind when switching branches.\n- 2026-11-18: a detached HEAD after checking out a tag: commits made there are lost on the next checkout unless you create a branch with `git switch -c`.\n\n## How-to\n- 2026-10-25: find lost commits after a bad reset: `git reflog` lists where HEAD has been; `git reset --hard HEAD@{2}` goes back.\n- 2026-10-28: see which commit introduced a bug with `git bisect start`, `git bisect bad`, `git bisect good <tag>`, then test each step.\n",
+    "properties": {
+      "type": "knowledge",
+      "status": "active",
+      "summary": "Git lessons: line endings, merges, large files, rebases and recovering lost work.",
+      "aliases": [
+        "version control",
+        "git history"
+      ],
+      "tags": [
+        "knowledge",
+        "git"
+      ],
+      "created": "2026-10-01",
+      "updated": "2026-11-18"
+    },
+    "outline": [
+      {
+        "heading": "Git",
+        "level": 1,
+        "line": 10,
+        "tokens": 285
+      },
+      {
+        "heading": "Gotchas",
+        "level": 2,
+        "line": 12,
+        "tokens": 214
+      },
+      {
+        "heading": "How-to",
+        "level": 2,
+        "line": 19,
+        "tokens": 70
+      }
+    ],
+    "resolved": {},
+    "tier": "full",
+    "lease": null
+  },
+  "Knowledge/GitHub Actions.md": {
+    "note": "Knowledge/GitHub Actions.md",
+    "hash": "3123ce935c25",
+    "tokens": 268,
+    "text": "---\ntype: knowledge\nstatus: active\nsummary: GitHub Actions lessons: triggers, caching, test matrices, secrets and permissions.\naliases: [CI, workflows, actions]\ntags: [knowledge, ci]\ncreated: 2026-10-01\nupdated: 2026-11-22\n---\n# GitHub Actions\n\n## Gotchas\n- 2026-10-09: a workflow does not run on pull requests from forks with secrets: `pull_request` from a fork gets no secrets. `pull_request_target` does, but runs the base branch's workflow, so never check out and run the fork's code there.\n- 2026-10-17: a job marked skipped counts as passing for required status checks, so a skipped required job lets a PR merge.\n- 2026-10-26: the dependency cache never hits: its key includes a file that changes on every run. Key the cache on the lock file's hash only.\n- 2026-11-22: tests pass on Linux and fail on Windows runners only because of line endings in fixture files; set `eol=lf` for fixtures in `.gitattributes`.\n\n## How-to\n- 2026-10-29: run tests on several Python versions and operating systems with `strategy.matrix`; set `fail-fast: false` to see every failure.\n",
+    "properties": {
+      "type": "knowledge",
+      "status": "active",
+      "summary": "GitHub Actions lessons: triggers, caching, test matrices, secrets and permissions.",
+      "aliases": [
+        "CI",
+        "workflows",
+        "actions"
+      ],
+      "tags": [
+        "knowledge",
+        "ci"
+      ],
+      "created": "2026-10-01",
+      "updated": "2026-11-22"
+    },
+    "outline": [
+      {
+        "heading": "GitHub Actions",
+        "level": 1,
+        "line": 10,
+        "tokens": 211
+      },
+      {
+        "heading": "Gotchas",
+        "level": 2,
+        "line": 12,
+        "tokens": 169
+      },
+      {
+        "heading": "How-to",
+        "level": 2,
+        "line": 18,
+        "tokens": 39
+      }
+    ],
+    "resolved": {},
+    "tier": "full",
+    "lease": null
+  },
+  "Knowledge/Old tricks.md": {
+    "note": "Knowledge/Old tricks.md",
+    "hash": "d1029475443f",
+    "tokens": 93,
+    "text": "---\ntype: knowledge\nstatus: archived\nsummary: Retired advice kept for history.\ntags: [knowledge]\ncreated: 2026-09-01\nupdated: 2026-09-01\n---\n# Old tricks\n\n## Gotchas\n- 2026-09-01: SQLite database locked errors: retry the write in a loop with a sleep. Replaced by setting a busy timeout.\n- 2026-09-02: Docker builds slow: prune the build cache every week with a cron job.\n",
+    "properties": {
+      "type": "knowledge",
+      "status": "archived",
+      "summary": "Retired advice kept for history.",
+      "tags": [
+        "knowledge"
+      ],
+      "created": "2026-09-01",
+      "updated": "2026-09-01"
+    },
+    "outline": [
+      {
+        "heading": "Old tricks",
+        "level": 1,
+        "line": 9,
+        "tokens": 58
+      },
+      {
+        "heading": "Gotchas",
+        "level": 2,
+        "line": 11,
+        "tokens": 55
+      }
+    ],
+    "resolved": {},
+    "tier": "full",
+    "lease": null
+  },
+  "Knowledge/Python packaging.md": {
+    "note": "Knowledge/Python packaging.md",
+    "hash": "5dbe32b330c0",
+    "tokens": 308,
+    "text": "---\ntype: knowledge\nstatus: active\nsummary: Python packaging lessons: uv, lock files, entry points, wheels and virtual environments.\naliases: [uv, pip, pyproject, venv]\ntags: [knowledge, python]\ncreated: 2026-10-01\nupdated: 2026-11-19\n---\n# Python packaging\n\n## Gotchas\n- 2026-10-05: `uv run` uses the project's `.venv`, not the activated one, so a package installed with pip into another environment is not found. Add it with `uv add` instead.\n- 2026-10-10: a console script from `[project.scripts]` is missing after editing pyproject.toml: entry points are written at install time, so reinstall with `uv sync`.\n- 2026-10-14: `import` works in tests but fails after installing the wheel, because the package data files were not included. List them under the build backend's include setting.\n- 2026-11-19: two projects pin different versions of the same library; one shared virtual environment breaks one of them. Give each project its own `.venv`.\n\n## How-to\n- 2026-10-24: publish to PyPI from CI with trusted publishing: no API token, just an OIDC permission (`id-token: write`) in the workflow.\n- 2026-10-30: add optional dependencies as extras (`[project.optional-dependencies]`) and install with `uv sync --extra semantic`.\n",
+    "properties": {
+      "type": "knowledge",
+      "status": "active",
+      "summary": "Python packaging lessons: uv, lock files, entry points, wheels and virtual environments.",
+      "aliases": [
+        "uv",
+        "pip",
+        "pyproject",
+        "venv"
+      ],
+      "tags": [
+        "knowledge",
+        "python"
+      ],
+      "created": "2026-10-01",
+      "updated": "2026-11-19"
+    },
+    "outline": [
+      {
+        "heading": "Python packaging",
+        "level": 1,
+        "line": 10,
+        "tokens": 248
+      },
+      {
+        "heading": "Gotchas",
+        "level": 2,
+        "line": 12,
+        "tokens": 173
+      },
+      {
+        "heading": "How-to",
+        "level": 2,
+        "line": 18,
+        "tokens": 70
+      }
+    ],
+    "resolved": {},
+    "tier": "full",
+    "lease": null
+  },
+  "Knowledge/SQLite.md": {
+    "note": "Knowledge/SQLite.md",
+    "hash": "7c238ea696d8",
+    "tokens": 378,
+    "text": "---\ntype: knowledge\nstatus: active\nsummary: SQLite lessons: WAL mode, busy timeouts, FTS5 ranking, backups and Windows file locking.\naliases: [sqlite3, FTS5, database]\ntags: [knowledge, database]\ncreated: 2026-10-01\nupdated: 2026-11-20\n---\n# SQLite\n\n## Gotchas\n- 2026-10-01: SQLite \"database is locked\" when two processes write at once: the default busy timeout is 0, so the second writer fails at once. Set `PRAGMA busy_timeout = 5000` on every connection.\n- 2026-10-03: copying a WAL-mode database file alone loses recent writes, because they still sit in the `-wal` file. Run `PRAGMA wal_checkpoint(TRUNCATE)` first, or use the backup API.\n- 2026-10-09: a half-read SELECT keeps a WAL reader on an old snapshot, so it never sees newer commits. Read every row (`fetchall`) or close the cursor.\n- 2026-10-15: on Windows a database file stays locked after the script ends if a connection was never closed; tests then fail to delete their temp folder. Close connections with `with` blocks.\n- 2026-11-02: `ALTER TABLE ... DROP COLUMN` needs SQLite 3.35 or newer; older Python builds bundle 3.31 and fail with a syntax error.\n\n## Reference\n- 2026-10-20: FTS5 `bm25()` returns negative numbers where smaller means more relevant; negate it before showing scores.\n- 2026-10-21: FTS5 column weights go in the `bm25()` call in column order, e.g. `bm25(t, 10.0, 1.0)` makes a title match ten times a body match.\n- 2026-11-20: JSON functions (`json_extract`, `->>`) are built in since SQLite 3.38; no extension needed.\n",
+    "properties": {
+      "type": "knowledge",
+      "status": "active",
+      "summary": "SQLite lessons: WAL mode, busy timeouts, FTS5 ranking, backups and Windows file locking.",
+      "aliases": [
+        "sqlite3",
+        "FTS5",
+        "database"
+      ],
+      "tags": [
+        "knowledge",
+        "database"
+      ],
+      "created": "2026-10-01",
+      "updated": "2026-11-20"
+    },
+    "outline": [
+      {
+        "heading": "SQLite",
+        "level": 1,
+        "line": 10,
+        "tokens": 318
+      },
+      {
+        "heading": "Gotchas",
+        "level": 2,
+        "line": 12,
+        "tokens": 219
+      },
+      {
+        "heading": "Reference",
+        "level": 2,
+        "line": 19,
+        "tokens": 97
+      }
+    ],
+    "resolved": {},
+    "tier": "full",
+    "lease": null
+  },
+  "Knowledge/Windows.md": {
+    "note": "Knowledge/Windows.md",
+    "hash": "a2ed6acd101b",
+    "tokens": 318,
+    "text": "---\ntype: knowledge\nstatus: active\nsummary: Windows lessons: Modern Standby, long paths, console encoding, file locks and PowerShell quirks.\naliases: [win11, PowerShell]\ntags: [knowledge, windows]\ncreated: 2026-10-01\nupdated: 2026-11-21\n---\n# Windows\n\n## Gotchas\n- 2026-10-04: the laptop wakes up in a bag and drains its battery: Modern Standby (S0 sleep) keeps networking on. Disable network in standby in the power settings, or use hibernate.\n- 2026-10-08: paths longer than 260 characters fail with \"file not found\" in older tools. Enable long paths (`LongPathsEnabled` in the registry) and `git config core.longpaths true`.\n- 2026-10-12: Python prints garbled characters (mojibake) in the console because it uses the code page, not UTF-8. Set `PYTHONUTF8=1` or call `sys.stdout.reconfigure(encoding=\"utf-8\")`.\n- 2026-10-16: deleting a folder fails with \"used by another process\" when an editor or antivirus has a file open. Find the holder with Resource Monitor's handle search.\n- 2026-11-21: Ctrl+C does not stop a background Python server started from PowerShell; send Ctrl+Break, or stop it by process ID.\n\n## How-to\n- 2026-10-22: run a script at logon without a console window: a Task Scheduler task with `pythonw.exe` and \"run whether user is logged on or not\".\n",
+    "properties": {
+      "type": "knowledge",
+      "status": "active",
+      "summary": "Windows lessons: Modern Standby, long paths, console encoding, file locks and PowerShell quirks.",
+      "aliases": [
+        "win11",
+        "PowerShell"
+      ],
+      "tags": [
+        "knowledge",
+        "windows"
+      ],
+      "created": "2026-10-01",
+      "updated": "2026-11-21"
+    },
+    "outline": [
+      {
+        "heading": "Windows",
+        "level": 1,
+        "line": 10,
+        "tokens": 258
+      },
+      {
+        "heading": "Gotchas",
+        "level": 2,
+        "line": 12,
+        "tokens": 216
+      },
+      {
+        "heading": "How-to",
+        "level": 2,
+        "line": 19,
+        "tokens": 40
+      }
+    ],
+    "resolved": {},
+    "tier": "full",
+    "lease": null
+  },
+  "Projects/invoice-cli.md": {
+    "note": "Projects/invoice-cli.md",
+    "hash": "a226dcefbd24",
+    "tokens": 217,
+    "text": "---\ntype: project\nstatus: active\nsummary: A command-line tool that renders invoices from YAML to PDF with a Jinja template.\naliases: [invoices]\ntags: [project]\ncreated: 2026-10-01\nupdated: 2026-11-16\n---\n# invoice-cli\n\n## Summary\n- 2026-10-01: Renders invoices from YAML files to PDF through an HTML template.\n\n## Decisions\n- 2026-10-08: amounts are stored as integer cents, never floats, so totals don't drift by a cent when lines are summed.\n- 2026-10-21: render PDFs with WeasyPrint rather than a headless browser, to keep installs small.\n\n## Gotchas\n- 2026-10-14: WeasyPrint on Windows needs the GTK runtime; without it the import fails with a missing DLL (`libgobject`).\n- 2026-11-16: invoice numbers repeated after two runs on the same day, because the counter file was read before the lock was taken. Take the file lock first, then read and write the counter.\n",
+    "properties": {
+      "type": "project",
+      "status": "active",
+      "summary": "A command-line tool that renders invoices from YAML to PDF with a Jinja template.",
+      "aliases": [
+        "invoices"
+      ],
+      "tags": [
+        "project"
+      ],
+      "created": "2026-10-01",
+      "updated": "2026-11-16"
+    },
+    "outline": [
+      {
+        "heading": "invoice-cli",
+        "level": 1,
+        "line": 10,
+        "tokens": 166
+      },
+      {
+        "heading": "Summary",
+        "level": 2,
+        "line": 12,
+        "tokens": 24
+      },
+      {
+        "heading": "Decisions",
+        "level": 2,
+        "line": 15,
+        "tokens": 59
+      },
+      {
+        "heading": "Gotchas",
+        "level": 2,
+        "line": 19,
+        "tokens": 82
+      }
+    ],
+    "resolved": {},
+    "tier": "full",
+    "lease": null
+  },
+  "Projects/weather-app.md": {
+    "note": "Projects/weather-app.md",
+    "hash": "51f66f47c62d",
+    "tokens": 283,
+    "text": "---\ntype: project\nstatus: active\nsummary: A small forecast web app: Flask backend, a cached weather API client and a static frontend.\naliases: [forecast app]\ntags: [project]\ncreated: 2026-10-01\nupdated: 2026-11-23\n---\n# weather-app\n\n## Summary\n- 2026-10-01: A small web app that shows a seven-day forecast for a saved list of cities.\n\n## Stack\n- 2026-10-01: Flask, the requests library, SQLite for the cache, plain HTML and CSS.\n\n## Decisions\n- 2026-10-12: cache forecast responses for 30 minutes in SQLite, because the weather API allows 1,000 calls a day on the free plan. **Superseded 2026-11-23:** the cache lasts 10 minutes since the paid plan.\n- 2026-10-20: store temperatures in Celsius and convert in the browser, so one cached response serves every unit setting.\n\n## Gotchas\n- 2026-10-15: the weather API returns HTTP 429 (rate limited) when the cache is cold after a deploy and every city refreshes at once. Stagger the refresh with a random delay.\n- 2026-11-05: forecast times shown an hour off after the clocks change: the API sends UTC and the page used the server's offset. Convert with the city's time zone name.\n",
+    "properties": {
+      "type": "project",
+      "status": "active",
+      "summary": "A small forecast web app: Flask backend, a cached weather API client and a static frontend.",
+      "aliases": [
+        "forecast app"
+      ],
+      "tags": [
+        "project"
+      ],
+      "created": "2026-10-01",
+      "updated": "2026-11-23"
+    },
+    "outline": [
+      {
+        "heading": "weather-app",
+        "level": 1,
+        "line": 10,
+        "tokens": 228
+      },
+      {
+        "heading": "Summary",
+        "level": 2,
+        "line": 12,
+        "tokens": 26
+      },
+      {
+        "heading": "Stack",
+        "level": 2,
+        "line": 15,
+        "tokens": 24
+      },
+      {
+        "heading": "Decisions",
+        "level": 2,
+        "line": 18,
+        "tokens": 86
+      },
+      {
+        "heading": "Gotchas",
+        "level": 2,
+        "line": 22,
+        "tokens": 89
+      }
+    ],
+    "resolved": {},
+    "tier": "full",
+    "lease": null
+  }
+}

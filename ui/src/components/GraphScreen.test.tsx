@@ -3,18 +3,17 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { type ReactNode, StrictMode } from "react";
+import { StrictMode } from "react";
 import type { VaultGraph } from "../api.ts";
-import type { VaultEvent } from "../event.ts";
-import type { EventClient, EventsSnapshot } from "../events.ts";
 import type { VaultGraphModel } from "../graph/model.ts";
 import { REFETCH_DEBOUNCE_MS } from "../graph/refresh.ts";
 import type { GraphHandlers, PresenceScene } from "../graph/renderer.ts";
 import { EventsContext } from "../live.ts";
-import { type Sighting, sight, sightingOf } from "../presence.ts";
+import { currentNote, NAVIGATE_EVENT } from "../notes/current.ts";
 import { POSITIONS_KEY } from "../graph/positions.ts";
 import { DEFAULT_VIEW, type GraphView, VIEW_KEY } from "../graph/view.ts";
 import { fakeEngine } from "../test/fakeEngine.ts";
+import { event, show, stream } from "../test/stream.tsx";
 import { GraphDisplay } from "./GraphDisplay.tsx";
 import { GraphScreen } from "./GraphScreen.tsx";
 
@@ -96,6 +95,7 @@ const VAULT: VaultGraph = {
       tokens: 40,
       updated: null,
       tags: [],
+      aliases: [],
     },
     {
       path: "Git.md",
@@ -106,6 +106,7 @@ const VAULT: VaultGraph = {
       tokens: 90,
       updated: null,
       tags: [],
+      aliases: [],
     },
     { path: null, target: "Someday" },
   ],
@@ -129,70 +130,6 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
 });
-
-/** The event stream as the screen reads it, set by the test: `push` adds events, newest last. */
-function stream() {
-  let snapshot: EventsSnapshot = {
-    connection: "live",
-    events: [],
-    sightings: new Map(),
-    profiles: [],
-  };
-  const listeners = new Set<() => void>();
-  const client = {
-    subscribe: (listener: () => void) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    getSnapshot: () => snapshot,
-  } as unknown as EventClient;
-  return {
-    client,
-    connect(connection: EventsSnapshot["connection"]) {
-      snapshot = { ...snapshot, connection };
-      act(() => {
-        for (const listener of listeners) listener();
-      });
-    },
-    push(...events: VaultEvent[]) {
-      const sightings = new Map<string, Sighting>(snapshot.sightings);
-      for (const event of events) sight(sightings, sightingOf(event));
-      snapshot = {
-        ...snapshot,
-        events: [...events].reverse().concat(snapshot.events),
-        sightings,
-      };
-      act(() => {
-        for (const listener of listeners) listener();
-      });
-    },
-  };
-}
-
-function show(ui: ReactNode, events = stream()) {
-  return {
-    ...render(<EventsContext value={events.client}>{ui}</EventsContext>),
-    events,
-  };
-}
-
-let seq = 0;
-function event(agent: string, kind: string, note: string | null, detail: Record<string, unknown> = {}): VaultEvent {
-  seq += 1;
-  const ts = new Date(Date.now() - 5_000 + seq).toISOString(); // one ms apart: the newest is the last pushed
-  return {
-    v: 1,
-    seq,
-    ts,
-    agent,
-    role: "dev",
-    session: `${agent}-1`,
-    kind,
-    note,
-    section: null,
-    detail,
-  };
-}
 
 describe("the live graph screen", () => {
   test("draws the vault, lays it out once, and saves where the notes settled", async () => {
@@ -300,6 +237,7 @@ describe("the live graph screen", () => {
         tokens: 9,
         updated: null,
         tags: [],
+        aliases: [],
       },
     ],
     edges: VAULT.edges,
@@ -447,6 +385,7 @@ describe("the live graph screen", () => {
           tokens: 5,
           updated: null,
           tags: [],
+          aliases: [],
         },
       ],
       edges: [...VAULT.edges, { src: "Git.md", dest: "Linux.md", target: "Linux", links: 1 }],
@@ -458,9 +397,11 @@ describe("the live graph screen", () => {
     events.push(event("moss", "append", "Git.md"));
     await act(() => vi.advanceTimersByTimeAsync(REFETCH_DEBOUNCE_MS / 2));
     events.push(event("moss", "create", "Linux.md")); // a burst: the wait starts again
-    await act(() => vi.advanceTimersByTimeAsync(REFETCH_DEBOUNCE_MS - 10));
+    // past the first write's wait (1.1 waits after it), well short of the second's: the clock also moves with real
+    // time here (shouldAdvanceTime), so the margin is wide, not 10 ms (a loaded machine once crossed that)
+    await act(() => vi.advanceTimersByTimeAsync(REFETCH_DEBOUNCE_MS * 0.6));
     expect(fetches()).toBe(1);
-    await act(() => vi.advanceTimersByTimeAsync(20));
+    await act(() => vi.advanceTimersByTimeAsync(REFETCH_DEBOUNCE_MS * 0.5));
     expect(fetches()).toBe(2); // one fetch for the burst
     expect(await screen.findByText("3 notes · 3 links · laying out…")).toBeDefined();
     expect(renderer.created).toBe(1); // the same drawing, the camera where it was
@@ -691,14 +632,13 @@ describe("the live graph screen", () => {
     expect(within(lines).getByText("finch")).toBeDefined();
     expect(within(lines).getByText("2 waiting")).toBeDefined();
 
-    // Open note: its summary tier, in a dialog; Escape closes it
+    // Open note: the note in the Notes screen's reading view (Task 3e): the URL names it, and the shell is told
+    const navigated = vi.fn();
+    window.addEventListener(NAVIGATE_EVENT, navigated);
     await userEvent.click(screen.getByRole("button", { name: "Open note" }));
-    const dialog = screen.getByRole("dialog", { name: "Git" });
-    expect(await within(dialog).findByText("How we use git, and what bit us.")).toBeDefined();
-    expect(within(dialog).getByText("Gotchas")).toBeDefined();
-    expect(engine.calls).toContain("GET /notes?path=Git.md&tier=summary");
-    await userEvent.keyboard("{Escape}");
-    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(location.pathname).toBe("/app/notes/Git.md");
+    expect(currentNote()).toBe("Git.md");
+    expect(navigated).toHaveBeenCalledTimes(1);
 
     // the lease ends: the panel asks again when something happens on the note
     engine.leases["Git.md"] = { leases: [], waiting: [] };
@@ -711,8 +651,9 @@ describe("the live graph screen", () => {
       renderer.handlers?.onOpen("Home.md");
     });
     expect(renderer.selected).toBe("Home.md");
-    expect((await screen.findByRole("alert")).textContent).toMatch(/The note didn't load/); // the fake has no summary
-    await userEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(currentNote()).toBe("Home.md");
+    expect(navigated).toHaveBeenCalledTimes(2);
+    window.removeEventListener(NAVIGATE_EVENT, navigated);
     act(() => {
       renderer.handlers?.onSelect(null);
     });
@@ -725,7 +666,7 @@ describe("the live graph screen", () => {
     });
     expect(screen.getByText(/Not written yet/)).toBeDefined();
     expect(screen.queryByRole("button", { name: "Open note" })).toBeNull();
-    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(currentNote()).toBe("Home.md"); // still the last note opened
   });
 
   test("audit L7: focus follows the panel: to the picked note's heading, and back to the agent that picked it", async () => {

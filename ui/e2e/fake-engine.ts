@@ -3,9 +3,10 @@
 // /sync, /graph (the real engine's answer for eval/vault, e2e/fixtures/graph.json, made by
 // tools/record_events/record_graph.py, which records each note's summary tier for /notes beside it), /leases (from the
 // events played so far), /agents (with the profiles in e2e/fixtures/profiles.json), /files (their
-// avatars) and /events, the last as a list or as an event stream. The events are a recording of the real engine's
-// stream (e2e/fixtures/events.json, made by tools/record_events/record_events.py), replayed as if they
-// were happening now: new `seq` and `ts`, at the recorded pace.
+// avatars), /versions (the notes the events played so far wrote), /notes/{note}/backlinks (recorded beside the
+// graph: e2e/fixtures/backlinks.json) and /events, the last as a list or as an event stream. The events are a
+// recording of the real engine's stream (e2e/fixtures/events.json, made by tools/record_events/record_events.py),
+// replayed as if they were happening now: new `seq` and `ts`, at the recorded pace.
 //
 //   node e2e/fake-engine.ts [--port 4719] [--speed 1]
 //
@@ -15,15 +16,18 @@
 // the last: a test that needs the scene from its start, once the screen is up, asks for it.
 // `POST /__fake/graph` (a `/graph` answer) changes the vault's graph until the next reset, and `POST /__fake/event`
 // (an event's fields; the rest filled in) records one event now: a test plays a write with the two.
+// `POST /__fake/note` (`{path, text}`) serves a note with that text in the reading view until the next reset: a test
+// shows the real renderer something the fixture vaults shouldn't hold (hostile diagrams, Task 3e audit L6).
 // `POST /__fake/burst` (`{rate, events}`) plays those events at `rate` a second, paced here rather than by the test:
 // the performance test's load. A reset stops it.
 import { createHash, randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { extname, join, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import type { VaultEvent } from "../src/event.ts";
 import type { AgentProfile, VaultGraph } from "../src/api.ts";
+import { GRAPH_KINDS } from "../src/graph/kinds.ts";
 import { presence } from "../src/presence.ts";
 import { profileFor } from "../src/profiles.ts";
 import { FAKE_PORT, FAKE_TOKEN, FAKE_VAULT } from "./constants.ts";
@@ -56,10 +60,23 @@ const fixtures = JSON.parse(readFileSync(join(import.meta.dirname, "fixtures", "
   files: Record<string, string>; // vault path -> fixture file
 };
 const recordedGraph = JSON.parse(readFileSync(join(import.meta.dirname, "fixtures", "graph.json"), "utf-8")) as VaultGraph;
-// each note's summary tier, recorded with the graph (tools/record_events/record_graph.py): what Open note shows
+// each note's summary tier, recorded with the graph (tools/record_events/record_graph.py): what the side panel shows
 const summaries = JSON.parse(readFileSync(join(import.meta.dirname, "fixtures", "summaries.json"), "utf-8")) as Record<
   string,
   unknown
+>;
+// and each note as the reading view reads it (full, with render; Task 3e)
+const notes = JSON.parse(readFileSync(join(import.meta.dirname, "fixtures", "notes.json"), "utf-8")) as Record<string, unknown>;
+// and the render fixture vault's notes (tests/fixtures/render, recorded beside the rendering tests), opened by their
+// URLs: code blocks, embeds and an image for the browser tests. They aren't in the graph, so the tree doesn't list them
+const RENDER_VAULT = join(import.meta.dirname, "..", "..", "tests", "fixtures", "render");
+const renderNotes = JSON.parse(
+  readFileSync(join(import.meta.dirname, "..", "src", "notes", "fixtures", "render.json"), "utf-8"),
+) as Record<string, unknown>;
+// and each note's backlinks, linked and unlinked (the reading view's right column; the same recorder)
+const backlinks = JSON.parse(readFileSync(join(import.meta.dirname, "fixtures", "backlinks.json"), "utf-8")) as Record<
+  string,
+  { linked: unknown[]; unlinked: unknown[] }
 >;
 // the engine's headers for a vault file (docs/http-api.md, "Vault files")
 const FILE_HEADERS = ENGINE_HEADERS.file_headers;
@@ -83,6 +100,7 @@ const state = {
   streams: new Set<Stream>(),
   timers: [] as NodeJS.Timeout[],
   graph: recordedGraph, // what GET /graph answers: the recording's, until a test sets another
+  notes: new Map<string, unknown>(), // what POST /__fake/note set: a note's full tier, until the next reset
 };
 
 function play(): void {
@@ -106,6 +124,7 @@ function reset(replay = true): void {
   state.streams.clear();
   state.timers = [];
   state.graph = recordedGraph;
+  state.notes.clear();
   if (replay) play();
 }
 
@@ -186,7 +205,9 @@ async function body(req: IncomingMessage): Promise<unknown> {
 function serveUi(res: ServerResponse, path: string): void {
   const rest = decodeURIComponent(path.replace(/^\/app\/?/, ""));
   let file = resolve(UI_DIST, rest);
-  if (!file.startsWith(UI_DIST + sep) || rest === "" || extname(rest) === "") {
+  // as the engine does: a path that isn't a built file is a screen's path (`/app/notes/Knowledge/Git.md`), and the page
+  // routes it; only a missing asset is 404
+  if (!file.startsWith(UI_DIST + sep) || rest === "" || !existsSync(file) || !statSync(file).isFile()) {
     if (rest.startsWith("assets/")) {
       json(res, 404, { error: "not_found", message: "No such file." });
       return;
@@ -228,7 +249,13 @@ function agents(): unknown[] {
 }
 
 function serveFile(res: ServerResponse, path: string): void {
-  const fixture = fixtures.files[decodeURIComponent(path.replace(/^\/files\//, ""))];
+  const vaultPath = decodeURIComponent(path.replace(/^\/files\//, ""));
+  if (vaultPath === "Diagram.svg") {
+    res.writeHead(200, { "Content-Type": CONTENT_TYPES[".svg"] ?? "image/svg+xml", ...FILE_HEADERS });
+    res.end(readFileSync(join(RENDER_VAULT, vaultPath)));
+    return;
+  }
+  const fixture = fixtures.files[vaultPath];
   if (fixture === undefined) {
     json(res, 404, { error: "not_found", message: "No such image in the vault (/files serves images only)." });
     return;
@@ -290,6 +317,19 @@ const server = createServer((req, res) => {
           );
         });
         json(res, 200, { burst: events.length });
+      });
+      return;
+    }
+    if (route === "POST /__fake/note") {
+      void body(req).then((sent) => {
+        const { path, text } = (sent ?? {}) as { path?: unknown; text?: unknown };
+        if (typeof path !== "string" || typeof text !== "string") {
+          json(res, 400, { error: "bad_request" });
+          return;
+        }
+        const hash = createHash("sha256").update(text).digest("hex").slice(0, 12);
+        state.notes.set(path, { note: path, hash, tokens: Math.ceil(text.length / 4), text, properties: {}, outline: [], resolved: {}, tier: "full", lease: null });
+        json(res, 200, { note: path });
       });
       return;
     }
@@ -369,11 +409,18 @@ const server = createServer((req, res) => {
         return;
       }
       case "GET /notes": {
-        const summary = summaries[url.searchParams.get("path") ?? ""];
-        if (summary === undefined || url.searchParams.get("tier") !== "summary") {
+        const path = url.searchParams.get("path") ?? "";
+        const tier = url.searchParams.get("tier");
+        const answer =
+          tier === "summary"
+            ? summaries[path]
+            : tier === "full" && url.searchParams.get("render") === "1"
+              ? (state.notes.get(path) ?? notes[path] ?? renderNotes[path])
+              : undefined;
+        if (answer === undefined) {
           json(res, 404, { error: "not_found", message: "No note matches." });
         } else {
-          json(res, 200, summary);
+          json(res, 200, answer);
         }
         return;
       }
@@ -389,6 +436,34 @@ const server = createServer((req, res) => {
         }
         return;
       default:
+        if (req.method === "GET" && url.pathname.startsWith("/versions/")) {
+          // the note's versions, as the events played so far wrote it: newest first
+          const path = decodeURIComponent(url.pathname.slice("/versions/".length));
+          const versions = state.events
+            .filter((event) => event.note === path && GRAPH_KINDS.has(event.kind))
+            .reverse()
+            .map((event) => ({
+              seq: event.seq,
+              ts: event.ts,
+              op: event.kind,
+              hash: `h${String(event.seq)}`,
+              parent: null,
+              agent: event.agent,
+              role: event.role,
+              session: event.session,
+              review: false,
+              path,
+            }));
+          json(res, 200, { note: path, versions });
+          return;
+        }
+        if (req.method === "GET" && /^\/notes\/[^/]+\/backlinks$/.test(url.pathname)) {
+          const path = decodeURIComponent(url.pathname.split("/")[2] ?? "");
+          const found = backlinks[path] ?? { linked: [], unlinked: [] };
+          const unlinked = url.searchParams.get("unlinked") === "1" ? found.unlinked : [];
+          json(res, 200, { note: path, linked: found.linked, unlinked });
+          return;
+        }
         if (req.method === "GET" && url.pathname.startsWith("/files/")) {
           serveFile(res, url.pathname);
           return;

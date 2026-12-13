@@ -184,6 +184,10 @@ event; Phase 4's review queue reads it.
 **P2** `set-props <note> key=value… [--unset KEY]… [--if-match HASH]`
 - Changes frontmatter keys, editing only their lines; every other byte, comments included, stays as it was.
 - `key=[a, b]` is a list; a key written as a block list stays a block list. New keys go at the end.
+- A key whose value is written over several lines (a string or `[ … ]` list continued on the next lines, a `>` or `|`
+  block, a nested mapping) is refused, code 2, nothing written: the engine reads only its first line, so rewriting it
+  would leave the rest behind and break the frontmatter. Change it in an editor (Task 3e; reading those forms is
+  issue #50). The note's other keys can still be set.
 - `id` and `updated` are the engine's and can't be set. Schema checks apply: a `summary` over the limit, or a
   `type` whose folders don't include the note's, is refused.
 

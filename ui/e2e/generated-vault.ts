@@ -40,6 +40,7 @@ export function generatedVault(notes: number, links: number, seed = 7): VaultGra
       tokens: 50 + Math.floor(rnd() * 2000),
       updated: new Date(Date.UTC(2026, 11, 1) - age * 86_400_000).toISOString().slice(0, 10),
       tags: rnd() < 0.7 ? [pick(TAGS)] : [],
+      aliases: [],
     });
   }
   const unresolved = Math.round(notes * 0.02);

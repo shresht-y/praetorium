@@ -29,13 +29,13 @@ import {
   visibility,
 } from "../graph/view.ts";
 import { useEvents, useNow, useProfiles } from "../live.ts";
+import { openNote } from "../notes/current.ts";
 import { type ActiveState, PRESENCE_S, presenceOf } from "../presence.ts";
 import { badgeColor, safeColor } from "../profiles.ts";
 import { screen } from "../screens.ts";
 import { ActiveNotes } from "./ActiveNotes.tsx";
 import { GraphDisplay, groupColor } from "./GraphDisplay.tsx";
 import { GraphPanel, type PanelLink, type PanelNote } from "./GraphPanel.tsx";
-import { NoteDialog } from "./NoteDialog.tsx";
 
 type Loaded = { state: "loading" } | { state: "failed"; message: string } | { state: "ready"; graph: VaultGraph };
 type Layout = "loading" | "running" | "settled"; // "loading" until the engine answers
@@ -52,6 +52,13 @@ const NO_LINKS: { out: PanelLink[]; in: PanelLink[] } = { out: [], in: [] };
 
 function plural(n: number, one: string, many: string): string {
   return `${n.toLocaleString()} ${n === 1 ? one : many}`;
+}
+
+/** Open note (a double click, or the panel's button): the note in the Notes screen's reading view (Task 3e), out of
+ * fullscreen first so the Notes screen can show. */
+function openInNotes(path: string): void {
+  if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
+  openNote(path);
 }
 
 /** Fullscreen through the browser where it can (desktop browsers, Android); else (an iPhone) the screen fills the
@@ -104,7 +111,6 @@ export function GraphScreen() {
   const [loaded, setLoaded] = useState<Loaded>({ state: "loading" });
   const [first, setFirst] = useState<VaultGraph | null>(null); // the first answer with notes: the model's start
   const [selected, setSelected] = useState<Pick | null>(null); // the note picked: the side panel shows it
-  const [opened, setOpened] = useState<string | null>(null); // the note open in the dialog
   const [view, setView] = useState<"graph" | "list">("graph"); // the graph, or the list of active notes
   const [display, setDisplay] = useState<GraphView>(loadView); // filters, color groups, local mode (view.ts)
   const [showDisplay, setShowDisplay] = useState(false); // the display panel is open
@@ -251,7 +257,7 @@ export function GraphScreen() {
       },
       onOpen: (key) => {
         setSelected(pickOf(graph, key));
-        if (graph.hasNode(key) && !graph.getNodeAttribute(key, "unresolved")) setOpened(key); // nothing to open
+        if (graph.hasNode(key) && !graph.getNodeAttribute(key, "unresolved")) openInNotes(key); // nothing to open
       },
     });
     renderer.current = drawing;
@@ -450,9 +456,6 @@ export function GraphScreen() {
     () => (pickedKey === null ? 0 : (events.find((event) => event.note === pickedKey)?.seq ?? 0)),
     [events, pickedKey],
   );
-  const closeNote = useCallback(() => {
-    setOpened(null);
-  }, []);
 
   const notes = latest?.nodes.filter((node) => node.path !== null).length ?? 0;
   return (
@@ -608,11 +611,10 @@ export function GraphScreen() {
           links={links}
           version={version}
           onPick={pickAndCentre}
-          onOpen={setOpened}
+          onOpen={openInNotes}
           onClear={clearPick}
         />
       </div>
-      {opened !== null && <NoteDialog path={opened} title={titleOf(opened) ?? opened} onClose={closeNote} />}
     </section>
   );
 }

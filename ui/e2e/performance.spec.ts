@@ -86,7 +86,7 @@ test("the live graph at 5,000 notes and 20,000 links: first draw under 3 s, fram
     const path = `Inbox/New ${String(i)}.md`;
     const hub = vault.nodes[i]?.path ?? "";
     current = {
-      nodes: [...current.nodes, { path, id: null, title: `New ${String(i)}`, type: null, status: null, tokens: 20, updated: null, tags: [] }],
+      nodes: [...current.nodes, { path, id: null, title: `New ${String(i)}`, type: null, status: null, tokens: 20, updated: null, tags: [], aliases: [] }],
       edges: [...current.edges, { src: path, dest: hub, target: hub, links: 1 }],
     };
     expect((await request.post("/__fake/graph", { data: current })).ok()).toBe(true);

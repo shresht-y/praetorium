@@ -118,7 +118,7 @@ the agents on it now (each with its state and the time of its latest event), its
 (asked again whenever an event touches the note), and its links each way, each of which picks the note at its other
 end. The back button, Escape in the panel, or a click on the graph's background clears the pick. When the pick is
 made or cleared from the panel, focus moves with it: to the picked note's heading, and back to the agent that picked
-it. Open note's dialog keeps Tab inside it until it closes.
+it. Open note (or a double click on the note) opens it in the Notes screen's reading view (Task 3e).
 
 The reader's display settings change what the graph shows, never what the stream says (`view.ts`). They are kept in
 the browser, per engine:

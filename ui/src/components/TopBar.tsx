@@ -1,9 +1,12 @@
-import { LogOut } from "lucide-react";
+import { FileSearch, LogOut } from "lucide-react";
 import type { SyncStatus } from "../api.ts";
 import type { Connection } from "../events.ts";
 import { ago, type EngineStatus } from "../hooks.ts";
 import { useEvents } from "../live.ts";
+import { useCurrentNote } from "../notes/current.ts";
+import { foldersOf, titleOfPath } from "../notes/tree.ts";
 import { type ScreenId, screen } from "../screens.ts";
+import { switcherShortcut } from "./QuickSwitcher.tsx";
 
 type Tone = "ok" | "warn" | "error" | "unknown";
 
@@ -40,12 +43,14 @@ export function TopBar({
   onSignOut,
   signOutError = null,
   compact,
+  onSwitch,
 }: {
   active: ScreenId;
   status: EngineStatus;
   onSignOut: () => void;
   signOutError?: string | null;
   compact: boolean;
+  onSwitch: () => void; // the quick switcher
 }) {
   const { health, sync, reachable } = status;
   const engine: { text: string; tone: Tone } =
@@ -56,14 +61,29 @@ export function TopBar({
         : { text: "Engine unreachable", tone: "error" };
   const synced = describeSync(sync);
   const stream = describeConnection(useEvents().connection);
+  const note = useCurrentNote();
+  // on the Notes screen the breadcrumb follows the open note: its folders, then its title (Task 3e)
+  const trail = active === "notes" && note !== null ? foldersOf(note) : null;
   return (
     <header className="topbar">
       <nav aria-label="Breadcrumb" className="crumbs">
         <ol>
           <li className="crumb-vault">{health?.vault ?? "…"}</li>
-          <li className="crumb-current" aria-current="page">
-            {screen(active).title}
-          </li>
+          {trail === null || note === null ? (
+            <li className="crumb-current" aria-current="page">
+              {screen(active).title}
+            </li>
+          ) : (
+            <>
+              <li>{screen(active).title}</li>
+              {trail.map((folder) => (
+                <li key={folder}>{folder.split("/").pop()}</li>
+              ))}
+              <li className="crumb-current" aria-current="page">
+                {titleOfPath(note)}
+              </li>
+            </>
+          )}
         </ol>
       </nav>
       <div className="status" role="status" aria-live="polite">
@@ -80,6 +100,16 @@ export function TopBar({
           {compact ? <span className="visually-hidden">{stream.text}</span> : stream.text}
         </span>
       </div>
+      <button
+        type="button"
+        className="icon-button"
+        aria-label="Open a note"
+        aria-keyshortcuts="Control+O Meta+O"
+        title={`Open a note (${switcherShortcut()})`}
+        onClick={onSwitch}
+      >
+        <FileSearch size={18} aria-hidden="true" />
+      </button>
       {signOutError !== null && (
         <span className="signout-error" role="alert">
           {signOutError}

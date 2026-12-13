@@ -140,11 +140,31 @@ praetoriumd sync resume --vault PATH          # lift a halt after a conflict (se
     `Cache-Control: public, max-age=31536000, immutable`; everything else, the page included, is `no-cache`.
   - **The page** carries `X-Frame-Options: DENY` and a `Content-Security-Policy` that lets it load only what the
     engine serves: `default-src 'self'`, scripts from the engine only, inline styles allowed, images from the
-    engine, `data:` and `blob:`, workers from the engine and `blob:`, no framing, no plugins.
+    engine, `data:` and `blob:`, workers from the engine and `blob:`, no framing, no plugins. So the reading view
+    (Task 3e) shows a note's image on the web (`![alt](https://…)`) as a link to it, `Image: alt ↗`, opened in a
+    new tab: loading it would tell the image's host who reads the note, and when.
   - Without a build (no `index.html`), `/app/` is `404` saying so.
   - **`?theme=<id>`** on a page address (Task 3d) shows that color preset for the visit: `synapse` (the default),
     `grey-matter` or `brainbow`, any letter case; anything else is the default. The page reads it; the engine
     ignores it, and nothing is saved (Settings › Appearance, Task 3l, will save a choice).
+  - **Notes** (Task 3e): `/app/notes/<path>` opens a note in the reading view, each path segment percent-encoded
+    (`/app/notes/Knowledge/SQLite%20engine.md`). The hash names a place in it, percent-encoded as a whole: a heading
+    (`#Gotchas`), a heading path through its sections as in a wikilink (`Git#Gotchas`, written `#Git%23Gotchas`), or a
+    block (`#%5Eblock-id`, or `#^block-id` as typed). The note's file name is shown as its title; a first `#` heading
+    that only repeats it (named exactly the same) is hidden, and a jump to it goes to the title (owner decision
+    2026-12-13). A ```` ```mermaid ```` block is drawn as a diagram, its code kept for Copy and shown with a line
+    saying why when it can't be drawn (owner decision 2026-12-13). It is loaded only when a note on screen has a
+    diagram. Mermaid runs in its strict mode (no scripts, links that run code or click handlers), and more is shut
+    than that, so this holds without the policy above too: labels are text (no HTML, no form, no image), nothing in
+    a diagram names a file outside it, its only links are to the web (opened in a new tab without a referrer; any
+    other link is its text), and a diagram's own settings (front matter, `%%{init}%%`) can't change any of it, nor
+    the theme, its CSS or fonts. So diagrams draw in the hub's colours. They are laid out by dagre: the ELK layout
+    (`layout: elk`) isn't included, for its licence.
+    `/app/notes` alone shows the note opened last in this browser
+    (local storage, `praetorium.note.v1`). **Ctrl+O** (⌘O on a Mac), or the top bar's button, opens the quick switcher. It
+    finds a note by title, alias or path; with nothing typed, it lists the notes opened lately (the last 100, kept
+    in this browser's local storage under `praetorium.recent.v1`, never sent to the engine), then the rest, last
+    updated first.
 - **Signing in from a browser** (Task 3a; `src/praetorium/sessions.py`):
 
   | Method and path | Body | Returns |
@@ -230,12 +250,12 @@ praetoriumd sync resume --vault PATH          # lift a halt after a conflict (se
 | Method and path | Query | Returns |
 |---|---|---|
 | `GET /search` | `q`, `unit` (`bullet`, `section`, `note`), `limit` (1–200, default 8; with `recall`, the vault's), `budget`, `all`, `recall` (P2: `q` is a message; the bullets to attach, or none, as `prae search --recall`) | `{results: [{unit, note, section, line, block, score, tokens, text}], tokens}`; with `recall`, each result also has `strength` |
-| `GET /notes/{note}` | `tier` (`summary`, `section`, `full`), `section`, `block`, `wait` (seconds) | the note slice as `prae read --json` gives it: `tier` (which read it was), `hash` (and `section_hash` for a section) and `lease`, someone else's lease on what was read, else `null` |
+| `GET /notes/{note}` | `tier` (`summary`, `section`, `full`), `section`, `block`, `wait` (seconds), `render` | the note slice as `prae read --json` gives it: `tier` (which read it was), `hash` (and `section_hash` for a section) and `lease`, someone else's lease on what was read, else `null`. With `render` (the hub's reading view, Task 3e; any tier), also `properties` (the frontmatter, in file order: strings and string lists, as written), `outline` (as the summary tier gives it, with the same token costs) and `resolved`: each distinct target written anywhere in the note (`[[target#heading\|alias]]`'s `target`; a markdown link's path, URL-decoded; `""` for a link to the note itself) mapped to the vault path it resolves to (a note or an attachment), else `null`. A target resolves the same way wherever it is written in one note, so the map resolves every link in the text, frontmatter included |
 | `GET /notes/{note}/neighbors` | `hops` (1–5), `in`, `out`, `limit` | `{note, neighbors: [...]}` |
 | `GET /notes/{note}/backlinks` | `unlinked` | `{note, linked: [...], unlinked: [...]}` |
-| `GET /graph` | `local` (a note), `hops` | `{nodes: [{path, id, title, type, status, tokens, updated, tags}], edges: [{src, dest, target, links}]}`; `updated` is the note's `updated` property (`null` if it has none) and `tags` its tags without `#` (frontmatter first, then inline); unresolved targets are nodes with `path: null` and `target`, and their edges have `dest: null`; `links` counts the links one edge stands for. The answer carries an `ETag` (a hash of its body); a request whose `If-None-Match` names it gets `304` with no body. It stays `Cache-Control: no-store`, so the browser keeps nothing on disk: the hub keeps its last answer in memory and revalidates it itself |
+| `GET /graph` | `local` (a note), `hops` | `{nodes: [{path, id, title, type, status, tokens, updated, tags, aliases}], edges: [{src, dest, target, links}]}`; `updated` is the note's `updated` property (`null` if it has none), `tags` its tags without `#` (frontmatter first, then inline) and `aliases` its `aliases` property as a list (empty without one; the quick switcher's, Task 3e); unresolved targets are nodes with `path: null` and `target`, and their edges have `dest: null`; `links` counts the links one edge stands for. The answer carries an `ETag` (a hash of its body); a request whose `If-None-Match` names it gets `304` with no body. It stays `Cache-Control: no-store`, so the browser keeps nothing on disk: the hub keeps its last answer in memory and revalidates it itself |
 | `GET /agents` | | `{agents: [{agent, role, session, state, kind, note, section, ts, profile, profile_by}], profiles: [{name, path, role, title, summary, status, active, color, avatar, avatar_version, reports_to}]}`: `agents` are the agents seen in the last hour, newest first, and `state` follows the presence rule in [events](events.md); `profiles` are every agent profile in the vault, seen lately or not (see "Agent profiles") |
-| `GET /versions/{note}` | `limit` | `{note, versions: [{seq, ts, op, hash, parent, agent, session, review, path}]}` |
+| `GET /versions/{note}` | `limit` | `{note, versions: [{seq, ts, op, hash, parent, agent, role, session, review, path}]}`: newest first; `role` is the writer's, so the hub finds its profile as `/agents` does (Task 3e) |
 | `GET /versions/{note}/{hash}` | | `{note, hash, text}`: the note's text at that version |
 | `GET /leases` | `note` | `{leases: [...], waiting: [...]}`; a lease's `token` appears only for its holder |
 | `GET /health` | | `{version, vault, pid, started, listening, waiting, git_sync}`: the engine itself; `vault` is the vault folder's name (the UI's breadcrumb starts with it). `listening` and `waiting` are URLs; `waiting` holds the listen addresses this machine doesn't have yet (see "Listening") |

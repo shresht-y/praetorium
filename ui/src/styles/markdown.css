@@ -1,0 +1,609 @@
+/* The reading view's rendered markdown (Task 3e, notes/markdown.ts). Only the theme's tokens, in pairs the readability
+   checks cover (theme/readability.ts): text on the ground and on raised surfaces, links on the ground, the accent on a
+   selected chip; callout and status colors are marks (borders, dots), never text. */
+.markdown {
+  max-width: 76ch;
+  color: var(--color-text);
+  font-size: var(--text-md);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.markdown > :first-child {
+  margin-top: 0;
+}
+
+.markdown :is(p, ul, ol, table, pre, blockquote, .callout, hr) {
+  margin: 0 0 var(--space-4);
+}
+
+.markdown :is(h1, h2, h3, h4, h5, h6) {
+  margin: var(--space-6) 0 var(--space-3);
+  font-family: var(--font-display);
+  font-weight: var(--weight-bold);
+  line-height: 1.25;
+  scroll-margin-top: var(--space-4);
+}
+
+/* the note's first heading when it only repeats the title shown above the note (owner decision 2026-12-13) */
+.markdown .is-repeated-title {
+  display: none;
+}
+
+.markdown h1 {
+  font-size: var(--text-2xl);
+}
+
+.markdown h2 {
+  font-size: var(--text-xl);
+}
+
+.markdown h3 {
+  font-size: var(--text-lg);
+}
+
+.markdown :is(h4, h5, h6) {
+  font-size: var(--text-md);
+}
+
+.markdown :is(ul, ol) {
+  padding-inline-start: var(--space-5);
+}
+
+.markdown li > :is(ul, ol) {
+  margin-bottom: 0;
+}
+
+.markdown li + li {
+  margin-top: var(--space-1);
+}
+
+.markdown a {
+  color: var(--color-link);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--color-link) 40%, transparent);
+  text-underline-offset: 2px;
+}
+
+.markdown a:hover {
+  text-decoration-color: currentColor;
+}
+
+/* a link to a note not written yet: there, but nowhere to go */
+.markdown .is-unresolved {
+  color: var(--color-text-muted);
+  text-decoration: underline dashed;
+  text-decoration-color: var(--color-text-faint);
+  text-underline-offset: 2px;
+  cursor: default;
+}
+
+.markdown .external-link::after {
+  content: "↗";
+  margin-inline-start: 2px;
+  font-size: 0.8em;
+}
+
+.markdown .tag {
+  display: inline-block;
+  padding: 0 var(--space-2);
+  border-radius: 999px;
+  background: var(--color-bg-selected);
+  color: var(--color-accent);
+  font-size: 0.9em;
+  line-height: 1.6;
+}
+
+.markdown mark {
+  padding: 0 2px;
+  border-bottom: 2px solid var(--color-warn);
+  border-radius: 2px;
+  background: var(--color-bg-selected);
+  color: var(--color-text);
+}
+
+.markdown :not(pre) > code {
+  padding: 1px var(--space-1);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-raised);
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+}
+
+.markdown pre {
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  overflow-x: auto;
+  background: var(--color-bg-rail);
+  color: var(--color-text);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  line-height: var(--leading);
+  tab-size: 4;
+}
+
+/* code blocks: a toolbar (language, Wrap, Copy), lines numbered by CSS (not copied), colours by role */
+.markdown .code-block {
+  margin: 0 0 var(--space-4);
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-rail);
+}
+
+.markdown .code-toolbar {
+  display: flex;
+  gap: var(--space-1);
+  align-items: center;
+  padding: var(--space-1) var(--space-2) var(--space-1) var(--space-4);
+  border-bottom: 1px solid var(--color-border);
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
+
+.markdown .code-lang {
+  margin-inline-end: auto;
+  font-family: var(--font-mono);
+}
+
+.markdown .code-action {
+  padding: 2px var(--space-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--color-text-muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.markdown .code-action:hover {
+  border-color: var(--color-border);
+  color: var(--color-text);
+}
+
+.markdown .code-action[aria-pressed="true"] {
+  background: var(--color-bg-selected);
+  color: var(--color-accent);
+}
+
+.markdown .code-block code {
+  counter-reset: line;
+}
+
+.markdown .code-block .line {
+  counter-increment: line;
+}
+
+.markdown .code-block .line::before {
+  content: counter(line);
+  display: inline-block;
+  width: 3ch;
+  margin-inline-end: var(--space-3);
+  color: var(--color-text-faint);
+  text-align: end;
+  user-select: none;
+}
+
+.markdown .code-block.is-wrapped pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.markdown .code-block.is-wrapped .line {
+  display: inline-block;
+  padding-inline-start: calc(3ch + var(--space-3));
+  text-indent: calc(-3ch - var(--space-3));
+}
+
+/* a Mermaid diagram (notes/diagram.ts): drawn above its code, which is kept for Copy and shown if it can't be drawn */
+.markdown .code-block[data-diagram="yes"] pre,
+.markdown .code-block[data-lang="mermaid"] [data-action="wrap"] {
+  display: none;
+}
+
+.markdown .diagram {
+  margin: 0;
+  overflow-x: auto;
+  padding: var(--space-4);
+  background: var(--color-bg);
+  text-align: center;
+}
+
+.markdown .diagram svg {
+  max-width: 100%;
+  height: auto;
+}
+
+.markdown .diagram-error {
+  margin: 0;
+  padding: var(--space-2) var(--space-4) 0;
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
+
+.markdown .tok-keyword {
+  color: var(--color-accent);
+}
+
+.markdown .tok-function,
+.markdown .tok-link {
+  color: var(--color-link);
+}
+
+.markdown .tok-string,
+.markdown .tok-string-expression,
+.markdown .tok-inserted {
+  color: var(--color-ok);
+}
+
+.markdown .tok-constant,
+.markdown .tok-changed {
+  color: var(--color-warn);
+}
+
+.markdown .tok-deleted {
+  color: var(--color-error);
+}
+
+.markdown .tok-comment {
+  color: var(--color-text-muted);
+  font-style: italic;
+}
+
+.markdown .tok-punctuation {
+  color: var(--color-text-muted);
+}
+
+.markdown blockquote {
+  padding: var(--space-1) var(--space-4);
+  border-inline-start: 3px solid var(--color-border-strong);
+  color: var(--color-text-muted);
+}
+
+.markdown hr {
+  border: none;
+  border-top: 1px solid var(--color-border);
+}
+
+.markdown table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+
+.markdown :is(th, td) {
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--color-border);
+  text-align: start;
+}
+
+.markdown th {
+  background: var(--color-bg-raised);
+  font-weight: var(--weight-medium);
+}
+
+.markdown img {
+  max-width: 100%;
+  height: auto;
+}
+
+/* task lists: the box stands where the bullet was */
+.markdown .task-list-item {
+  list-style: none;
+}
+
+.markdown .task-checkbox {
+  margin: 0 var(--space-2) 0 calc(-1 * var(--space-5) + var(--space-1));
+  accent-color: var(--color-accent);
+  vertical-align: -2px;
+}
+
+.markdown .task-list-item[data-task]:not([data-task=" "]) {
+  color: var(--color-text-muted);
+}
+
+.markdown .task-list-item[data-task="x"],
+.markdown .task-list-item[data-task="X"] {
+  text-decoration: line-through;
+  text-decoration-color: var(--color-text-faint);
+}
+
+/* callouts: the kind's color marks the edge and the dot; the text stays the text's */
+.markdown .callout {
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--color-border);
+  border-inline-start: 3px solid var(--color-reading);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-raised);
+}
+
+.markdown .callout[data-callout-kind="abstract"],
+.markdown .callout[data-callout-kind="tip"] {
+  border-inline-start-color: var(--color-accent);
+}
+
+.markdown .callout[data-callout-kind="abstract"] > .callout-title > .callout-icon,
+.markdown .callout[data-callout-kind="tip"] > .callout-title > .callout-icon {
+  background: var(--color-accent);
+}
+
+.markdown .callout[data-callout-kind="success"] {
+  border-inline-start-color: var(--color-ok);
+}
+
+.markdown .callout[data-callout-kind="success"] > .callout-title > .callout-icon {
+  background: var(--color-ok);
+}
+
+.markdown .callout[data-callout-kind="question"],
+.markdown .callout[data-callout-kind="warning"] {
+  border-inline-start-color: var(--color-warn);
+}
+
+.markdown .callout[data-callout-kind="question"] > .callout-title > .callout-icon,
+.markdown .callout[data-callout-kind="warning"] > .callout-title > .callout-icon {
+  background: var(--color-warn);
+}
+
+.markdown .callout[data-callout-kind="failure"],
+.markdown .callout[data-callout-kind="danger"],
+.markdown .callout[data-callout-kind="bug"] {
+  border-inline-start-color: var(--color-error);
+}
+
+.markdown .callout[data-callout-kind="failure"] > .callout-title > .callout-icon,
+.markdown .callout[data-callout-kind="danger"] > .callout-title > .callout-icon,
+.markdown .callout[data-callout-kind="bug"] > .callout-title > .callout-icon {
+  background: var(--color-error);
+}
+
+.markdown .callout[data-callout-kind="example"] {
+  border-inline-start-color: var(--color-group-5);
+}
+
+.markdown .callout[data-callout-kind="example"] > .callout-title > .callout-icon {
+  background: var(--color-group-5);
+}
+
+.markdown .callout[data-callout-kind="quote"] {
+  border-inline-start-color: var(--color-text-faint);
+}
+
+.markdown .callout[data-callout-kind="quote"] > .callout-title > .callout-icon {
+  background: var(--color-text-faint);
+}
+
+.markdown .callout-title {
+  display: flex;
+  gap: var(--space-2);
+  align-items: baseline;
+  font-weight: var(--weight-bold);
+}
+
+.markdown summary.callout-title {
+  cursor: pointer;
+  list-style: none;
+}
+
+.markdown summary.callout-title::-webkit-details-marker {
+  display: none;
+}
+
+.markdown summary.callout-title::after {
+  content: "›";
+  margin-inline-start: auto;
+  color: var(--color-text-muted);
+  transition: transform 120ms ease;
+}
+
+.markdown details.callout[open] > summary.callout-title::after {
+  transform: rotate(90deg);
+}
+
+.markdown .callout-icon {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--color-reading);
+  transform: translateY(-1px);
+}
+
+.markdown .callout-content {
+  margin-top: var(--space-2);
+}
+
+.markdown .callout-content > :last-child {
+  margin-bottom: 0;
+}
+
+/* embeds: another note, or a part of one, shown in place; images; files Praetorium doesn't show, named */
+.markdown .embed-note {
+  display: block;
+  margin: var(--space-2) 0;
+}
+
+.markdown .embed-content {
+  display: block;
+  padding: var(--space-2) var(--space-4);
+  border-inline-start: 2px solid var(--color-border-strong);
+}
+
+.markdown .embed-note:has(> .embed-content) > .embed-fallback {
+  display: none;
+}
+
+.markdown .embed-header {
+  float: right;
+  margin-inline-start: var(--space-3);
+  font-size: var(--text-sm);
+}
+
+.markdown .embed-body {
+  display: block;
+}
+
+.markdown .embed-body > .markdown-part > :first-child {
+  margin-top: 0;
+}
+
+.markdown .embed-body > .markdown-part > :last-child {
+  margin-bottom: 0;
+}
+
+.markdown .embed-notice {
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
+
+.markdown .embed-file,
+.markdown .embed.is-unresolved {
+  display: inline-block;
+  padding: var(--space-1) var(--space-3);
+  border: 1px dashed var(--color-border-strong);
+  border-radius: var(--radius-md);
+  color: var(--color-text-muted);
+}
+
+.markdown .is-file:not(a) {
+  color: var(--color-text-muted);
+  cursor: default;
+}
+
+.markdown .embed-image {
+  border-radius: var(--radius-sm);
+}
+
+.markdown .footnotes {
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
+
+/* where a link landed: marked for a moment */
+.markdown .is-target {
+  animation: target-mark 1.6s ease-out;
+}
+
+@keyframes target-mark {
+  from {
+    background: var(--color-bg-selected);
+  }
+
+  to {
+    background: transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .markdown .is-target {
+    animation: none;
+  }
+
+  .markdown summary.callout-title::after {
+    transition: none;
+  }
+}
+
+/* a note's properties (read-only), and who wrote it */
+.markdown .note-properties {
+  margin: 0 0 var(--space-5);
+  padding-bottom: var(--space-3);
+  border-bottom: 1px solid var(--color-border);
+  font-size: var(--text-sm);
+}
+
+.markdown .property-list {
+  margin: 0;
+}
+
+.markdown .property {
+  display: grid;
+  grid-template-columns: minmax(96px, 160px) minmax(0, 1fr);
+  gap: var(--space-3);
+  align-items: baseline;
+  padding: var(--space-1) 0;
+}
+
+/* a narrow reader (a phone, a slim pane): the names take less of the line */
+@container note-reader (max-width: 519px) {
+  .markdown .property {
+    grid-template-columns: 88px minmax(0, 1fr);
+    gap: var(--space-2);
+  }
+}
+
+.markdown .property-name {
+  overflow: hidden;
+  color: var(--color-text-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.markdown .property-value {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  margin: 0;
+}
+
+.markdown .property-item + .property-item::before {
+  content: "·";
+  margin-inline-end: var(--space-2);
+  color: var(--color-text-faint);
+}
+
+.markdown .property-empty {
+  color: var(--color-text-faint);
+}
+
+.markdown .note-writers {
+  align-items: center;
+}
+
+.markdown .writer-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.markdown .note-writers > .writer-list {
+  display: inline-flex;
+}
+
+.markdown .writer-last {
+  grid-column: 2;
+  color: var(--color-text-muted);
+}
+
+/* a preview of a linked note, beside the link the pointer rests on (NoteBody.tsx: 440 × 360 at most) */
+.hover-preview {
+  position: fixed;
+  z-index: 50;
+  width: min(440px, calc(100vw - 16px));
+  max-height: 360px;
+  padding: var(--space-3) var(--space-4);
+  overflow-y: auto;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-bg); /* the ground: its links, tags and text are the checked pairs */
+  box-shadow: 0 8px 32px var(--color-scrim);
+  font-size: var(--text-sm);
+}
+
+.hover-preview > .embed-content {
+  padding: 0;
+  border: none;
+}
+
+/* a hover preview opens with the note's summary, then the section the link names */
+.hover-preview .preview-summary {
+  display: block;
+  margin: 0 0 var(--space-3);
+  padding-bottom: var(--space-3);
+  border-bottom: 1px solid var(--color-border);
+  color: var(--color-text-muted);
+}

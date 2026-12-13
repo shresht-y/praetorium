@@ -31,6 +31,7 @@ function note(path: string, fields: Partial<GraphNote> = {}): GraphNote {
     tokens: 10,
     updated: null,
     tags: [],
+    aliases: [],
     ...fields,
   };
 }

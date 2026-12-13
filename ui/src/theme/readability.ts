@@ -6,6 +6,7 @@
 // A check stands for pairs the UI draws. Where the pair is drawn by the stylesheets, `rules` names the CSS rules that
 // draw it, and a test (units.test.ts) holds that those rules exist and use both tokens, so a check can't outlive its
 // pair. The graph's canvas pairs name renderer.ts instead (audit 3d M2).
+import { DIAGRAM_COLOURS, diagramInk } from "../notes/diagram.ts";
 import { contrast, distance } from "./color.ts";
 import { BADGES, type ColorTokens, GROUP_SPREAD, GROUPS } from "./derive.ts";
 
@@ -75,6 +76,7 @@ export function checkReadability(tokens: ColorTokens): Check[] {
   pair("secondary text on a selected row", "contrast", "--color-text-muted", "--color-bg-selected", TEXT_CONTRAST, [
     SELECTED_ROW,
     ".active-note-agents",
+    ".switcher-option.is-active .switcher-path",
   ]);
   // also the graph's hover label, drawn on --color-graph-backdrop, which is this surface (renderer.ts)
   pair("secondary text on a hovered row", "contrast", "--color-text-muted", "--color-bg-hover", TEXT_CONTRAST, [
@@ -107,6 +109,11 @@ export function checkReadability(tokens: ColorTokens): Check[] {
     "--color-bg",
     MARK_CONTRAST,
   );
+  // a Mermaid diagram's slices and branches, lettered in the ground or the text colour (notes/diagram.ts)
+  const ink = diagramInk(color);
+  for (const colour of DIAGRAM_COLOURS) {
+    pair(`letters on a diagram's ${colour.slice(8)}`, "contrast", ink, colour, TEXT_CONTRAST);
+  }
   for (const state of PRESENCE) {
     pair(`${state} on the ground`, "contrast", `--color-${state}`, "--color-bg", MARK_CONTRAST);
     pair(`${state} on a selected row`, "contrast", `--color-${state}`, "--color-bg-selected", MARK_CONTRAST, [
@@ -122,6 +129,22 @@ export function checkReadability(tokens: ColorTokens): Check[] {
   }
   for (const status of ["ok", "warn", "error"]) {
     pair(`${status} on the ground`, "contrast", `--color-${status}`, "--color-bg", TEXT_CONTRAST);
+  }
+  // code blocks (Task 3e, notes/highlight.ts): text and each token role's color on the block, which is drawn on the
+  // rail's color, darker than the ground, so a color readable on the ground is readable there
+  for (const [what, token, rule] of [
+    ["code text", "--color-text", null],
+    ["code comments", "--color-text-muted", "comment"],
+    ["code keywords", "--color-accent", "keyword"],
+    ["code function names", "--color-link", "function"],
+    ["code in quotes", "--color-ok", "string"],
+    ["code constants", "--color-warn", "constant"],
+    ["code deletions", "--color-error", "deleted"],
+  ] as const) {
+    pair(`${what} on a code block`, "contrast", token, "--color-bg-rail", TEXT_CONTRAST, [
+      ".markdown pre",
+      ...(rule === null ? [] : [`.markdown .tok-${rule}`]),
+    ]);
   }
   for (let i = 0; i < BADGES; i += 1) {
     const badge = `--color-badge-${String(i)}`;
