@@ -67,7 +67,12 @@ STOPWORDS = frozenset(
 
 
 class QueryError(ValueError):
-    pass
+    """Bad query syntax. `position` is where the problem is (1-based, as the message counts) and `length` how many
+    characters it covers, so a query box can underline it (Task 3f); position None when it has no one place."""
+
+    def __init__(self, message: str, position: int | None = None, length: int = 1):
+        super().__init__(message)
+        self.position, self.length = position, length
 
 
 # --- AST ---------------------------------------------------------------------------------------------------------
@@ -172,20 +177,22 @@ class _Parser:
     def parse(self) -> And:
         root = self.expr(top=True)
         if self.peek():
-            raise QueryError(f"Unexpected '{self.s[self.i]}' at position {self.i + 1}.")
+            raise QueryError(f"Unexpected '{self.s[self.i]}' at position {self.i + 1}.", self.i + 1)
         return root if isinstance(root, And) else And([root])
 
     def expr(self, top: bool = False) -> Node:
         branches = [self.and_expr(top)]
+        ors: list[int] = []  # where each OR is
         while self.at_or():
+            ors.append(self.i)
             self.i += 2
             if not self.peek() or self.peek() == ")" or self.at_or():
-                raise QueryError("OR needs a term on both sides.")
+                raise QueryError("OR needs a term on both sides.", ors[-1] + 1, 2)
             branches.append(self.and_expr(False))
         if len(branches) == 1:
             return branches[0]
-        if any(not b.nodes for b in branches):
-            raise QueryError("OR needs a term on both sides.")
+        if empty := [k for k, b in enumerate(branches) if not b.nodes]:  # only stopwords on one side
+            raise QueryError("OR needs a term on both sides.", ors[max(empty[0] - 1, 0)] + 1, 2)
         return Or([b.nodes[0] if len(b.nodes) == 1 else b for b in branches])
 
     def and_expr(self, top: bool) -> And:
@@ -197,7 +204,7 @@ class _Parser:
             if node is not None:
                 nodes.append(node)
         if not consumed and self.at_or():
-            raise QueryError("OR needs a term on both sides.")
+            raise QueryError("OR needs a term on both sides.", self.i + 1, 2)
         return And(nodes)
 
     def unary(self) -> Node | None:
@@ -208,19 +215,20 @@ class _Parser:
         return self.primary()
 
     def group(self) -> Node:
+        opening = self.i
         self.i += 1  # "("
         if self.peek() == ")":
-            raise QueryError("Empty parentheses.")
+            raise QueryError("Empty parentheses.", opening + 1, self.i + 1 - opening)
         inner = self.expr()
         if self.peek() != ")":
-            raise QueryError("Missing ')'.")
+            raise QueryError("Missing ')'.", opening + 1)
         self.i += 1
         return inner  # kept as a node, even with one term in it: a group is a constraint, never a ranking hint
 
     def quoted(self) -> str:
         end = self.s.find('"', self.i + 1)
         if end == -1:
-            raise QueryError("Missing closing quote.")
+            raise QueryError("Missing closing quote.", self.i + 1, len(self.s) - self.i)
         text = self.s[self.i + 1 : end]
         self.i = end + 1
         return text
@@ -245,17 +253,19 @@ class _Parser:
         if c == "[":
             end = self.s.find("]", self.i)
             if end == -1:
-                raise QueryError("Missing ']'.")
+                raise QueryError("Missing ']'.", self.i + 1, len(self.s) - self.i)
+            start = self.i
             prop, _, value = self.s[self.i + 1 : end].partition(":")
             self.i = end + 1
-            return self.note_filter(Filter("prop", value.strip().strip('"'), prop.strip()))
+            return self.note_filter(Filter("prop", value.strip().strip('"'), prop.strip()), start)
         if c == "/" and (rx := self.regex()) is not None:
             return rx
         m = re.compile(r"([A-Za-z]+):").match(self.s, self.i)
         if m and m.group(1).lower() in NOTE_FILTERS + SCOPES + tuple(FUTURE):
             key = m.group(1).lower()
+            start = self.i
             if key in FUTURE:
-                raise QueryError(FUTURE[key])
+                raise QueryError(FUTURE[key], start + 1, m.end() - start)
             self.i = m.end()
             nxt = self.s[self.i : self.i + 1]
             if key in SCOPES:
@@ -268,20 +278,27 @@ class _Parser:
                     else:
                         value = self.bare()
                         if not value:
-                            raise QueryError(f"{key}: needs a value, e.g. {key}:(word other).")
+                            raise QueryError(
+                                f"{key}: needs a value, e.g. {key}:(word other).", start + 1, m.end() - start
+                            )
                         inner = Term(value.lower())
                 finally:
                     self.scope -= 1
                 return Scope(key, inner if isinstance(inner, And) else And([inner]))
             value = self.quoted() if nxt == '"' else self.bare()
             if not value:
-                raise QueryError(f"{key}: needs a value.")
-            return self.note_filter(Filter(key, value))
+                raise QueryError(f"{key}: needs a value.", start + 1, m.end() - start)
+            return self.note_filter(Filter(key, value), start)
         return self.word(self.bare())
 
-    def note_filter(self, f: Filter) -> Filter:
+    def note_filter(self, f: Filter, start: int) -> Filter:
+        """`f`, read from `start` up to where the parser is now."""
         if self.scope:
-            raise QueryError("Note filters (path:, type:, [prop], …) can't go inside line:, block: or section:.")
+            raise QueryError(
+                "Note filters (path:, type:, [prop], …) can't go inside line:, block: or section:.",
+                start + 1,
+                self.i - start,
+            )
         return f
 
     def regex(self) -> Regex | None:
@@ -300,11 +317,11 @@ class _Parser:
         source = self.s[self.i + 1 : j].replace("\\/", "/")
         if not source:
             return None
-        self.i = j + 1
+        start, self.i = self.i, j + 1
         try:
             return Regex(re.compile(source, re.MULTILINE))
         except re.error as exc:
-            raise QueryError(f"Bad regular expression /{source}/: {exc}") from None
+            raise QueryError(f"Bad regular expression /{source}/: {exc}", start + 1, j + 1 - start) from None
 
 
 def _words(raw: str, phrase: bool = False) -> Term | None:
@@ -451,6 +468,11 @@ class Query:
         if self.soft and not (plan and plan.soft_handled) and not any(has_term(t) for t in self.soft):
             return False
         return all(_eval(c, note, unit, has_term) for c in self.hard if id(c) not in handled)
+
+
+def holds(node: Regex | Scope, note: Props, unit: Callable[[], Unit]) -> bool:
+    """Whether one regex or scope of a query holds for a result's own text (what `search.why` names it for)."""
+    return _eval(node, note, unit, lambda t: True)
 
 
 def agent_filters(query: Query) -> list[Filter]:

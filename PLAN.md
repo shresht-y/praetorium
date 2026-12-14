@@ -431,7 +431,13 @@ run alongside Phases 3–5, once Phase 2 is done.
        backlinks and hover previews, kept live as agents write, rename and delete; the quick switcher (Ctrl+O) with
        recent notes; the page budget split into two (owner decision 2026-12-13); `set-props` refuses values written
        over several lines (#50).
-     - **3f, the search screen and the recall inspector** (issue #28).
+     - **3f, the search screen and the recall inspector** (issue #28, built 2026-12-14): search as an agent searches,
+       through the engine's own `GET /search` (the hub's answer is the agent's plus `match`, `printed` and the recall
+       explanation, never logged), with why each result matched, strongest field first; filter menus that write
+       grammar terms into the query; the unit, budget and superseded options; a preview; what an agent would get, as
+       `prae search` prints it. The recall inspector shows a message's search words, the vault's rule, what recall
+       attaches and its first 8 near misses, each with the engine's own checks and verdict (`over_budget` included);
+       the top bar shows the agents active now.
      - **3g, agents, the activity log and the command palette** (issue #29).
      - **3h, the living graph: agent trails, afterglow, flash on save and zero gravity** (issue #44; added
        2026-12-09, owner decision), with folder regions and memory strength.

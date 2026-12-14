@@ -1,5 +1,7 @@
 // Smoke tests: the built UI in a real browser, against the fake engine replaying a recorded event stream.
-import { expect, type Page, test } from "@playwright/test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import { FAKE_PORT, FAKE_TOKEN, FAKE_VAULT } from "./constants.ts";
 
 // Anything the engine's Content-Security-Policy blocks fails the test: the browser reports it on the console (L4).
@@ -308,6 +310,319 @@ test("Task 3e: the Notes screen opens a note by its URL, from the tree, and keep
   await page.goBack();
   await expect(page).toHaveURL(/\/app\/notes\/Knowledge\/Git\.md$/);
   await expect(page.getByRole("article", { name: "Git" })).toContainText("Gotchas");
+});
+
+/** A recorded search (e2e/fixtures/search.json, the engine's own answers): its results' rows as the screen titles them. */
+function recordedRows(q: string): string[] {
+  const recorded = JSON.parse(readFileSync(join(import.meta.dirname, "fixtures", "search.json"), "utf-8")) as Record<
+    string,
+    { body: { results: { note: string; section: string }[] } }
+  >;
+  const key = JSON.stringify([
+    ["printed", "1"],
+    ["q", q],
+    ["unit", "bullet"],
+    ["why", "1"],
+  ]);
+  const answer = recorded[key];
+  if (answer === undefined) throw new Error(`No recorded search for ${q}`);
+  return answer.body.results.map((r) => (r.note.split("/").pop() ?? "").replace(/\.md$/, "") + (r.section === "" ? "" : ` › ${r.section}`));
+}
+
+test("Task 3f: the search screen: the engine's results in its order, why each matched, filters as grammar, errors placed", async ({
+  page,
+  request,
+}) => {
+  expect((await request.post("/__fake/reset?play=0")).ok()).toBe(true);
+  await signIn(page, "/app/search");
+  const box = page.getByRole("searchbox", { name: "Search the vault" });
+  const results = page.getByRole("region", { name: "Results" });
+  const titles = results.locator(".search-result-title");
+
+  await box.fill("lock");
+  await expect(titles).toHaveText(recordedRows("lock").map((row, i) => `${String(i + 1)}. ${row}`));
+  await expect(page).toHaveURL(/\/app\/search\?q=lock$/);
+  await expect(results.locator(".search-result").first()).toContainText("Text match");
+
+  // a menu writes the term into the query, and the engine filters
+  await page.getByRole("combobox", { name: "Repo" }).selectOption("invoice-cli");
+  await expect(box).toHaveValue("lock repo:invoice-cli");
+  await expect(titles).toHaveText(["1. invoice-cli › Gotchas"]);
+  await expect(page.getByRole("status").filter({ hasText: "result" })).toHaveText(/^1 result · ~\d+ tokens$/);
+
+  // a regex is a reason of its own, and a filter-only query lists notes
+  await box.fill("/busy_timeout\\s*=/");
+  await expect(results.locator(".search-result").first()).toContainText("Regex match/busy_timeout\\s*=/");
+  await box.fill("type:project");
+  await expect(titles).toHaveText(recordedRows("type:project").map((row, i) => `${String(i + 1)}. ${row}`));
+  await expect(results.locator(".search-result").first()).toContainText("Filter matchtype:project");
+
+  // bad syntax: the engine's message, and the part it names marked
+  await box.fill("wal (busy");
+  const error = page.getByRole("alert").filter({ hasText: "Missing" }); // the dock has an alert region of its own
+  await expect(error).toContainText("Missing ')'.");
+  await expect(error.locator("mark")).toHaveText("(");
+  await expect(box).toHaveAttribute("aria-invalid", "true");
+
+  // the URL runs it again
+  await box.fill("sqlite status:archived");
+  await expect(titles).toHaveText(recordedRows("sqlite status:archived").map((row, i) => `${String(i + 1)}. ${row}`));
+  await page.reload();
+  await expect(box).toHaveValue("sqlite status:archived");
+  await expect(page.getByRole("combobox", { name: "Status" })).toHaveValue("archived");
+  await expect(titles).toHaveCount(recordedRows("sqlite status:archived").length);
+});
+
+/** A recorded search's answer, by its parameters beyond the query (unit bullet unless given). */
+function recordedAnswer(
+  q: string,
+  options: Record<string, string> = {},
+): { printed: string; results: { note: string; section: string }[] } {
+  const recorded = JSON.parse(readFileSync(join(import.meta.dirname, "fixtures", "search.json"), "utf-8")) as Record<
+    string,
+    { body: { printed: string; results: { note: string; section: string }[] } }
+  >;
+  const params = { printed: "1", q, unit: "bullet", why: "1", ...options };
+  const key = JSON.stringify(Object.entries(params).sort(([a], [b]) => a.localeCompare(b)));
+  const answer = recorded[key];
+  if (answer === undefined) throw new Error(`No recorded search for ${key}`);
+  return answer.body;
+}
+
+test("Task 3f: the preview's tabs and Open note; the unit, the budget and what an agent would get", async ({ page, request }) => {
+  expect((await request.post("/__fake/reset?play=0")).ok()).toBe(true);
+  await signIn(page, "/app/search?q=sqlite");
+  const titles = page.getByRole("region", { name: "Results" }).locator(".search-result-title");
+  await expect(titles).toHaveCount(recordedAnswer("sqlite").results.length);
+
+  // the first result's note: its summary, properties and the bullet, then its links, then the whole note at the result
+  const preview = page.getByRole("complementary", { name: "Preview" });
+  await expect(preview.locator(".preview-summary")).toHaveText(/^SQLite lessons: WAL mode/);
+  await expect(preview.getByRole("tabpanel")).toContainText("knowledge");
+  await expect(preview.locator(".preview-hit")).toContainText("json_extract");
+  await preview.getByRole("tab", { name: "Links" }).click();
+  await expect(preview.getByRole("tabpanel")).toContainText("It links to no other note.");
+  await expect(preview.getByRole("link", { name: "Home" })).toBeVisible();
+  await preview.getByRole("tab", { name: "Full note" }).click();
+  await expect(preview.locator(".search-hit")).toHaveText("Reference"); // no block ID: its section
+  await expect(preview.locator(".search-hit")).toBeInViewport();
+  // only the preview scrolled to it: the query box stays where it was
+  await expect(page.getByRole("searchbox", { name: "Search the vault" })).toBeInViewport();
+
+  await preview.getByRole("button", { name: "Open note" }).click();
+  await expect(page).toHaveURL(/\/app\/notes\/Knowledge\/SQLite\.md#Reference$/);
+  await expect(page.getByRole("article", { name: "SQLite" })).toContainText("json_extract");
+  await page.goBack();
+  await expect(page).toHaveURL(/\/app\/search/);
+
+  // the unit and the budget are the CLI's flags: the engine's answer for each
+  const box = page.getByRole("searchbox", { name: "Search the vault" });
+  await expect(box).toHaveValue("sqlite");
+  await page.getByRole("combobox", { name: "Unit" }).selectOption("Sections");
+  await expect(titles).toHaveCount(recordedAnswer("sqlite", { unit: "section" }).results.length);
+  await page.getByRole("combobox", { name: "Unit" }).selectOption("Bullets");
+  await page.getByRole("textbox", { name: /Budget/ }).fill("60");
+  await expect(titles).toHaveCount(recordedAnswer("sqlite", { budget: "60" }).results.length);
+  await expect(page).toHaveURL(/\?q=sqlite&budget=60$/);
+
+  // what an agent would get: the CLI's text, byte for byte
+  await page.getByRole("button", { name: "What an agent would get" }).click();
+  await expect(page.getByLabel("What an agent would get", { exact: true }).locator("xpath=self::pre")).toHaveText(
+    recordedAnswer("sqlite", { budget: "60" }).printed,
+    {
+      useInnerText: true,
+    },
+  );
+});
+
+test("Task 3f: the recall inspector attaches what the engine's recall attaches, and shows what it left out", async ({ page, request }) => {
+  expect((await request.post("/__fake/reset?play=0")).ok()).toBe(true);
+  const message = "my script fails with database is locked when two workers write to sqlite at the same time";
+  type Recalled = {
+    note: string;
+    section: string;
+    line: number;
+    verdict?: string;
+  };
+  const recorded = recordedAnswer(message, { recall: "1" }) as unknown as {
+    results: Recalled[];
+    near_misses: Recalled[];
+    words: string[];
+    printed: string;
+  };
+  const rows = (items: Recalled[]) => items.map((r) => `${r.note.replace(/^.*\//, "").replace(/\.md$/, "")} › ${r.section}`);
+
+  await signIn(page, "/app/search");
+  await page.getByRole("button", { name: "Recall inspector" }).click();
+  await page.getByRole("textbox", { name: "Message to recall for" }).fill(message);
+  await expect(page).toHaveURL(/\?recall=1&q=my\+script/);
+
+  // what it attaches: the engine's recall, in its order; then what it looked at and left out
+  const attached = page.getByRole("region", { name: /^Attached/ }).locator(".search-result-title");
+  await expect(attached).toHaveText(rows(recorded.results));
+  const misses = page.getByRole("region", { name: /^Near misses/ });
+  await expect(misses.locator(".search-result-title")).toHaveText(rows(recorded.near_misses));
+  await expect(misses.locator(".recall-verdict").first()).toHaveText("Over the limit. Recall had already attached its 2.");
+  await expect(page.getByRole("region", { name: "Results" })).toContainText(`Search words${recorded.words.join("")}`);
+  await expect(page.getByRole("status").filter({ hasText: "Attaches" })).toHaveText(/^Attaches 2 bullets · ~\d+ tokens$/);
+
+  // a near miss previews, and opens at its line's section
+  await misses.locator(".search-result").first().click();
+  const preview = page.getByRole("complementary", { name: "Preview" });
+  await expect(preview.locator(".preview-hit-caption")).toHaveText(`This bullet · line ${String(recorded.near_misses[0]?.line)}`);
+
+  // what the hook hands an agent: the engine's text
+  await page.getByRole("button", { name: "What an agent would get" }).click();
+  await expect(page.getByLabel("What an agent would get", { exact: true }).locator("xpath=self::pre")).toHaveText(recorded.printed, {
+    useInnerText: true,
+  });
+
+  // a message recall attaches nothing to, by a link: its one candidate had too few words
+  await page.goto("/app/search?recall=1&q=thanks%2C+that+works+now");
+  await expect(page.getByRole("status").filter({ hasText: "Attaches" })).toHaveText("Attaches nothing.");
+  await page.getByRole("button", { name: "Results", exact: true }).click();
+  await expect(page.getByRole("region", { name: /^Near misses/ }).locator(".recall-verdict")).toHaveText([
+    "Too few words. Its text holds 1 of the message's words; 2 needed.",
+  ]);
+});
+
+test("Task 3f: the agents active now, in the top bar on every screen, collapsed on the phone", async ({ page, request }) => {
+  expect((await request.post("/__fake/reset?play=0")).ok()).toBe(true);
+  const now = async (data: Record<string, unknown>) => {
+    expect((await request.post("/__fake/event", { data })).ok()).toBe(true);
+  };
+  await now({
+    agent: "Scribe",
+    role: "dev",
+    kind: "read",
+    note: "Knowledge/SQLite.md",
+  });
+  await now({
+    agent: "Warden",
+    role: "ops",
+    kind: "append",
+    note: "Knowledge/Git.md",
+  });
+  await signIn(page, "/app/search");
+
+  const bar = page.getByRole("banner").getByRole("list", { name: "Agents active now" });
+  await expect(bar.getByRole("listitem")).toHaveText([/Warden, Editing Git$/, /Scribe, Reading SQLite$/]); // newest first, with the note
+  await expect(bar.locator(".avatar-image")).toHaveCount(1); // Scribe's picture; Warden has none: initials
+  await expect(bar.getByRole("listitem").first()).toHaveAttribute("title", "Warden: Editing Git");
+
+  // the same bar over another screen
+  await page.getByRole("navigation", { name: "Screens" }).getByRole("button", { name: "Notes" }).click();
+  await expect(bar.getByRole("listitem")).toHaveCount(2);
+
+  // a phone: one button with the count, that opens the list
+  await page.setViewportSize({ width: 390, height: 844 });
+  const button = page.getByRole("banner").getByRole("button", { name: "2 agents active now" });
+  await expect(button).toBeVisible();
+  await expect(bar).toHaveCount(0);
+  await button.click();
+  await expect(page.getByRole("list", { name: "Agents active now" }).locator(".bar-agents-row")).toHaveText([
+    /Warden\s*Editing Git/,
+    /Scribe\s*Reading SQLite/,
+  ]);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("list", { name: "Agents active now" })).toHaveCount(0);
+});
+
+test("live check: on a 375 px phone, the list of agents active now opens inside the screen", async ({ page, request }) => {
+  expect((await request.post("/__fake/reset?play=0")).ok()).toBe(true);
+  for (const [agent, note] of [
+    ["Scribe", "Knowledge/SQLite.md"],
+    ["Warden", "Knowledge/Git.md"],
+  ]) {
+    expect((await request.post("/__fake/event", { data: { agent, role: "dev", kind: "read", note } })).ok()).toBe(true);
+  }
+  await page.setViewportSize({ width: 375, height: 812 });
+  await signIn(page, "/app/search");
+  await page.getByRole("banner").getByRole("button", { name: "2 agents active now" }).click();
+  // hung from its button, which sits mid-bar, the list ran off the screen's left edge (the live check on a real vault)
+  const box = await page.getByRole("list", { name: "Agents active now" }).boundingBox();
+  expect(box).not.toBeNull();
+  expect(box?.x).toBeGreaterThanOrEqual(0);
+  expect((box?.x ?? 0) + (box?.width ?? 0)).toBeLessThanOrEqual(375);
+});
+
+/** Rows as the screen shows them: each title (note › section) and its line. */
+function rowsShown(list: Locator): Promise<string[]> {
+  return list.locator(".search-result").evaluateAll((rows) =>
+    rows.map((row) => {
+      const title = row.querySelector(".search-result-title")?.textContent ?? "";
+      const line = [...row.querySelectorAll(".search-result-meta > span")]
+        .map((span) => span.textContent)
+        .find((text) => text.startsWith("line "));
+      return `${title} @${line ?? "?"}`;
+    }),
+  );
+}
+
+test("Task 3f: parity: the screen and the inspector show the engine's answer to every eval message, in its order", async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(120_000);
+  type Row = { note: string; section: string; line: number };
+  const recorded = JSON.parse(readFileSync(join(import.meta.dirname, "fixtures", "search.json"), "utf-8")) as Record<
+    string,
+    { body: { results: Row[]; tokens?: number; near_misses?: Row[] } }
+  >;
+  // the eval's messages are recorded both ways (tests/test_parity.py checks them against the engine, the CLI and HTTP)
+  const entries = Object.entries(recorded).map(([key, answer]) => ({
+    params: Object.fromEntries(JSON.parse(key) as [string, string][]),
+    answer: answer.body,
+  }));
+  const searched = new Set(entries.filter((e) => e.params.recall === undefined).map((e) => e.params.q));
+  const messages = entries.filter((e) => e.params.recall === "1" && searched.has(e.params.q)).map((e) => e.params.q ?? "");
+  expect(messages.length).toBeGreaterThan(20);
+  const answer = (q: string, recall: boolean) => {
+    const found = entries.find(
+      (e) =>
+        e.params.q === q &&
+        (e.params.recall === "1") === recall &&
+        e.params.unit === "bullet" &&
+        Object.keys(e.params).length === (recall ? 5 : 4),
+    );
+    if (found === undefined) throw new Error(`No recorded answer for ${q}`);
+    return found.answer;
+  };
+  const row = (r: Row) =>
+    `${(r.note.split("/").pop() ?? "").replace(/\.md$/, "")}${r.section === "" ? "" : ` › ${r.section}`} @line ${String(r.line)}`;
+
+  expect((await request.post("/__fake/reset?play=0")).ok()).toBe(true);
+  await signIn(page, "/app/search");
+  const results = page.getByRole("region", { name: "Results" });
+  const count = page.getByRole("region", { name: "Results" }).locator(".search-count");
+  let attachedSome = 0;
+  for (const q of messages) {
+    // the search screen
+    const searched = answer(q, false);
+    await page.goto(`/app/search?${new URLSearchParams({ q }).toString()}`);
+    await expect(count, q).toHaveText(
+      `${String(searched.results.length)} results · ~${String(searched.tokens ?? 0)} tokens`.replace(/^1 results/, "1 result"),
+    );
+    await expect.poll(() => rowsShown(results), { message: q }).toEqual(searched.results.map((r, i) => `${String(i + 1)}. ${row(r)}`));
+
+    // the recall inspector: what it attaches, then what it left out
+    const recalled = answer(q, true);
+    await page.goto(`/app/search?${new URLSearchParams({ recall: "1", q }).toString()}`);
+    await expect(count, q).toHaveText(
+      recalled.results.length === 0 ? "Attaches nothing." : new RegExp(`^Attaches ${String(recalled.results.length)} `),
+    );
+    await expect
+      .poll(() => rowsShown(page.getByRole("region", { name: /^Attached/ })), {
+        message: q,
+      })
+      .toEqual(recalled.results.map(row));
+    await expect
+      .poll(() => rowsShown(page.getByRole("region", { name: /^Near misses/ })), { message: q })
+      .toEqual((recalled.near_misses ?? []).map(row));
+    attachedSome += recalled.results.length > 0 ? 1 : 0;
+  }
+  expect(attachedSome).toBeGreaterThan(0); // both kinds were compared
+  expect(attachedSome).toBeLessThan(messages.length);
 });
 
 test("Task 3e: code in colour under the engine's CSP, notes and images embedded in place", async ({ page, request }) => {

@@ -77,6 +77,7 @@ export function checkReadability(tokens: ColorTokens): Check[] {
     SELECTED_ROW,
     ".active-note-agents",
     ".switcher-option.is-active .switcher-path",
+    '.search-result[aria-pressed="true"] .search-result-why',
   ]);
   // also the graph's hover label, drawn on --color-graph-backdrop, which is this surface (renderer.ts)
   pair("secondary text on a hovered row", "contrast", "--color-text-muted", "--color-bg-hover", TEXT_CONTRAST, [

@@ -65,6 +65,7 @@ from praetorium.identity import HUB, MAX_ID_LEN, acting_as, checked, make, obser
 from praetorium.leases import DEFAULT_TTL_S, MAX_WAIT_S, cancellable, lease_ref
 from praetorium.logfile import RotatingLog
 from praetorium.private import open_warning
+from praetorium.query import QueryError
 from praetorium.running import STOP_POLL_S, STOP_WAIT_S, Claim, describe, engine_info, request_stop, running
 from praetorium.schema import schema_stamp
 from praetorium.search import UNITS
@@ -245,6 +246,8 @@ def error_for(exc: BaseException) -> HttpError:
         return HttpError(400, "ambiguous", str(exc), candidates=exc.candidates)
     if isinstance(exc, LookupError):
         return HttpError(404, "not_found", str(exc.args[0]) if exc.args else "Not found.")
+    if isinstance(exc, QueryError) and exc.position is not None:  # where a query box underlines it (Task 3f)
+        return HttpError(400, "usage", str(exc), position=exc.position, length=exc.length)
     if isinstance(exc, (UsageError, ValueError)):
         return HttpError(400, "usage", str(exc))
     if isinstance(exc, sqlite3.OperationalError):
@@ -345,6 +348,8 @@ def r_search(api: Api, r: Request) -> dict:
         budget=int(r.num("budget", 0, *mcp.BOUNDS["search"]["budget"])) if budget else None,
         include_all=r.flag("all"),
         recall=r.flag("recall"),
+        explain=r.flag("why"),
+        printed=r.flag("printed"),
     )
 
 

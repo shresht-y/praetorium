@@ -9,6 +9,7 @@ caller's identity is the acting identity (`identity.py`), so the engine wraps ea
 from __future__ import annotations
 
 import re
+from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -25,7 +26,7 @@ from praetorium.links import Resolver
 from praetorium.parse import Note, Props, estimate_tokens
 from praetorium.query import parse_query
 from praetorium.schema import folder_matches, load_schema
-from praetorium.search import UNITS, Hit, fit, search
+from praetorium.search import NEAR_MISSES, UNITS, Hit, by_rank, fit, message_words, recall_query, render, search, why
 from praetorium.search import recall as recall_bullets
 from praetorium.store import Store, WriteResult
 from praetorium.vault import split_ref
@@ -201,22 +202,39 @@ class Api:
         budget: int | None = None,
         include_all: bool = False,
         recall: bool = False,
+        explain: bool = False,
+        printed: bool = False,
     ) -> dict:
         """Ranked search (`limit` 8 by default), or with `recall` the bullets to attach to a message, if any: the
-        query is then plain words, and the vault's `[recall]` rule decides (its `limit` is the default)."""
+        query is then plain words, and the vault's `[recall]` rule decides (its `limit` is the default).
+
+        For the hub's search screen and recall inspector (Task 3f): `explain` adds `match` to each result, why it
+        matched (`search.why`); with `recall` also each result's `words`, and the answer's `words` (the message's
+        search words), `rule` (the vault's `[recall]` table) and `near_misses` (what recall looked at and didn't
+        attach, each with its `verdict`). `printed` adds the answer as `prae search` prints it. Agents' answers carry
+        none of these."""
         if unit not in UNITS:
             raise UsageError(f"unit must be one of {', '.join(UNITS)}.")
-        if recall:
-            if unit != "bullet" or include_all:
-                raise UsageError("--recall attaches bullets of active notes: it takes no --unit or --all.")
-            index = self.index
-            attached = recall_bullets(index, query, index.schema.recall, limit=limit)
-            hits = fit(attached, len(attached), budget)
-        else:
-            parsed = parse_query(query)
-            if parsed.is_empty:
-                raise UsageError("The query has no words or filters.")
-            hits = search(self.index, parsed, unit=unit, limit=limit or 8, budget=budget, include_all=include_all)
+        misses: list[tuple[Hit, str]] | None = [] if recall and explain else None
+        if recall and (unit != "bullet" or include_all):
+            raise UsageError("--recall attaches bullets of active notes: it takes no --unit or --all.")
+        parsed = recall_query(query, self.index.schema.recall) if recall else parse_query(query)
+        if not recall and parsed is not None and parsed.is_empty:
+            raise UsageError("The query has no words or filters.")
+        matches: list[list[dict]] | None = None
+        # one snapshot for the search and its explanation: a write between them would renumber the hits' rows
+        with self.index.snapshot():
+            if recall:
+                index = self.index
+                attached = recall_bullets(index, query, index.schema.recall, limit=limit, misses=misses)
+                hits = fit(attached, len(attached), budget)
+                if misses is not None and len(hits) < len(attached):  # attached by the rule, cut by the budget
+                    misses = by_rank(misses + [(h, "over_budget") for h in attached[len(hits) :]])[:NEAR_MISSES]
+            else:
+                assert parsed is not None
+                hits = search(self.index, parsed, unit=unit, limit=limit or 8, budget=budget, include_all=include_all)
+            if explain and parsed is not None:
+                matches = why(self.index, parsed, hits)
         events.record(
             self.vault,
             "search",
@@ -228,9 +246,25 @@ class Api:
             results=list(dict.fromkeys(h.note.path for h in hits)),
             hits=[[h.note.path, h.line, h.block_id] for h in hits],
         )
-        if not hits:
-            return {"results": []}
-        return {"results": [_hit_json(h) for h in hits], "tokens": sum(h.tokens for h in hits)}
+        answer: dict[str, Any] = {"results": [_hit_json(h) for h in hits]}
+        if hits:
+            answer["tokens"] = sum(h.tokens for h in hits)
+        if matches is not None:
+            for result, match in zip(answer["results"], matches, strict=True):
+                result["match"] = match
+        if misses is not None:
+            for result, h in zip(answer["results"], hits, strict=True):
+                result["words"] = h.words
+                result["checks"] = h.checks
+            rule = self.index.schema.recall
+            answer["words"] = message_words(query)
+            answer["rule"] = {**asdict(rule), "skip_types": list(rule.skip_types)}
+            answer["near_misses"] = [
+                {**_hit_json(h), "words": h.words, "checks": h.checks, "verdict": v} for h, v in misses
+            ]
+        if printed:
+            answer["printed"] = render(answer)
+        return answer
 
     def read(self, ref: str, *, tier: str | None = None, wait: float = 0.0, render: bool = False) -> dict:
         """`ref` is `Note`, `Note#Heading` or `Note#^block`. The payload's `tier` says which read it was (`summary`,

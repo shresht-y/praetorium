@@ -4,7 +4,7 @@
 // tools/record_events/record_graph.py, which records each note's summary tier for /notes beside it), /leases (from the
 // events played so far), /agents (with the profiles in e2e/fixtures/profiles.json), /files (their
 // avatars), /versions (the notes the events played so far wrote), /notes/{note}/backlinks (recorded beside the
-// graph: e2e/fixtures/backlinks.json) and /events, the last as a list or as an event stream. The events are a
+// graph: e2e/fixtures/backlinks.json), /search (the same recorder's search.json, Task 3f) and /events, the last as a list or as an event stream. The events are a
 // recording of the real engine's stream (e2e/fixtures/events.json, made by tools/record_events/record_events.py),
 // replayed as if they were happening now: new `seq` and `ts`, at the recorded pace.
 //
@@ -73,6 +73,11 @@ const RENDER_VAULT = join(import.meta.dirname, "..", "..", "tests", "fixtures", 
 const renderNotes = JSON.parse(
   readFileSync(join(import.meta.dirname, "..", "src", "notes", "fixtures", "render.json"), "utf-8"),
 ) as Record<string, unknown>;
+// and the search screen's searches, as the engine answered them (Task 3f; the same recorder)
+const searches = JSON.parse(readFileSync(join(import.meta.dirname, "fixtures", "search.json"), "utf-8")) as Record<
+  string,
+  { status: number; body: unknown }
+>;
 // and each note's backlinks, linked and unlinked (the reading view's right column; the same recorder)
 const backlinks = JSON.parse(readFileSync(join(import.meta.dirname, "fixtures", "backlinks.json"), "utf-8")) as Record<
   string,
@@ -462,6 +467,14 @@ const server = createServer((req, res) => {
           const found = backlinks[path] ?? { linked: [], unlinked: [] };
           const unlinked = url.searchParams.get("unlinked") === "1" ? found.unlinked : [];
           json(res, 200, { note: path, linked: found.linked, unlinked });
+          return;
+        }
+        if (req.method === "GET" && url.pathname === "/search") {
+          // recorded by the engine itself, keyed by the request's parameters, sorted (record_graph.search_key)
+          const key = JSON.stringify([...url.searchParams.entries()].sort(([a], [b]) => a.localeCompare(b)));
+          const answer = searches[key];
+          if (answer === undefined) json(res, 404, { error: "not_found", message: `No search recorded for ${key}.` });
+          else json(res, answer.status, answer.body);
           return;
         }
         if (req.method === "GET" && url.pathname.startsWith("/files/")) {

@@ -13,11 +13,13 @@ export class SignedOut extends Error {
 /** The engine couldn't be reached, or answered with an error other than 401. */
 export class EngineError extends Error {
   readonly status: number | null;
+  readonly detail: Record<string, unknown>; // the error's body beyond `message` (a query error's `position` …)
 
-  constructor(message: string, status: number | null) {
+  constructor(message: string, status: number | null, detail: Record<string, unknown> = {}) {
     super(message);
     this.name = "EngineError";
     this.status = status;
+    this.detail = detail;
   }
 }
 
@@ -71,8 +73,10 @@ async function request(method: string, path: string, body?: unknown, options: Re
   }
   const text = await response.text().catch(() => "");
   if (!response.ok && response.status !== 304) {
-    const message = (parseJson(text) as { message?: unknown }).message;
-    throw new EngineError(typeof message === "string" ? message : `HTTP ${String(response.status)}`, response.status);
+    const body = parseJson(text);
+    const detail = typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {};
+    const message = detail.message;
+    throw new EngineError(typeof message === "string" ? message : `HTTP ${String(response.status)}`, response.status, detail);
   }
   return (options.decode ?? parseJson)(text, response);
 }
@@ -307,6 +311,111 @@ export interface NoteLeases {
   waiting: LeaseWaiter[];
 }
 
+/** Why a search result matched (`GET /search?why=1`, Task 3f): a field it matched in and what matched there. */
+export interface MatchReason {
+  field: MatchField;
+  words: string[];
+}
+
+export type MatchField =
+  | "exact_alias"
+  | "alias"
+  | "title"
+  | "heading"
+  | "summary"
+  | "code"
+  | "body"
+  | "regex"
+  | "scope"
+  | "filter";
+
+export type SearchUnit = "bullet" | "section" | "note";
+
+/** One result of `GET /search`: a bullet, a section or a note, where it is, its score and token cost, its text. */
+export interface SearchResult {
+  unit: SearchUnit;
+  note: string; // its vault path
+  section: string;
+  line: number; // 1-based
+  block: string | null; // its block ID
+  score: number;
+  tokens: number;
+  text: string;
+  match: MatchReason[]; // asked for with `why`, as the hub always does
+  strength?: number; // recall only
+  words?: string[] | null; // recall with `why`: the message's words its own text holds
+  checks?: RecallChecks; // recall with `why`: each check of the rule as the engine decided it
+}
+
+/** Each check of the `[recall]` rule, passed or not, as the engine compared it (null: not weighed). */
+export interface RecallChecks {
+  words: boolean | null;
+  strength: boolean | null;
+  score: boolean | null; // a runner-up's share of the best score; null before there is a best
+}
+
+export interface SearchAnswer {
+  results: SearchResult[];
+  tokens?: number; // absent when there are no results
+  printed: string; // the answer as `prae search` prints it: what an agent reading the text gets
+}
+
+/** The vault's `[recall]` rule: what the per-message recall hook attaches (schema.md). */
+export interface RecallRule {
+  limit: number; // bullets attached at most
+  min_words: number; // the message's words a bullet's own text must hold
+  min_strength: number; // those words' summed IDF over ln(1 + bullets)
+  relative: number; // a runner-up's share of the best one's score
+  skip_types: string[]; // note types never attached
+}
+
+/** Why recall left a candidate out: the first check it failed, in the order recall checks them. */
+export type RecallVerdict = "paragraph" | "few_words" | "weak" | "below_best" | "over_limit" | "over_budget";
+
+/** A candidate recall looked at and didn't attach (no `match`: it wasn't attached). */
+export interface RecallMiss extends Omit<SearchResult, "match"> {
+  verdict: RecallVerdict;
+}
+
+/** `GET /search?recall=1&why=1`: the bullets to attach, and how recall decided. */
+export interface RecallAnswer extends SearchAnswer {
+  words: string[]; // the message's search words, chat words dropped
+  rule: RecallRule;
+  near_misses: RecallMiss[]; // in BM25 order, at most 8
+}
+
+export const isRecallAnswer = (answer: SearchAnswer): answer is RecallAnswer => "near_misses" in answer;
+
+export interface SearchParams {
+  q: string;
+  unit: SearchUnit;
+  recall?: boolean; // `q` is a message: the bullets the recall hook would attach
+  limit?: number;
+  budget?: number;
+  all?: boolean;
+}
+
+/** A query's bad syntax, where the engine says it is (1-based, as its message counts), else null. */
+export function queryErrorSpan(error: unknown): { position: number; length: number } | null {
+  if (!(error instanceof EngineError) || error.status !== 400) return null;
+  const { position, length } = error.detail;
+  return typeof position === "number" && typeof length === "number" ? { position, length } : null;
+}
+
+/** `/search`'s query string as the hub asks it: always explained and printed, in one fixed order. */
+export function searchQuery(params: SearchParams): string {
+  const pairs: [string, string][] = [
+    ["q", params.q],
+    ["unit", params.unit],
+  ];
+  if (params.recall === true) pairs.push(["recall", "1"]);
+  if (params.limit !== undefined) pairs.push(["limit", String(params.limit)]);
+  if (params.budget !== undefined) pairs.push(["budget", String(params.budget)]);
+  if (params.all === true) pairs.push(["all", "1"]);
+  pairs.push(["why", "1"], ["printed", "1"]);
+  return new URLSearchParams(pairs).toString();
+}
+
 const query = (params: Record<string, string>) => new URLSearchParams(params).toString();
 
 export const api = {
@@ -332,4 +441,6 @@ export const api = {
   backlinks: (path: string) => request("GET", `/notes/${encodeURIComponent(path)}/backlinks`) as Promise<Backlinks>,
   mentions: (path: string) =>
     request("GET", `/notes/${encodeURIComponent(path)}/backlinks?unlinked=1`) as Promise<Backlinks>,
+  // the hub's searches run as `hub` and aren't logged, and skip nothing as seen: what a fresh agent session gets
+  search: (params: SearchParams) => request("GET", `/search?${searchQuery(params)}`) as Promise<SearchAnswer>,
 };

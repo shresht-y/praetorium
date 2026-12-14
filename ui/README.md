@@ -43,9 +43,10 @@ npm run tokens            # after changing a preset's seeds or the derivation (s
   (`e2e/fake-engine.ts`): it serves `ui_dist`, signs in with the token in `e2e/constants.ts`, and answers `/health`,
   `/sync`, `/agents`, `/graph`, `/notes` (the summary tier, and the full tier with `render`), `/notes/{note}/backlinks`
   (`e2e/fixtures/backlinks.json`), `/versions` (the notes the events played so far wrote), `/files` (agents' avatars
-  and the render fixtures' image), `/leases` and `/events`.
-  Its graph and notes are the real engine's answers for `eval/vault` (`e2e/fixtures/graph.json`, `summaries.json` and
-  `notes.json`, made by
+  and the render fixtures' image), `/leases`, `/search` (`e2e/fixtures/search.json`: the real engine's answers to the
+  searches the e2e tests make, and to every message of `eval/recall.toml` as a search and as recall) and `/events`.
+  Its graph, notes and searches are the real engine's answers for `eval/vault` (`e2e/fixtures/graph.json`,
+  `summaries.json`, `notes.json` and `search.json`, made by
   `uv run python tools/record_events/record_graph.py`; a Python test fails when they no longer match), and its leases
   follow the events played so far. It also answers the render fixture vault's notes (`tests/fixtures/render`, from
   `src/notes/fixtures/render.json`, the same recorder) and its image, by URL only: they aren't in its graph. Its events are a recording of the real engine's stream while three agents work on

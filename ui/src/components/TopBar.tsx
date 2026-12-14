@@ -6,6 +6,7 @@ import { useEvents } from "../live.ts";
 import { useCurrentNote } from "../notes/current.ts";
 import { foldersOf, titleOfPath } from "../notes/tree.ts";
 import { type ScreenId, screen } from "../screens.ts";
+import { ActiveAgents } from "./ActiveAgents.tsx";
 import { switcherShortcut } from "./QuickSwitcher.tsx";
 
 type Tone = "ok" | "warn" | "error" | "unknown";
@@ -36,7 +37,8 @@ export function describeConnection(connection: Connection): { text: string; tone
   }
 }
 
-/** The breadcrumb bar: the vault's name, then where you are; the engine's state and sign-out on the right. */
+/** The breadcrumb bar: the vault's name, then where you are; the agents at work now, the engine's state and sign-out
+ * on the right. */
 export function TopBar({
   active,
   status,
@@ -86,6 +88,7 @@ export function TopBar({
           )}
         </ol>
       </nav>
+      <ActiveAgents compact={compact} />
       <div className="status" role="status" aria-live="polite">
         <span className={`status-item tone-${engine.tone}`} title={health?.listening.join(", ")}>
           <span className="dot" aria-hidden="true" />

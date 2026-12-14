@@ -106,6 +106,7 @@
 
 /* --- breadcrumb bar -------------------------------------------------------------------------------------------- */
 .topbar {
+  position: relative; /* the phone's list of agents active now hangs from the bar, not its button */
   display: flex;
   align-items: center;
   gap: var(--space-4);
@@ -1728,3 +1729,759 @@ button.graph-agent-note:hover {
   display: none; /* no keyboard to speak of */
 }
 
+
+/* --- search: the query box, the filter menus and the results (Task 3f) -------------------------------------- */
+.screen.search-screen {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  height: 100%;
+  overflow: hidden;
+}
+
+.search-query {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.search-box {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--color-bg-raised);
+}
+
+.search-box:focus-within {
+  border-color: var(--color-accent);
+}
+
+.search-box[data-invalid] {
+  border-color: var(--color-error);
+}
+
+.search-box-icon {
+  flex: none;
+  color: var(--color-text-muted);
+}
+
+.search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: var(--space-2) 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text);
+  font-family: var(--font-mono);
+  font-size: var(--text-lg);
+}
+
+.search-input:focus {
+  outline: none; /* the box's border is the focus */
+}
+
+.search-input::placeholder {
+  color: var(--color-text-muted);
+}
+
+.search-error {
+  padding: var(--space-2) var(--space-3);
+  border-inline-start: 3px solid var(--color-error);
+}
+
+.search-error-message {
+  margin: 0;
+  color: var(--color-error);
+}
+
+.search-error-query {
+  margin: var(--space-1) 0 0;
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* the part the engine named: the row's own colour, underlined in a wave, so no new colour pair */
+.search-error-mark {
+  background: none;
+  color: var(--color-text);
+  text-decoration: underline wavy var(--color-error);
+  text-underline-offset: 4px;
+  white-space: pre;
+}
+
+.search-help {
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-raised);
+  font-size: var(--text-sm);
+}
+
+.search-help-lead {
+  margin: 0 0 var(--space-2);
+  color: var(--color-text-muted);
+}
+
+.search-help-list {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) minmax(0, 1fr);
+  gap: var(--space-1) var(--space-4);
+  margin: 0;
+}
+
+.search-help-row {
+  display: contents;
+}
+
+.search-help-row dt code {
+  color: var(--color-text);
+  font-family: var(--font-mono);
+}
+
+.search-help-row dd {
+  margin: 0;
+  color: var(--color-text-muted);
+}
+
+.search-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.filter-menu {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-bg);
+}
+
+.filter-menu:focus-within {
+  border-color: var(--color-accent);
+}
+
+.filter-menu-label {
+  padding-inline-start: var(--space-3);
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+  pointer-events: none;
+}
+
+.filter-menu-select {
+  padding: var(--space-2) calc(var(--space-3) + 20px) var(--space-2) var(--space-2);
+  border: 0;
+  background: transparent;
+  color: var(--color-text);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  appearance: none;
+  cursor: pointer;
+}
+
+.filter-menu-select:focus {
+  outline: none; /* the menu's border is the focus */
+}
+
+.filter-menu-select option {
+  background: var(--color-bg-raised);
+  color: var(--color-text);
+}
+
+.filter-menu-chevron {
+  position: absolute;
+  inset-inline-end: var(--space-2);
+  color: var(--color-text-muted);
+  pointer-events: none;
+}
+
+.search-more {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-2);
+  border: 0;
+  background: transparent;
+  color: var(--color-link);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.search-columns {
+  display: grid;
+  flex: 1 1 auto;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  min-height: 0;
+  border-top: 1px solid var(--color-border);
+}
+
+.search-screen[data-phone] .search-columns {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.search-results {
+  min-height: 0;
+  padding: var(--space-3) var(--space-3) var(--space-3) 0;
+  overflow-y: auto;
+}
+
+.search-screen:not([data-phone]) .search-results {
+  border-inline-end: 1px solid var(--color-border);
+}
+
+.search-count {
+  margin: 0 0 var(--space-2);
+  color: var(--color-text-muted);
+}
+
+.search-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.search-result {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: var(--space-3);
+  row-gap: var(--space-1);
+  width: 100%;
+  padding: var(--space-3);
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.search-result:hover {
+  background: var(--color-bg-hover);
+}
+
+.search-result[aria-pressed="true"] {
+  border-color: var(--color-accent);
+  background: var(--color-bg-selected);
+}
+
+.search-result[aria-pressed="true"] .search-result-why {
+  color: var(--color-text-muted); /* the readability check "secondary text on a selected row" */
+}
+
+.search-result-icon {
+  grid-row: 1 / span 4;
+  color: var(--color-text-muted);
+}
+
+.search-result-title {
+  font-weight: var(--weight-bold);
+}
+
+.search-result-section {
+  color: var(--color-text-muted);
+  font-weight: var(--weight-regular);
+}
+
+.search-result-why {
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
+
+.search-result-word {
+  margin-inline-start: var(--space-2);
+  padding: 0 var(--space-1);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--color-text);
+  font-family: var(--font-mono);
+}
+
+.search-result-more {
+  margin-inline-start: var(--space-2);
+}
+
+.search-result-text {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--color-text);
+  font-size: var(--text-sm);
+  white-space: pre-wrap;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+}
+
+.search-result-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+
+.search-preview {
+  min-height: 0;
+  padding: var(--space-3) var(--space-4);
+  overflow-y: auto;
+}
+
+/* the answer's options (unit, budget, superseded) and the switch between the results and what an agent would get */
+.search-results-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+
+.search-results-header .search-count {
+  margin: 0;
+}
+
+.search-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.search-budget-input {
+  width: 7ch;
+  padding: var(--space-2) var(--space-1) var(--space-2) var(--space-2);
+  border: 0;
+  background: transparent;
+  color: var(--color-text);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+
+.search-budget-input:focus {
+  outline: none; /* the menu's border is the focus */
+}
+
+.search-budget-input::placeholder {
+  color: var(--color-text-muted);
+}
+
+.search-budget:has([aria-invalid="true"]) {
+  border-color: var(--color-error);
+}
+
+.search-budget-unit {
+  padding-inline: 0 var(--space-3);
+}
+
+.search-all {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.search-all input {
+  accent-color: var(--color-accent);
+}
+
+.search-view {
+  margin-bottom: var(--space-3);
+}
+
+.agent-view-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.agent-view-note {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
+
+.agent-view-text {
+  margin: var(--space-2) 0 0;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-raised);
+  color: var(--color-text);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* the preview: three tabs over the picked result's note */
+.search-preview-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.search-back {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1) 0;
+  border: 0;
+  background: none;
+  color: var(--color-link);
+  font: inherit;
+  cursor: pointer;
+}
+
+.preview-tabs {
+  display: flex;
+  gap: var(--space-5);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.preview-tab {
+  padding: var(--space-2) var(--space-1);
+  border: 0;
+  border-bottom: 3px solid transparent;
+  background: none;
+  color: var(--color-text-muted);
+  font: inherit;
+  font-size: var(--text-md);
+  cursor: pointer;
+}
+
+.preview-tab[aria-selected="true"] {
+  border-bottom-color: var(--color-accent);
+  color: var(--color-accent);
+}
+
+.preview-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.preview-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--text-xl);
+  font-weight: var(--weight-bold);
+}
+
+.preview-where {
+  margin: calc(-1 * var(--space-2)) 0 0;
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+
+.preview-summary {
+  margin: 0;
+  font-size: var(--text-md);
+}
+
+.preview-hit {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-inline-start: 3px solid var(--color-accent);
+}
+
+.preview-hit-caption {
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+}
+
+.preview-hit-text {
+  margin: var(--space-1) 0 0;
+  white-space: pre-wrap;
+}
+
+.preview-links .side-title:not(:first-child) {
+  margin-top: var(--space-4);
+}
+
+.preview-link-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.preview-link-context {
+  display: block;
+  overflow: hidden;
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.preview-unresolved {
+  color: var(--color-text-muted);
+  text-decoration: underline dotted;
+}
+
+.preview-full .search-hit {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 4px;
+  border-radius: var(--radius-sm);
+}
+
+.preview-open {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* the recall inspector: a message in, what recall attaches and what it left out, each weighed against the rule */
+.search-mode {
+  align-self: flex-start;
+}
+
+.recall-input {
+  resize: vertical;
+  font-family: var(--font-sans);
+  font-size: var(--text-md);
+  line-height: 1.5;
+}
+
+.recall-box {
+  align-items: flex-start;
+}
+
+.recall-box .search-box-icon {
+  margin-top: var(--space-2);
+}
+
+.recall-results {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.recall-words {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+}
+
+.recall-label {
+  margin-inline-end: var(--space-1);
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-bold);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.recall-rule {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
+
+.recall-results .side-title {
+  margin-top: var(--space-2);
+}
+
+.recall-verdict {
+  grid-column: 2;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-bold);
+}
+
+.recall-checks {
+  display: flex;
+  grid-column: 2;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-sm);
+}
+
+.recall-check {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--color-text-muted);
+}
+
+.recall-check[data-passed="true"] svg {
+  color: var(--color-ok);
+}
+
+.recall-check[data-passed="false"] svg {
+  color: var(--color-error);
+}
+
+.recall-strength {
+  position: relative;
+  display: inline-block;
+  width: 64px;
+  height: 6px;
+  border-radius: var(--radius-sm);
+  background: var(--color-border);
+}
+
+.recall-strength-bar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  max-width: 100%;
+  border-radius: var(--radius-sm);
+  background: var(--color-accent);
+}
+
+.recall-strength-mark {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 2px;
+  background: var(--color-text);
+}
+
+/* a candidate has more rows than a result (its verdict, its checks): all of them beside the icon */
+.recall-candidate > :not(.search-result-icon) {
+  grid-column: 2;
+}
+
+.recall-candidate .search-result-icon {
+  grid-row: 1 / span 6;
+}
+
+/* the message grows with what is typed, up to a few lines */
+@supports (field-sizing: content) {
+  .recall-input {
+    field-sizing: content;
+    min-height: 2lh;
+    max-height: 8lh;
+  }
+}
+
+/* the agents active now, in the top bar: avatars and names, each with its state's dot; on a phone, one button */
+.bar-agents {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-width: 0;
+  margin: 0;
+  padding: 0 var(--space-4) 0 0;
+  border-inline-end: 1px solid var(--color-border);
+  list-style: none;
+  white-space: nowrap;
+}
+
+.bar-agent {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.bar-agent-name {
+  overflow: hidden;
+  font-size: var(--text-sm);
+  text-overflow: ellipsis;
+}
+
+.bar-agent-more {
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
+
+.topbar .presence-dot {
+  border-color: var(--color-bg);
+}
+
+.bar-agents-button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: none;
+  color: var(--color-text);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.bar-agents-stack {
+  display: inline-flex;
+}
+
+.bar-agents-stack .presence-avatar + .presence-avatar {
+  margin-inline-start: -6px;
+}
+
+.bar-agents-list {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + var(--space-2));
+  right: var(--space-4); /* the bar's edge: the button sits mid-bar, so a list hung from it ran off a phone's left */
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 220px;
+  max-width: calc(100% - 2 * var(--space-4));
+  margin: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-raised);
+  box-shadow: 0 8px 32px var(--color-scrim);
+  list-style: none;
+}
+
+.bar-agents-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas:
+    "avatar name"
+    "avatar doing";
+  column-gap: var(--space-3);
+  align-items: center;
+}
+
+.bar-agents-row .presence-avatar {
+  grid-area: avatar;
+}
+
+.bar-agents-row .bar-agent-name {
+  grid-area: name;
+}
+
+.bar-agent-doing {
+  grid-area: doing;
+  overflow: hidden;
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bar-agents-list .presence-dot {
+  border-color: var(--color-bg-raised);
+}

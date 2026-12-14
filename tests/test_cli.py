@@ -300,3 +300,17 @@ def test_arguments_left_over_are_still_a_usage_error(capsys):
         parse(build_parser(), ["append", "SQLite", "--section", "Gotchas", "2026-12-06: x.", "extra"])
     err = capsys.readouterr().err  # 3.11 names the text too, as it left both over
     assert caught.value.code == 2 and "unrecognized arguments: " in err and err.rstrip().endswith(" extra")
+
+
+def test_the_engine_prints_the_answer_as_the_cli_does(vault, capsys):
+    """Task 3f: the search screen's "What an agent would get" is the CLI's own text, made by the engine."""
+    from praetorium.api import Api
+
+    for query, extra in (("database is locked", []), ("sqlite", ["--unit", "section"]), ("nothingmatcheshere", [])):
+        code, out, _ = run(capsys, "search", query, "--vault", str(vault), *extra)
+        assert code == 0
+        with Api(vault) as api:
+            unit = extra[1] if extra else "bullet"
+            answer = api.search(query, unit=unit, printed=True)
+            assert "printed" not in api.search(query, unit=unit)
+        assert answer["printed"] + "\n" == out

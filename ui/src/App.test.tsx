@@ -6,7 +6,8 @@ import { isSwitcherKey } from "./components/QuickSwitcher.tsx";
 import { STATUS_EVERY_MS } from "./hooks.ts";
 import { LAYOUT_KEY } from "./layout.ts";
 import { resetCurrentNote } from "./notes/current.ts";
-import { agentProfile, fakeEngine, renderedNote } from "./test/fakeEngine.ts";
+import { resetSearch } from "./search/state.ts";
+import { agentProfile, fakeEngine, renderedNote, searchResult } from "./test/fakeEngine.ts";
 import { FakeEventSource, vaultEvent } from "./test/fakeEventSource.ts";
 import { media } from "./test/setup.ts";
 
@@ -117,6 +118,22 @@ describe("the shell", () => {
     expect(crumbs.textContent).toBe("devVaultActivity log");
     await user.click(within(rail).getByRole("button", { name: "Notes" }));
     expect(location.pathname).toBe("/app/notes/Knowledge/Tools/SQLite.md"); // the note open there, not /app/notes
+  });
+
+  test("audit 3f M1: back on Search by the rail, the URL names the search again, so a reload or a link shows it", async () => {
+    const engine = fakeEngine(true);
+    engine.search = () => ({ status: 200, body: { results: [searchResult("Knowledge/SQLite.md", "- WAL mode.")], tokens: 9, printed: "1." } });
+    history.replaceState(null, "", "/app/search?q=sqlite&unit=section");
+    resetSearch();
+    const user = userEvent.setup();
+    render(<App />);
+    expect(await screen.findByText("- WAL mode.")).toBeDefined();
+    const rail = screen.getByRole("navigation", { name: "Screens" });
+    await user.click(within(rail).getByRole("button", { name: "Activity log" }));
+    expect(location.pathname).toBe("/app/activity");
+    await user.click(within(rail).getByRole("button", { name: "Search" }));
+    expect(location.pathname + location.search).toBe("/app/search?q=sqlite&unit=section");
+    expect(screen.getByRole<HTMLInputElement>("searchbox", { name: "Search the vault" }).value).toBe("sqlite");
   });
 
   test("audit 3e M1: an agent's rename of the note open in Notes keeps the screen in front and its history; Notes follows it", async () => {
@@ -388,7 +405,9 @@ describe("agent profiles (Task 3b)", () => {
     expect(within(profiles).getByText("test")).toBeDefined(); // no title: the role
     const unprofiled = screen.getByRole("region", { name: "Seen without a profile" });
     expect(within(unprofiled).getAllByRole("listitem").map((row) => row.textContent)).toEqual(["Wwrendev"]);
-    expect(container.querySelectorAll("img")).toHaveLength(1);
+    // one picture on the screen (finch's); the top bar shows it again, as finch is at work (Task 3f)
+    expect(container.querySelectorAll("section.agents img")).toHaveLength(1);
+    expect(container.querySelectorAll("header .bar-agents img")).toHaveLength(1);
   });
 
   test("the activity screen shows an agent's own profile with its image and title", async () => {

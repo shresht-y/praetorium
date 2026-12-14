@@ -7,15 +7,10 @@ import { useEffect, useRef } from "react";
 import { type AgentProfile, api, type NoteLeases, type NoteSummary } from "../api.ts";
 import { useNoteAnswer } from "../answer.ts";
 import type { NodeAttributes } from "../graph/model.ts";
-import type { AgentPresence, ActiveState } from "../presence.ts";
+import { type ActiveState, type AgentPresence, STATE_TEXT } from "../presence.ts";
 import type { Match } from "../profiles.ts";
 import { Avatar } from "./Avatar.tsx";
 
-export const STATE_TEXT: Record<ActiveState, string> = {
-  reading: "Reading",
-  editing: "Editing",
-  waiting: "Waiting for access",
-};
 
 /** What a lease covers, in words: the whole note is the art's "Exclusive edit". */
 export function leaseText(lease: { section: string | null; block: string | null }): string {

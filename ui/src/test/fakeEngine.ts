@@ -10,6 +10,7 @@ import type {
   NoteRendered,
   NoteSummary,
   NoteVersion,
+  SearchResult,
   SyncStatus,
   VaultGraph,
 } from "../api.ts";
@@ -48,6 +49,7 @@ export interface FakeEngine {
   calls: string[];
   behindMs: number; // how far the engine's clock is behind the browser's, as its Date header shows
   signOut: Answer | null; // what DELETE /session answers instead of signing out, when set
+  search: (params: URLSearchParams) => Answer; // GET /search (Task 3f): no results unless set
 }
 
 export function fakeEngine(signedIn = false): FakeEngine {
@@ -70,6 +72,7 @@ export function fakeEngine(signedIn = false): FakeEngine {
     calls: [],
     behindMs: 0,
     signOut: null,
+    search: () => ({ status: 200, body: { results: [], printed: "No results." } }),
   };
   const reply = (answer: Answer): Response => {
     if (answer === "network-error") throw new TypeError("Failed to fetch");
@@ -146,6 +149,10 @@ export function fakeEngine(signedIn = false): FakeEngine {
           const unlinked = new URLSearchParams(search).get("unlinked") === "1" ? found.unlinked : [];
           return Promise.resolve(reply({ status: 200, body: { note: path, linked: found.linked, unlinked } }));
         }
+        if (method === "GET" && input.startsWith("/search?")) {
+          if (!engine.signedIn) return Promise.resolve(reply(unauthorized));
+          return Promise.resolve(reply(engine.search(new URLSearchParams(input.slice("/search?".length)))));
+        }
         if (method === "GET" && input.startsWith("/events?limit=")) {
           if (!engine.signedIn) return Promise.resolve(reply(unauthorized));
           const limit = Number(input.slice("/events?limit=".length));
@@ -186,4 +193,9 @@ export function renderedNote(path: string, text: string, resolved: Record<string
     .filter((row) => row.match !== null)
     .map(({ line, match }) => ({ heading: match?.[2] ?? "", level: match?.[1]?.length ?? 1, line, tokens: 10 }));
   return { note: path, hash: `h-${String(text.length)}`, tokens: 100, text, tier: "full", properties: {}, outline, resolved, lease: null };
+}
+
+/** A search result as `GET /search?why=1` gives it: a bullet of `note` unless given otherwise. */
+export function searchResult(note: string, text: string, fields: Partial<SearchResult> = {}): SearchResult {
+  return { unit: "bullet", note, section: "", line: 1, block: null, score: 1, tokens: 10, text, match: [], ...fields };
 }

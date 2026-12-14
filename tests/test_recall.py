@@ -142,3 +142,171 @@ def test_recall_through_the_engine(vault, daemon, client):
     status, body = client.call("GET", "/search?q=write+a+haiku+about+autumn+leaves&recall=1")
     assert status == 200 and body == {"results": []}
     assert events(vault)[-1]["detail"]["recall"] is True
+
+
+# --- the recall inspector (Task 3f): the rule, the message's words and the near misses ------------------------
+def eval_messages() -> list[str]:
+    import tomllib
+
+    cases = tomllib.loads((Path(__file__).parent.parent / "eval" / "recall.toml").read_text(encoding="utf-8"))
+    return [c["q"] for c in cases["case"]]
+
+
+def test_explaining_recall_never_changes_what_it_attaches(vault):
+    from praetorium.index import open_index
+    from praetorium.schema import load_schema
+    from praetorium.search import MISS_VERDICTS, NEAR_MISSES
+
+    index = open_index(vault, load_schema(vault))
+    try:
+        rule = index.schema.recall
+        seen: set[str] = set()
+        for message in eval_messages():
+            plain = recall(index, message, rule)
+            misses: list = []
+            explained = recall(index, message, rule, misses=misses)
+            assert [(h.note.path, h.line) for h in explained] == [(h.note.path, h.line) for h in plain]
+            assert len(misses) <= NEAR_MISSES
+            for hit, verdict in misses:
+                assert verdict in MISS_VERDICTS
+                seen.add(verdict)
+                block = hit.note.blocks[hit.idx]
+                if verdict == "paragraph":
+                    assert block.kind == "para"
+                    continue
+                assert block.kind == "bullet"
+                if verdict == "few_words":
+                    assert len(hit.words) < rule.min_words
+                elif verdict == "weak":
+                    assert len(hit.words) >= rule.min_words and hit.strength < rule.min_strength
+            for hit in explained:
+                assert len(hit.words) >= rule.min_words and hit.strength >= rule.min_strength
+        assert {"few_words", "weak", "below_best"} <= seen  # the eval's messages show the common reasons
+    finally:
+        index.close()
+
+
+def test_a_candidate_past_the_limit_is_over_limit(vault):
+    from praetorium.index import open_index
+    from praetorium.schema import load_schema
+
+    index = open_index(vault, load_schema(vault))
+    try:
+        message = "every docker build reinstalls all the dependencies from scratch, so slow"
+        misses: list = []
+        attached = recall(index, message, index.schema.recall, limit=1, misses=misses)
+        assert len(attached) == 1
+        assert {v for _, v in misses} & {"over_limit", "below_best"}  # read on past where recall stops
+    finally:
+        index.close()
+
+
+def test_the_api_explains_recall_and_agents_answers_stay_the_same(vault):
+    from dataclasses import asdict
+
+    from praetorium.schema import load_schema
+
+    with Api(vault) as api:
+        message = "every docker build reinstalls all the dependencies from scratch, so slow"
+        plain = api.search(message, recall=True)
+        explained = api.search(message, recall=True, explain=True)
+        empty = api.search("please fix the file", recall=True, explain=True)
+    assert set(plain) == {"results", "tokens"} and all("words" not in r for r in plain["results"])
+    assert [r["text"] for r in explained["results"]] == [r["text"] for r in plain["results"]]
+    assert explained["words"] == message_words(message)
+    rule = load_schema(vault).recall
+    assert explained["rule"] == {**asdict(rule), "skip_types": list(rule.skip_types)}
+    assert all(r["words"] and "match" in r for r in explained["results"])
+    assert all({"verdict", "words", "note", "text"} <= set(m) for m in explained["near_misses"])
+    assert empty == {"results": [], "words": [], "rule": explained["rule"], "near_misses": []}
+
+
+# --- review findings (docs/reviews/2026-12-13-phase-3f-audit.md) ----------------------------------------------------
+@pytest.fixture
+def index(vault):
+    from praetorium.index import open_index
+    from praetorium.schema import load_schema
+
+    ix = open_index(vault, load_schema(vault))
+    yield ix
+    ix.close()
+
+
+def explained(index, message: str, **kw) -> tuple[list, list]:
+    misses: list = []
+    return recall(index, message, index.schema.recall, misses=misses, **kw), misses
+
+
+def test_l1_each_candidates_checks_are_the_rule_as_recall_compared_it_unrounded(index):
+    rule = index.schema.recall
+    for message in eval_messages():
+        attached, misses = explained(index, message)
+        best = attached[0].score if attached else None
+        for hit in attached:
+            assert hit.checks == {"words": True, "strength": True, "score": True}
+        for hit, verdict in misses:
+            # weighed before anything was attached (it ranks above the first one): no best to compare with yet
+            first = best is None or (hit.score >= best and hit.checks["score"] is None)
+            share = None if first else hit.score >= rule.relative * best
+            if verdict == "paragraph":
+                assert hit.checks == {"words": None, "strength": None, "score": share}
+                continue
+            assert hit.checks == {
+                "words": len(hit.words) >= rule.min_words,
+                "strength": hit.strength >= rule.min_strength,
+                "score": share,
+            }
+            assert {"few_words": not hit.checks["words"], "weak": not hit.checks["strength"]}.get(verdict, True)
+
+
+def test_l1_the_api_carries_each_candidates_checks_and_agents_never_see_them(vault):
+    with Api(vault) as api:
+        message = "my script fails with database is locked when two workers write to sqlite at the same time"
+        plain = api.search(message, recall=True)
+        answer = api.search(message, recall=True, explain=True)
+    assert all("checks" not in r for r in plain["results"])
+    assert all(r["checks"] == {"words": True, "strength": True, "score": True} for r in answer["results"])
+    assert all(set(m["checks"]) == {"words", "strength", "score"} for m in answer["near_misses"])
+
+
+def test_l7_a_bullet_recall_attached_but_the_budget_cut_is_an_over_budget_near_miss(vault):
+    message = "my script fails with database is locked when two workers write to sqlite at the same time"
+    with Api(vault) as api:
+        full = api.search(message, recall=True, explain=True)
+        assert len(full["results"]) == 2
+        cut = api.search(message, recall=True, explain=True, budget=full["results"][0]["tokens"])
+    assert [r["line"] for r in cut["results"]] == [full["results"][0]["line"]]
+    dropped = full["results"][1]
+    first = cut["near_misses"][0]
+    assert (first["line"], first["verdict"], first["checks"]) == (dropped["line"], "over_budget", dropped["checks"])
+    scores = [m["score"] for m in cut["near_misses"]]
+    assert scores == sorted(scores, reverse=True) and len(scores) <= 8  # still in BM25 order, still at most 8
+
+
+def test_l12_below_best_and_over_limit_misses_agree_with_the_rule_and_come_in_bm25_order(index):
+    rule = index.schema.recall
+    seen = set()
+    for message in eval_messages():
+        for limit in (None, 1):
+            attached, misses = explained(index, message, limit=limit)
+            want = limit or rule.limit
+            scores = [h.score for h, _ in misses]
+            assert scores == sorted(scores, reverse=True), message
+            for hit, verdict in misses:
+                seen.add(verdict)
+                if verdict == "below_best":
+                    assert attached and len(attached) < want and hit.score < rule.relative * attached[0].score
+                elif verdict == "over_limit":
+                    assert len(attached) == want
+    assert {"below_best", "over_limit"} <= seen
+
+
+def test_l12_recall_examines_at_most_candidates_bullets(index, monkeypatch):
+    import praetorium.search as search_module
+
+    message = "every docker build reinstalls all the dependencies from scratch, so slow"
+    attached, misses = explained(index, message)
+    assert len(attached) + len(misses) > 3  # this message has more candidates than the cap below
+    monkeypatch.setattr(search_module, "CANDIDATES", 3)
+    attached, misses = explained(index, message)
+    assert len(attached) + len(misses) <= 3

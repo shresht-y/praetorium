@@ -85,6 +85,10 @@ def test_the_graph_fixture_is_the_engines_graph_of_eval_vault():
     backlinks = json.loads((fixtures / "backlinks.json").read_text(encoding="utf-8"))
     assert backlinks == module.backlinks_of_eval_vault()
     assert backlinks["Knowledge/SQLite.md"]["linked"]
+    # and the search screen's searches, as the engine answers them (Task 3f)
+    searches = json.loads((fixtures / "search.json").read_text(encoding="utf-8"))
+    assert searches == module.searches_of_eval_vault()
+    assert {answer["status"] for answer in searches.values()} == {200, 400}  # an error is recorded too
 
 
 def test_the_render_fixtures_are_the_engines_reads_of_the_render_vault():

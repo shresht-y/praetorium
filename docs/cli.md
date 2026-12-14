@@ -86,7 +86,7 @@ around the next, in that order, but needn't be its direct parent.
 
   A query with only note filters lists the matching notes, newest first. A query with regexes or scopes but no
   words checks every unit of the matching notes, newest note first. Bad syntax exits with code 1 and says what to
-  fix.
+  fix. Over HTTP, the error also says where (`position`, `length`; [HTTP API](http-api.md)).
 
 **P1** `read <note>[#heading] [--tier summary|section|full] [--json]`
 - `summary` is the default without a heading: type, status, updated, token cost, summary, aliases, outgoing links,

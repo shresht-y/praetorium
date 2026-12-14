@@ -3,6 +3,7 @@ import { EventClient } from "../events.ts";
 import { useEngineStatus, useIsPhone } from "../hooks.ts";
 import { EventsContext } from "../live.ts";
 import { currentNote, followLocation, NAVIGATE_EVENT, pathForNote, useCurrentNote } from "../notes/current.ts";
+import { searchPath } from "../search/state.ts";
 import { titleOfPath } from "../notes/tree.ts";
 import { pathFor, type ScreenId, screen, screenFromPath } from "../screens.ts";
 import { DockWorkspace } from "./DockWorkspace.tsx";
@@ -43,7 +44,7 @@ export function Shell({
     // only a change of screen is a step in history: `/app/` already is the graph, and `/app/notes/<note>` the notes;
     // the Notes screen's URL names the note open there (Task 3e)
     if (screenFromPath(location.pathname) !== id) {
-      history.pushState(null, "", id === "notes" ? pathForNote(currentNote()) : pathFor(id));
+      history.pushState(null, "", id === "notes" ? pathForNote(currentNote()) : id === "search" ? searchPath() : pathFor(id));
     }
   }, []);
 

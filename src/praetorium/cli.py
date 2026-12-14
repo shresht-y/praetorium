@@ -32,7 +32,7 @@ from praetorium.identity import checked, identity
 from praetorium.leases import DEFAULT_TTL_S, MAX_HOLD_S
 from praetorium.migrate import KINDS
 from praetorium.parse import BOM, parse_value
-from praetorium.search import UNITS
+from praetorium.search import UNITS, render
 
 __all__ = ["UsageError", "build_parser", "main"]
 
@@ -121,23 +121,11 @@ def _indent(text: str) -> str:
 
 
 # --- reading ---------------------------------------------------------------------------------------------------
-def render_search(payload: dict) -> str:
-    hits = payload["results"]
-    if not hits:
-        return "No results."
-    blocks = []
-    for n, h in enumerate(hits, 1):
-        where = h["note"].removesuffix(".md") + (f" › {h['section']}" if h["section"] else "")
-        score = f"score {h['score']:.1f}, " if h["score"] else ""
-        blocks.append(f"{n}. {where}  ({score}~{h['tokens']} tok, line {h['line']})\n" + _indent(h["text"]))
-    return "\n".join(blocks) + f"\n-- {len(hits)} results, ~{payload['tokens']} tokens"
-
-
 def cmd_search(args) -> int:
     payload = _api(args).search(
         args.query, unit=args.unit, limit=args.limit, budget=args.budget, include_all=args.all, recall=args.recall
     )
-    _out(args, payload, render_search(payload))
+    _out(args, payload, render(payload))
     return EXIT_OK
 
 

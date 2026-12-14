@@ -268,11 +268,12 @@ class VaultIndex:
 
     @contextlib.contextmanager
     def snapshot(self) -> Iterator[None]:
-        """Read from one consistent snapshot: FTS rows, units, links and note texts all agree."""
-        self.sync()
+        """Read from one consistent snapshot: FTS rows, units, links and note texts all agree. Inside another
+        snapshot it joins it, without catching up: the outer one's rows must stay what its reader already saw."""
         if self.db.in_transaction:
             yield
             return
+        self.sync()
         self.db.execute("BEGIN")
         try:
             yield

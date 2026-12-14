@@ -3,42 +3,18 @@
 // when it changes, follows a rename, and says so when it is deleted. Reading it here isn't logged: the hub watches.
 import { FolderTree as FolderIcon, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, type NoteRendered, SignedOut, type VaultGraph } from "../api.ts";
+import { api, type NoteRendered } from "../api.ts";
 import { useNoteAnswer } from "../answer.ts";
 import { useIsPhone } from "../hooks.ts";
 import { useEvents } from "../live.ts";
 import { closeNote, followRename, openNote, useCurrentNote } from "../notes/current.ts";
+import { useVaultListing } from "../notes/listing.ts";
 import { editingNotices, lastName, noteVersions } from "../notes/reader.ts";
 import { SHAPE_KINDS, useSettledChange } from "../notes/settled.ts";
 import { buildTree, foldersOf, notesOf, titleOfPath } from "../notes/tree.ts";
 import { FolderTree } from "./FolderTree.tsx";
 import { NoteBody } from "./NoteBody.tsx";
 import { NoteSide } from "./NoteSide.tsx";
-
-type Listing = { state: "loading" } | { state: "ready"; graph: VaultGraph } | { state: "failed"; message: string };
-
-/** The vault's notes from `/graph`, asked again a moment after anything changes the vault. */
-function useVaultListing(): Listing {
-  const asked = useSettledChange(); // a burst of writes is one fetch
-  const [listing, setListing] = useState<Listing>({ state: "loading" });
-  useEffect(() => {
-    let live = true;
-    api.graph().then(
-      (graph) => {
-        if (live) setListing({ state: "ready", graph });
-      },
-      (error: unknown) => {
-        if (!live || error instanceof SignedOut) return;
-        const message = error instanceof Error ? error.message : String(error);
-        setListing((was) => (was.state === "ready" ? was : { state: "failed", message })); // keep what was shown
-      },
-    );
-    return () => {
-      live = false;
-    };
-  }, [asked]);
-  return listing;
-}
 
 export function NotesScreen() {
   const phone = useIsPhone();

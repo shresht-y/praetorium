@@ -2,7 +2,7 @@
 // now, strongest state first, each with who is on it. Picking one shows it in the side panel, as a click on the
 // graph does.
 import { RANK, type Ring } from "../graph/presence.ts";
-import { STATE_TEXT } from "./GraphPanel.tsx";
+import { STATE_TEXT } from "../presence.ts";
 
 interface ActiveNotesProps {
   rings: readonly Ring[]; // the rings now, fading ones left out
