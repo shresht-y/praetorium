@@ -142,6 +142,21 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+
+/** Calls the stand-in drawing's handlers, once the screen has made it: an effect makes the drawing after the summary
+ *  shows, so under load a call made at once could find none and, through `?.`, quietly do nothing (#47, and on CI
+ *  2026-12-15). */
+async function onDrawing(call: (handlers: GraphHandlers) => void): Promise<void> {
+  await vi.waitFor(() => {
+    expect(renderer.handlers).not.toBeNull();
+  });
+  const handlers = renderer.handlers;
+  if (handlers === null) throw new Error("no drawing");
+  act(() => {
+    call(handlers);
+  });
+}
+
 describe("a note named in the address (Task 3g: an agent page's View in graph)", () => {
   test("is picked once the graph is drawn and centred, and leaves the address", async () => {
     history.replaceState(null, "", "/app/graph?note=Git.md");
@@ -612,8 +627,8 @@ describe("the live graph screen", () => {
     engine.graph = VAULT;
     const { events } = show(<GraphScreen />);
     await screen.findByText("2 notes · 2 links");
-    act(() => {
-      renderer.handlers?.onSelect("Git.md");
+    await onDrawing((handlers) => {
+      handlers.onSelect("Git.md");
     });
     const panel = screen.getByRole("complementary", {
       name: "Agents and the picked note",
@@ -660,8 +675,8 @@ describe("the live graph screen", () => {
     act(() => {
       layout.runs.at(-1)?.done();
     });
-    act(() => {
-      renderer.handlers?.onSelect("Home.md");
+    await onDrawing((handlers) => {
+      handlers.onSelect("Home.md");
     });
     engine.graph = renamed("Home.md", "Start.md", idless);
     events.push(
@@ -777,22 +792,22 @@ describe("the live graph screen", () => {
     expect(within(lines).queryByText(/waiting/)).toBeNull();
 
     // on the graph: a double click opens a note; a click on the background unpicks
-    act(() => {
-      renderer.handlers?.onOpen("Home.md");
+    await onDrawing((handlers) => {
+      handlers.onOpen("Home.md");
     });
     expect(renderer.selected).toBe("Home.md");
     expect(currentNote()).toBe("Home.md");
     expect(navigated).toHaveBeenCalledTimes(2);
     window.removeEventListener(NAVIGATE_EVENT, navigated);
-    act(() => {
-      renderer.handlers?.onSelect(null);
+    await onDrawing((handlers) => {
+      handlers.onSelect(null);
     });
     expect(renderer.selected).toBeNull();
     expect(screen.getByText(/Pick a note in the graph/)).toBeDefined();
 
     // a link to a note not written yet: nothing to open
-    act(() => {
-      renderer.handlers?.onOpen("?Someday");
+    await onDrawing((handlers) => {
+      handlers.onOpen("?Someday");
     });
     expect(screen.getByText(/Not written yet/)).toBeDefined();
     expect(screen.queryByRole("button", { name: "Open note" })).toBeNull();
@@ -827,8 +842,8 @@ describe("the live graph screen", () => {
     // a pick made on the graph while focus is elsewhere leaves focus there
     const display = screen.getByRole("button", { name: /Display/ });
     display.focus();
-    act(() => {
-      renderer.handlers?.onSelect("Home.md");
+    await onDrawing((handlers) => {
+      handlers.onSelect("Home.md");
     });
     expect(document.activeElement).toBe(display);
   });
@@ -862,8 +877,8 @@ describe("the live graph screen", () => {
     ).toHaveLength(2);
 
     // picked: the agents list gives way to the note alone
-    act(() => {
-      renderer.handlers?.onSelect("Git.md");
+    await onDrawing((handlers) => {
+      handlers.onSelect("Git.md");
     });
     const panel = screen.getByRole("complementary", {
       name: "Agents and the picked note",
@@ -906,8 +921,8 @@ describe("the live graph screen", () => {
     expect(
       within(panel).getByRole("list", { name: "Agents at work" }),
     ).toBeDefined();
-    act(() => {
-      renderer.handlers?.onSelect("Git.md");
+    await onDrawing((handlers) => {
+      handlers.onSelect("Git.md");
     });
     await userEvent.click(
       within(panel).getByRole("button", { name: "Back to the agents" }),
@@ -1021,8 +1036,8 @@ describe("the live graph screen", () => {
       }),
     );
     expect(within(panel).getByText("Pick a note to centre it.")).toBeDefined();
-    act(() => {
-      renderer.handlers?.onSelect("Git.md");
+    await onDrawing((handlers) => {
+      handlers.onSelect("Git.md");
     });
     expect(screen.getByText(/around Git/)).toBeDefined();
     expect(renderer.centred).toEqual(["Git.md"]); // the camera goes to the local graph's centre
