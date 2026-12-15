@@ -2,6 +2,7 @@
 increment 2."""
 
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -93,14 +94,18 @@ def test_health_has_no_links_by_default(daemon, token):
     assert Client(daemon.urls[0], token).get("/health")[1]["links"] == []
 
 
-def test_serve_and_autostart_refuse_a_bad_link_at_start(vault, tokens, capsys):
+def test_serve_refuses_a_bad_link_at_start(vault, tokens, capsys):
     tokens.new("t")
-    base = ["--token-file", str(tokens.path)]
-    serve = [*base, "serve", "--vault", str(vault), "--port", "0", "--link", "run=ftp://h/{session}"]
-    assert daemon_main(serve) == 1
+    serve = ["--token-file", str(tokens.path), "serve", "--vault", str(vault), "--port", "0"]
+    assert daemon_main([*serve, "--link", "run=ftp://h/{session}"]) == 1
     assert "--link run: a template must be an http:// or https:// URL" in capsys.readouterr().err
-    install = [*base, "autostart", "install", "--vault", str(vault), "--link", "run=https://{agent}/"]
-    assert daemon_main(install) == 1
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="autostart is Windows only: elsewhere it stops before the links")
+def test_autostart_refuses_a_bad_link_at_start(vault, tokens, capsys):
+    tokens.new("t")
+    install = ["--token-file", str(tokens.path), "autostart", "install", "--vault", str(vault)]
+    assert daemon_main([*install, "--link", "run=https://{agent}/"]) == 1
     assert "only after it" in capsys.readouterr().err
 
 

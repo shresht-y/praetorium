@@ -84,3 +84,18 @@ def test_section_and_note_units(vault):
     assert sec.section == "Reference" and sec.text.startswith("## Reference")
     note = ix.search(parse_query("demo web app"), unit="note")[0]
     assert note.note.path == "Projects/demo-app.md" and note.text.startswith("Demo web app")
+
+
+def test_equal_scores_come_in_path_order_whatever_order_the_files_were_indexed(vault):
+    """Two results with the same score came out in the order the files were indexed, which follows the file system:
+    the same vault ranked them differently on Linux and Windows. They come in path order (found on CI, 2026-12-15)."""
+    note = "---\ntype: knowledge\nstatus: active\n---\n# {title}\n\n## Gotchas\n- 2026-11-01: quokka marmalade tie.\n"
+    ix = index(vault)
+    (vault / "Knowledge" / "Zeta.md").write_text(note.format(title="Zeta"), encoding="utf-8", newline="\n")
+    ix.ix.refresh()  # indexed first, so FTS5 alone would list it first
+    (vault / "Knowledge" / "Alpha.md").write_text(note.format(title="Alpha"), encoding="utf-8", newline="\n")
+    ix.ix.refresh()
+    hits = ix.search(parse_query("quokka marmalade tie"))
+    assert [h.note.path for h in hits] == ["Knowledge/Alpha.md", "Knowledge/Zeta.md"]
+    assert hits[0].score == hits[1].score
+    ix.ix.close()

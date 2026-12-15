@@ -4422,24 +4422,6 @@
         },
         {
           "unit": "bullet",
-          "note": "Projects/invoice-cli.md",
-          "section": "Gotchas",
-          "line": 21,
-          "block": null,
-          "score": 1.99,
-          "tokens": 48,
-          "text": "- 2026-11-16: invoice numbers repeated after two runs on the same day, because the counter file was read before the lock was taken. Take the file lock first, then read and write the counter.",
-          "match": [
-            {
-              "field": "body",
-              "words": [
-                "write"
-              ]
-            }
-          ]
-        },
-        {
-          "unit": "bullet",
           "note": "Knowledge/SQLite.md",
           "section": "Gotchas",
           "line": 13,
@@ -4455,10 +4437,28 @@
               ]
             }
           ]
+        },
+        {
+          "unit": "bullet",
+          "note": "Projects/invoice-cli.md",
+          "section": "Gotchas",
+          "line": 21,
+          "block": null,
+          "score": 1.99,
+          "tokens": 48,
+          "text": "- 2026-11-16: invoice numbers repeated after two runs on the same day, because the counter file was read before the lock was taken. Take the file lock first, then read and write the counter.",
+          "match": [
+            {
+              "field": "body",
+              "words": [
+                "write"
+              ]
+            }
+          ]
         }
       ],
       "tokens": 180,
-      "printed": "1. Knowledge/Python packaging › How-to  (score 2.2, ~35 tok, line 19)\n   - 2026-10-24: publish to PyPI from CI with trusted publishing: no API token, just an OIDC permission (`id-token: write`) in the workflow.\n2. Knowledge/SQLite › Gotchas  (score 2.0, ~47 tok, line 14)\n   - 2026-10-03: copying a WAL-mode database file alone loses recent writes, because they still sit in the `-wal` file. Run `PRAGMA wal_checkpoint(TRUNCATE)` first, or use the backup API.\n3. Projects/invoice-cli › Gotchas  (score 2.0, ~48 tok, line 21)\n   - 2026-11-16: invoice numbers repeated after two runs on the same day, because the counter file was read before the lock was taken. Take the file lock first, then read and write the counter.\n4. Knowledge/SQLite › Gotchas  (score 2.0, ~50 tok, line 13)\n   - 2026-10-01: SQLite \"database is locked\" when two processes write at once: the default busy timeout is 0, so the second writer fails at once. Set `PRAGMA busy_timeout = 5000` on every connection.\n-- 4 results, ~180 tokens"
+      "printed": "1. Knowledge/Python packaging › How-to  (score 2.2, ~35 tok, line 19)\n   - 2026-10-24: publish to PyPI from CI with trusted publishing: no API token, just an OIDC permission (`id-token: write`) in the workflow.\n2. Knowledge/SQLite › Gotchas  (score 2.0, ~47 tok, line 14)\n   - 2026-10-03: copying a WAL-mode database file alone loses recent writes, because they still sit in the `-wal` file. Run `PRAGMA wal_checkpoint(TRUNCATE)` first, or use the backup API.\n3. Knowledge/SQLite › Gotchas  (score 2.0, ~50 tok, line 13)\n   - 2026-10-01: SQLite \"database is locked\" when two processes write at once: the default busy timeout is 0, so the second writer fails at once. Set `PRAGMA busy_timeout = 5000` on every connection.\n4. Projects/invoice-cli › Gotchas  (score 2.0, ~48 tok, line 21)\n   - 2026-11-16: invoice numbers repeated after two runs on the same day, because the counter file was read before the lock was taken. Take the file lock first, then read and write the counter.\n-- 4 results, ~180 tokens"
     }
   },
   "[[\"printed\",\"1\"],[\"q\",\"let's plan the next sprint and pick three issues from the backlog\"],[\"unit\",\"bullet\"],[\"why\",\"1\"]]": {

@@ -283,7 +283,9 @@ def _candidates(
         sql = (
             f"SELECT u.rowid, u.path, u.idx, bm25({unit}, {weights}) AS score FROM {unit} "
             f"JOIN units u ON u.rowid = {unit}.rowid WHERE {unit} MATCH ?{_restrict(index, allowed)}"
-            f"{skip_superseded} ORDER BY score"
+            # equal scores in path and unit order: FTS5 alone leaves them in the order the files were indexed, which
+            # follows the file system and so differs between machines (a vault answered differently on Linux)
+            f"{skip_superseded} ORDER BY score, u.path, u.idx"
         )
         yield from ((r, p, i, -s) for r, p, i, s in _paged(index.db.execute(sql, (plan.expr,))))
         return
