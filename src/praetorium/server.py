@@ -3,7 +3,8 @@
 - **Threads.** Each listener accepts connections and hands them to one shared pool of worker threads, at most
   `MAX_CONNECTIONS` at a time; a connection beyond that gets `503` at once (`Refuser`). Each worker thread keeps
   its own `Api` (one index connection), reused across requests. Writes are serialized by the vault's OS write
-  lock, as they are between processes, so threads need no lock of their own.
+  lock, as they are between processes, so threads need no lock of their own. Up to `LISTEN_BACKLOG` connections
+  wait to be accepted while a listener falls behind (#51).
 - **Identity.** Each request runs as the agent named by its `X-Praetorium-*` headers (`identity.acting_as`);
   without them it is a guest.
 - **Access.** Every request needs `Authorization: Bearer <token>`, checked against the token file (`tokens.py`)
@@ -81,6 +82,11 @@ _T = TypeVar("_T")
 
 DEFAULT_PORT = 7341
 MAX_CONNECTIONS = 64  # worker threads, and so connections served at once; beyond it a connection gets 503
+# Connections a listener's OS queue holds until it accepts them. A listener falls behind while its thread waits for
+# the GIL behind busy workers or starts a pool thread; with socketserver's default of 5, Windows then refused a
+# burst outright (#51). 128 is honoured as-is everywhere (Windows caps at 200, macOS at 128, Linux at somaxconn).
+# Only connections not yet accepted wait here: every cap, deadline and token check applies once they are.
+LISTEN_BACKLOG = 128
 MAX_BODY = 1_000_000  # bytes in a request body
 DRAIN_LIMIT = 8 * MAX_BODY  # a larger body is not read at all: the connection is closed on it
 IDLE_TIMEOUT_S = 15.0  # a request's line and headers must have arrived this long after the worker began waiting
@@ -822,6 +828,7 @@ class Listener(HTTPServer):
     """One listening socket. Connections go to the engine's shared worker pool, not a thread each."""
 
     allow_reuse_address = sys.platform != "win32"  # on Windows it would let a second engine bind the same port
+    request_queue_size = LISTEN_BACKLOG  # on every listen address, late-bound ones included
 
     def __init__(self, address: tuple[str, int], engine: Engine):
         self.address_family = AF_INET6 if ":" in address[0] else AF_INET

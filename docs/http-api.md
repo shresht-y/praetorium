@@ -107,6 +107,9 @@ praetoriumd sync resume --vault PATH          # lift a halt after a conflict (se
 - **Limits** (in code):
   - 64 connections served at once, `503 busy` beyond that (sent at once; the engine then reads out the request for
     up to 2 s before closing, so the client always receives the answer);
+  - up to 128 connections per listen address wait to be accepted while the engine is busy accepting others, so a
+    burst (many agents' hooks firing at once) waits briefly rather than being refused. Beyond that the operating
+    system turns new connections away (Windows refuses them; Linux drops them, so the client retries) (#51);
   - at most 16 of them from one tailnet address (`503 busy` beyond). Loopback isn't capped this way: a local fleet
     shares one address, and a local process could stop the engine anyway;
   - a request's line and headers must arrive within 15 s of the engine starting to wait for them (idle keep-alive

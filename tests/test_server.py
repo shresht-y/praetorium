@@ -384,6 +384,45 @@ def test_the_refuser_keeps_going_after_an_error(monkeypatch):
                 s.close()
 
 
+# --- a burst of connections (#51) ---------------------------------------------------------------------------------
+def test_51_a_burst_waits_while_the_accept_loop_is_held(vault, tokens, monkeypatch):
+    """Connections arriving while the accept loop is behind (its thread waiting for the GIL behind busy workers, or
+    starting a pool thread) wait in the listen queue. With the old queue of 5, Windows refused the next connection
+    outright (or reset one it had already completed), and Linux dropped its SYN, so a burst of agents saw errors.
+    Holding the loop here makes "behind" last as long as the test needs."""
+    import threading
+
+    from praetorium import server
+
+    token, _ = tokens.new("c")
+    burst = 40  # far over the old queue of 5, well within the new one
+    assert burst < server.LISTEN_BACKLOG
+    request = f"GET /health HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n".encode()
+    with Daemon(vault, tokens, [("127.0.0.1", 0)], quiet=True) as d:
+        release = threading.Event()
+        take_peer = d.engine.take_peer
+
+        def held(host: str) -> bool:  # the listener thread stops here, inside the first connection it accepted
+            release.wait(30)
+            return take_peer(host)
+
+        monkeypatch.setattr(d.engine, "take_peer", held)
+        address = d.listeners[0].server_address[:2]
+        socks: list[socket.socket] = []
+        try:
+            for _ in range(burst):
+                # with a full queue: refused after ~2 s on Windows; on Linux the connect times out
+                socks.append(socket.create_connection(address, timeout=3))
+                socks[-1].sendall(request)
+            release.set()
+            for s in socks:
+                assert answer(s).startswith(b"HTTP/1.1 200 ")
+        finally:
+            release.set()
+            for s in socks:
+                s.close()
+
+
 # --- holding workers (audit 2d M4, L1, L6) ------------------------------------------------------------------------
 def answer(sock: socket.socket, timeout: float = 5.0) -> bytes:
     """Everything the engine sends on `sock` until it closes the connection."""
