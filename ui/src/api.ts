@@ -1,5 +1,6 @@
 // The engine's HTTP API, as the browser uses it (docs/http-api.md). The page and the API share an origin, so the
 // sign-in cookie goes with every request; it opens reads only, and the UI makes none of the writes in Phase 3.
+import { type EventQuery, eventsQuery } from "./activity/filters.ts";
 import type { VaultEvent } from "./event.ts";
 
 /** The engine said 401: not signed in, or the session ended (signed out, expired, its token revoked). */
@@ -15,7 +16,11 @@ export class EngineError extends Error {
   readonly status: number | null;
   readonly detail: Record<string, unknown>; // the error's body beyond `message` (a query error's `position` …)
 
-  constructor(message: string, status: number | null, detail: Record<string, unknown> = {}) {
+  constructor(
+    message: string,
+    status: number | null,
+    detail: Record<string, unknown> = {},
+  ) {
     super(message);
     this.name = "EngineError";
     this.status = status;
@@ -53,14 +58,22 @@ interface RequestOptions {
   decode?: (text: string, response: Response) => unknown; // an answer's body (a 304's is empty) into its value
 }
 
-async function request(method: string, path: string, body?: unknown, options: RequestOptions = {}): Promise<unknown> {
+async function request(
+  method: string,
+  path: string,
+  body?: unknown,
+  options: RequestOptions = {},
+): Promise<unknown> {
   let response: Response;
   const sent = Date.now();
   try {
     response = await fetch(path, {
       method,
       credentials: "same-origin",
-      headers: { ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...options.headers },
+      headers: {
+        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+        ...options.headers,
+      },
       body: body === undefined ? null : JSON.stringify(body),
     });
   } catch {
@@ -74,9 +87,16 @@ async function request(method: string, path: string, body?: unknown, options: Re
   const text = await response.text().catch(() => "");
   if (!response.ok && response.status !== 304) {
     const body = parseJson(text);
-    const detail = typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {};
+    const detail =
+      typeof body === "object" && body !== null
+        ? (body as Record<string, unknown>)
+        : {};
     const message = detail.message;
-    throw new EngineError(typeof message === "string" ? message : `HTTP ${String(response.status)}`, response.status, detail);
+    throw new EngineError(
+      typeof message === "string" ? message : `HTTP ${String(response.status)}`,
+      response.status,
+      detail,
+    );
   }
   return (options.decode ?? parseJson)(text, response);
 }
@@ -86,12 +106,17 @@ async function request(method: string, path: string, body?: unknown, options: Re
 // (audit M3), and one that comes back whole but the same is handed back as the same object, unparsed. Either way the
 // screen rebuilds nothing; at thousands of notes, parsing and rebuilding an unchanged graph cost dropped frames
 // (Task 3c, increment 7). Kept in memory only, and dropped at sign-out (audit L8).
-let lastGraph: { tag: string | null; text: string; graph: VaultGraph } | null = null;
+let lastGraph: { tag: string | null; text: string; graph: VaultGraph } | null =
+  null;
 
 function decodeGraph(text: string, response: Response): VaultGraph {
   const tag = response.headers.get("ETag");
   if (response.status === 304) {
-    if (lastGraph === null) throw new EngineError("The graph came back unchanged, but none is kept.", 304);
+    if (lastGraph === null)
+      throw new EngineError(
+        "The graph came back unchanged, but none is kept.",
+        304,
+      );
     return lastGraph.graph;
   }
   if (lastGraph?.text === text) {
@@ -124,6 +149,7 @@ export interface Health {
   listening: string[];
   waiting: string[];
   git_sync: boolean;
+  links?: { name: string; template: string }[]; // `serve --link` templates (Task 3g); absent from an older engine
 }
 
 export interface SyncStep {
@@ -257,6 +283,7 @@ export interface NoteVersion {
   session: string | null;
   review: boolean;
   path: string;
+  revision?: number; // its place in the note's whole history, 1 the first (Task 3g); absent from an older engine
 }
 
 /** A link to a note from another (`GET /notes/{note}/backlinks`): where it is, and the block it sits in. */
@@ -370,7 +397,13 @@ export interface RecallRule {
 }
 
 /** Why recall left a candidate out: the first check it failed, in the order recall checks them. */
-export type RecallVerdict = "paragraph" | "few_words" | "weak" | "below_best" | "over_limit" | "over_budget";
+export type RecallVerdict =
+  | "paragraph"
+  | "few_words"
+  | "weak"
+  | "below_best"
+  | "over_limit"
+  | "over_budget";
 
 /** A candidate recall looked at and didn't attach (no `match`: it wasn't attached). */
 export interface RecallMiss extends Omit<SearchResult, "match"> {
@@ -384,7 +417,8 @@ export interface RecallAnswer extends SearchAnswer {
   near_misses: RecallMiss[]; // in BM25 order, at most 8
 }
 
-export const isRecallAnswer = (answer: SearchAnswer): answer is RecallAnswer => "near_misses" in answer;
+export const isRecallAnswer = (answer: SearchAnswer): answer is RecallAnswer =>
+  "near_misses" in answer;
 
 export interface SearchParams {
   q: string;
@@ -396,10 +430,14 @@ export interface SearchParams {
 }
 
 /** A query's bad syntax, where the engine says it is (1-based, as its message counts), else null. */
-export function queryErrorSpan(error: unknown): { position: number; length: number } | null {
+export function queryErrorSpan(
+  error: unknown,
+): { position: number; length: number } | null {
   if (!(error instanceof EngineError) || error.status !== 400) return null;
   const { position, length } = error.detail;
-  return typeof position === "number" && typeof length === "number" ? { position, length } : null;
+  return typeof position === "number" && typeof length === "number"
+    ? { position, length }
+    : null;
 }
 
 /** `/search`'s query string as the hub asks it: always explained and printed, in one fixed order. */
@@ -410,37 +448,71 @@ export function searchQuery(params: SearchParams): string {
   ];
   if (params.recall === true) pairs.push(["recall", "1"]);
   if (params.limit !== undefined) pairs.push(["limit", String(params.limit)]);
-  if (params.budget !== undefined) pairs.push(["budget", String(params.budget)]);
+  if (params.budget !== undefined)
+    pairs.push(["budget", String(params.budget)]);
   if (params.all === true) pairs.push(["all", "1"]);
   pairs.push(["why", "1"], ["printed", "1"]);
   return new URLSearchParams(pairs).toString();
 }
 
-const query = (params: Record<string, string>) => new URLSearchParams(params).toString();
+const query = (params: Record<string, string>) =>
+  new URLSearchParams(params).toString();
 
 export const api = {
   session: () => request("GET", "/session") as Promise<Session>,
-  signIn: (token: string) => request("POST", "/session", { token }) as Promise<Session>,
+  signIn: (token: string) =>
+    request("POST", "/session", { token }) as Promise<Session>,
   signOut: () => {
     lastGraph = null;
     return request("DELETE", "/session") as Promise<Session>;
   },
   health: () => request("GET", "/health") as Promise<Health>,
   sync: () => request("GET", "/sync") as Promise<SyncStatus>,
-  events: (limit: number) => request("GET", `/events?limit=${String(limit)}`) as Promise<{ events: VaultEvent[] }>,
+  events: (limit: number) =>
+    request("GET", `/events?limit=${String(limit)}`) as Promise<{
+      events: VaultEvent[];
+    }>,
+  // the activity log's listing (Task 3g): the same filters as its live tail (activity/filters.ts)
+  eventLog: (query: EventQuery) =>
+    request("GET", `/events?${eventsQuery(query)}`) as Promise<{
+      events: VaultEvent[];
+    }>,
   agents: () => request("GET", "/agents") as Promise<Agents>,
   graph: askGraph,
   // the browser sign-in's reads aren't logged: opening a note here doesn't make the reader an agent reading it
-  summary: (path: string) => request("GET", `/notes?${query({ path, tier: "summary" })}`) as Promise<NoteSummary>,
-  leases: (path: string) => request("GET", `/leases?${query({ note: path })}`) as Promise<NoteLeases>,
+  summary: (path: string) =>
+    request(
+      "GET",
+      `/notes?${query({ path, tier: "summary" })}`,
+    ) as Promise<NoteSummary>,
+  leases: (path: string) =>
+    request("GET", `/leases?${query({ note: path })}`) as Promise<NoteLeases>,
+  allLeases: () => request("GET", "/leases") as Promise<NoteLeases>, // every lease held, every waiter (Task 3g)
   note: (path: string) =>
-    request("GET", `/notes?${query({ path, tier: "full", render: "1" })}`) as Promise<NoteRendered>,
+    request(
+      "GET",
+      `/notes?${query({ path, tier: "full", render: "1" })}`,
+    ) as Promise<NoteRendered>,
   // the path as one segment (`/` encoded): the engine decodes each segment after splitting the URL
-  versions: (path: string) =>
-    request("GET", `/versions/${encodeURIComponent(path)}?limit=200`) as Promise<{ note: string; versions: NoteVersion[] }>,
-  backlinks: (path: string) => request("GET", `/notes/${encodeURIComponent(path)}/backlinks`) as Promise<Backlinks>,
+  versions: (path: string, limit = 200) =>
+    request(
+      "GET",
+      `/versions/${encodeURIComponent(path)}?limit=${String(limit)}`,
+    ) as Promise<{
+      note: string;
+      versions: NoteVersion[];
+    }>,
+  backlinks: (path: string) =>
+    request(
+      "GET",
+      `/notes/${encodeURIComponent(path)}/backlinks`,
+    ) as Promise<Backlinks>,
   mentions: (path: string) =>
-    request("GET", `/notes/${encodeURIComponent(path)}/backlinks?unlinked=1`) as Promise<Backlinks>,
+    request(
+      "GET",
+      `/notes/${encodeURIComponent(path)}/backlinks?unlinked=1`,
+    ) as Promise<Backlinks>,
   // the hub's searches run as `hub` and aren't logged, and skip nothing as seen: what a fresh agent session gets
-  search: (params: SearchParams) => request("GET", `/search?${searchQuery(params)}`) as Promise<SearchAnswer>,
+  search: (params: SearchParams) =>
+    request("GET", `/search?${searchQuery(params)}`) as Promise<SearchAnswer>,
 };

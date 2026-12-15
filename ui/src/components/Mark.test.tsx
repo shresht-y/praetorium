@@ -19,7 +19,9 @@ describe("the mark", () => {
         <Mark size={36} />
       </>,
     );
-    expect(screen.getByRole("img", { name: "Praetorium" }).getAttribute("width")).toBe("28");
+    expect(
+      screen.getByRole("img", { name: "Praetorium" }).getAttribute("width"),
+    ).toBe("28");
     const hidden = container.querySelectorAll("svg")[1];
     expect(hidden?.getAttribute("aria-hidden")).toBe("true");
     expect(hidden?.getAttribute("width")).toBe("36");

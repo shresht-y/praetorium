@@ -2,18 +2,36 @@
 // Picking a note focuses the panel on it (live check F1): the agents list gives way to the note alone, with who is on
 // it, who holds it ("Exclusive edit") and how many wait, its summary, its links each way, and Open note, until the
 // pick is cleared (the back button, Escape, or a click on the graph's background).
-import { ArrowLeft, ExternalLink, FileText, Hourglass, Lock, LockOpen } from "lucide-react";
+import {
+  ArrowLeft,
+  ExternalLink,
+  FileText,
+  Hourglass,
+  Lock,
+  LockOpen,
+} from "lucide-react";
 import { useEffect, useRef } from "react";
-import { type AgentProfile, api, type NoteLeases, type NoteSummary } from "../api.ts";
+import {
+  type AgentProfile,
+  api,
+  type NoteLeases,
+  type NoteSummary,
+} from "../api.ts";
 import { useNoteAnswer } from "../answer.ts";
 import type { NodeAttributes } from "../graph/model.ts";
-import { type ActiveState, type AgentPresence, STATE_TEXT } from "../presence.ts";
+import {
+  type ActiveState,
+  type AgentPresence,
+  STATE_TEXT,
+} from "../presence.ts";
 import type { Match } from "../profiles.ts";
 import { Avatar } from "./Avatar.tsx";
 
-
 /** What a lease covers, in words: the whole note is the art's "Exclusive edit". */
-export function leaseText(lease: { section: string | null; block: string | null }): string {
+export function leaseText(lease: {
+  section: string | null;
+  block: string | null;
+}): string {
   if (lease.block !== null) return `Editing block ^${lease.block}`;
   if (lease.section !== null) return `Editing § ${lease.section}`;
   return "Exclusive edit";
@@ -64,13 +82,20 @@ export function GraphPanel(props: GraphPanelProps) {
     const box = panel.current;
     if (was === key || box === null) return;
     const active = document.activeElement;
-    if (active !== null && active !== document.body && !box.contains(active)) return;
+    if (active !== null && active !== document.body && !box.contains(active))
+      return;
     if (key !== null) {
-      box.querySelector<HTMLElement>(".graph-note-title")?.focus({ preventScroll: true }); // no jump on a phone
+      box
+        .querySelector<HTMLElement>(".graph-note-title")
+        ?.focus({ preventScroll: true }); // no jump on a phone
       return;
     }
-    const picker = [...box.querySelectorAll<HTMLElement>("[data-note]")].find((el) => el.dataset.note === was);
-    (picker ?? box.querySelector<HTMLElement>(".graph-panel-title"))?.focus({ preventScroll: true });
+    const picker = [...box.querySelectorAll<HTMLElement>("[data-note]")].find(
+      (el) => el.dataset.note === was,
+    );
+    (picker ?? box.querySelector<HTMLElement>(".graph-panel-title"))?.focus({
+      preventScroll: true,
+    });
   }, [key]);
   return (
     <aside
@@ -82,7 +107,11 @@ export function GraphPanel(props: GraphPanelProps) {
         if (event.key === "Escape" && note !== null) props.onClear();
       }}
     >
-      {note === null ? <AgentsAtWork {...props} /> : <FocusedNote {...props} note={note} />}
+      {note === null ? (
+        <AgentsAtWork {...props} />
+      ) : (
+        <FocusedNote {...props} note={note} />
+      )}
     </aside>
   );
 }
@@ -103,10 +132,18 @@ function AgentsAtWork({ agents, profileOf, titleOf, onPick }: GraphPanelProps) {
             const title = agent.note === null ? null : titleOf(agent.note);
             return (
               <li key={agent.agent} className="graph-agent" data-state={state}>
-                <Avatar name={agent.agent} profile={match?.profile ?? null} by={match?.by} size="lg" decorative />
+                <Avatar
+                  name={agent.agent}
+                  profile={match?.profile ?? null}
+                  by={match?.by}
+                  size="lg"
+                  decorative
+                />
                 <div className="graph-agent-text">
                   <span className="graph-agent-name">{agent.agent}</span>
-                  <span className={`graph-agent-state graph-state-${state}`}>{STATE_TEXT[state]}</span>
+                  <span className={`graph-agent-state graph-state-${state}`}>
+                    {STATE_TEXT[state]}
+                  </span>
                   {agent.note !== null &&
                     (title === null ? (
                       <span className="graph-agent-note">
@@ -133,7 +170,9 @@ function AgentsAtWork({ agents, profileOf, titleOf, onPick }: GraphPanelProps) {
         </ul>
       )}
 
-      <p className="screen-note">Pick a note in the graph to focus on it. Double-click opens it.</p>
+      <p className="screen-note">
+        Pick a note in the graph to focus on it. Double-click opens it.
+      </p>
     </>
   );
 }
@@ -155,7 +194,12 @@ function FocusedNote({
   return (
     <section className="graph-note" aria-labelledby="graph-note-title">
       <div className="graph-note-head">
-        <button type="button" className="icon-button" aria-label="Back to the agents" onClick={onClear}>
+        <button
+          type="button"
+          className="icon-button"
+          aria-label="Back to the agents"
+          onClick={onClear}
+        >
           <ArrowLeft aria-hidden size={20} />
         </button>
         <h2 id="graph-note-title" className="graph-note-title" tabIndex={-1}>
@@ -164,7 +208,9 @@ function FocusedNote({
       </div>
       <p className="graph-note-meta">{noteMeta(note.attributes)}</p>
       {note.attributes.unresolved ? (
-        <p className="screen-note">Not written yet: notes link to it, but it has no file.</p>
+        <p className="screen-note">
+          Not written yet: notes link to it, but it has no file.
+        </p>
       ) : (
         <>
           <h3 className="graph-note-heading">On it now</h3>
@@ -176,14 +222,29 @@ function FocusedNote({
                 const match = profileOf(agent.agent, agent.role);
                 const state = agent.state as ActiveState;
                 return (
-                  <li key={agent.agent} className="graph-agent" data-state={state}>
-                    <Avatar name={agent.agent} profile={match?.profile ?? null} by={match?.by} size="md" decorative />
+                  <li
+                    key={agent.agent}
+                    className="graph-agent"
+                    data-state={state}
+                  >
+                    <Avatar
+                      name={agent.agent}
+                      profile={match?.profile ?? null}
+                      by={match?.by}
+                      size="md"
+                      decorative
+                    />
                     <div className="graph-agent-text">
                       <span className="graph-agent-name">{agent.agent}</span>
-                      <span className={`graph-agent-state graph-state-${state}`}>
+                      <span
+                        className={`graph-agent-state graph-state-${state}`}
+                      >
                         {STATE_TEXT[state]}
                         {agent.section === null ? "" : ` § ${agent.section}`}
-                        <span className="graph-agent-since"> · {clockOf(agent.ts)}</span>
+                        <span className="graph-agent-since">
+                          {" "}
+                          · {clockOf(agent.ts)}
+                        </span>
                       </span>
                     </div>
                   </li>
@@ -191,11 +252,21 @@ function FocusedNote({
               })}
             </ul>
           )}
-          <ul className="graph-note-lease" aria-label="Lease and queue" aria-busy={leases === null}>
-            {leases?.state === "failed" && <li className="graph-error">Couldn't check its lease.</li>}
+          <ul
+            className="graph-note-lease"
+            aria-label="Lease and queue"
+            aria-busy={leases === null}
+          >
+            {leases?.state === "failed" && (
+              <li className="graph-error">Couldn't check its lease.</li>
+            )}
             {leases?.state === "ready" && <LeaseLines leases={leases.value} />}
           </ul>
-          <p className="graph-note-summary" aria-label="Summary" aria-busy={summary === null}>
+          <p
+            className="graph-note-summary"
+            aria-label="Summary"
+            aria-busy={summary === null}
+          >
             {summary?.state === "failed"
               ? "Couldn't load its summary."
               : summary?.state === "ready"
@@ -220,7 +291,15 @@ function FocusedNote({
   );
 }
 
-function LinkList({ name, links, onPick }: { name: string; links: PanelLink[]; onPick: (path: string) => void }) {
+function LinkList({
+  name,
+  links,
+  onPick,
+}: {
+  name: string;
+  links: PanelLink[];
+  onPick: (path: string) => void;
+}) {
   if (links.length === 0) return null;
   const more = links.length - LINKS_SHOWN;
   return (
@@ -244,7 +323,9 @@ function LinkList({ name, links, onPick }: { name: string; links: PanelLink[]; o
             </button>
           </li>
         ))}
-        {more > 0 && <li className="graph-note-more">and {more.toLocaleString()} more</li>}
+        {more > 0 && (
+          <li className="graph-note-more">and {more.toLocaleString()} more</li>
+        )}
       </ul>
     </>
   );
@@ -253,7 +334,13 @@ function LinkList({ name, links, onPick }: { name: string; links: PanelLink[]; o
 /** An event's time as the reader's clock shows it: hours, minutes and seconds. */
 function clockOf(ts: string): string {
   const at = new Date(ts);
-  return Number.isNaN(at.getTime()) ? ts : at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  return Number.isNaN(at.getTime())
+    ? ts
+    : at.toLocaleTimeString([], {
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+      });
 }
 
 function LeaseLines({ leases }: { leases: NoteLeases }) {

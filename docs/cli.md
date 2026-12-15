@@ -332,12 +332,20 @@ A lease says "I am editing this; wait for me" (PLAN.md, "Leases"; the code is `s
 
 ## History
 **P2** `versions <note> [--limit 20] [--show HASH]`
-- The note's versions, newest first: time, operation, hash, agent, session and the review flag. A `baseline`
-  version records the text the engine found before its first write, or after an edit made outside it.
+- The note's versions, newest first: revision, time, operation, hash, agent, session and the review flag. A
+  `baseline` version records the text the engine found before its first write, or after an edit made outside it.
+- The revision (`r12` in the text, `revision` with `--json`) is the version's place in the note's whole history,
+  1 for the first version stored, counted across renames and over every version, not only those listed. (Task 3g)
 - `--show HASH` prints the note's text at that version.
 
-**P2** `events [--agent A] [--note N] [--kind K] [--since ISO-TIME] [--limit 50]`
+**P2** `events [--agent A] [--note N] [--kind K[,K…]] [--since ISO-TIME] [--until ISO-TIME] [--before SEQ] [--limit 50]`
 - Recent events, newest first ([events](events.md)). With `--json`, each carries its `seq`.
+- `--agent` matches in any letter case (`łukasz` finds `Łukasz`). `--kind` takes one kind or several,
+  comma-separated (`append,supersede`).
+- `--since` (included) and `--until` (not included) are ISO times: a time with an offset is converted to UTC, one
+  without is taken as UTC, and a date alone is its midnight. Anything else is a usage error (exit 1). (Task 3g)
+- `--before SEQ` lists only events older than that one: the next page back, after the oldest `seq` shown.
+- `--limit` is 1 to 5000 and `--before` at least 1, with or without an engine; anything else is a usage error.
 
 ## Eval
 **P2** `eval <cases.toml> [--vault PATH] [--json]`

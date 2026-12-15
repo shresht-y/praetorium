@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from praetorium.errors import LockTimeout
+from praetorium.errors import LockTimeout, UsageError
 from praetorium.identity import OBSERVER_KINDS, RESERVED, identity, observing
 from praetorium.locks import file_lock
 
@@ -64,6 +64,29 @@ def now_iso() -> str:
     return datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
+def utc_time(value: str, name: str) -> str:
+    """An ISO time as events store theirs (`2026-11-24T14:02:11.483Z`), so it compares with `ts` as text. A time
+    with an offset is converted to UTC; one without is taken as UTC; a date alone is its midnight. Anything else is
+    a usage error naming the parameter."""
+    try:
+        when = datetime.fromisoformat(value.strip())
+        when = when.replace(tzinfo=UTC) if when.tzinfo is None else when.astimezone(UTC)
+    except (ValueError, OverflowError):  # OverflowError: an offset that takes it past year 1 or 9999 (audit L2)
+        raise UsageError(f"{name} must be an ISO time, such as 2026-11-25T09:00 or 2026-11-25T09:00Z.") from None
+    return when.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def kinds_of(value: str | None) -> list[str]:
+    """`append,supersede` -> the kinds it names: comma-separated, spaces around them ignored, empty ones dropped."""
+    return [k.strip() for k in (value or "").split(",") if k.strip()]
+
+
+def _fold(text: str | None) -> str | None:
+    """Python's lower-casing, for SQL: SQLite's own `lower()` folds only ASCII, so `łukasz` didn't find `Łukasz`, and
+    the stream (which folds in Python) and the listing disagreed (Task 3g)."""
+    return None if text is None else text.lower()
+
+
 @dataclass
 class Version:
     seq: int
@@ -78,6 +101,7 @@ class Version:
     op: str
     review: bool
     detail: dict
+    revision: int = 0  # its 1-based place in the note's whole history, as `versions` counts it (Task 3g)
 
 
 class History:
@@ -85,6 +109,7 @@ class History:
         state = vault / ".praetorium"
         state.mkdir(exist_ok=True)
         self.db = sqlite3.connect(state / "history.db", timeout=30, isolation_level=None, check_same_thread=False)
+        self.db.create_function("fold", 1, _fold, deterministic=True)
         try:
             self.db.execute("PRAGMA busy_timeout = 30000").fetchall()
             if self._version() != LAYOUT:
@@ -232,15 +257,19 @@ class History:
         self.db.execute("UPDATE versions SET path = ? WHERE path = ?", (new, old))
 
     def versions(self, path: str, note_id: str | None = None, limit: int = 20) -> list[Version]:
+        """The note's newest `limit` versions, newest first. Each carries its `revision`: its place in the note's
+        whole history (1 = the first version stored), counted over every version, not just the page returned."""
         where, args = ("note_id = ? OR path = ?", (note_id, path)) if note_id else ("path = ?", (path,))
         rows = self.db.execute(
-            "SELECT seq, ts, path, note_id, hash, parent, agent, role, session, op, review, detail FROM versions "
-            f"WHERE {where} ORDER BY seq DESC LIMIT ?",
+            "SELECT * FROM (SELECT seq, ts, path, note_id, hash, parent, agent, role, session, op, review, detail, "
+            f"row_number() OVER (ORDER BY seq) FROM versions WHERE {where}) ORDER BY seq DESC LIMIT ?",
             (*args, limit),
         ).fetchall()
         return [
-            Version(seq, ts, p, nid, h, parent, agent, role, session, op, bool(review), json.loads(detail or "{}"))
-            for seq, ts, p, nid, h, parent, agent, role, session, op, review, detail in rows
+            Version(
+                seq, ts, p, nid, h, parent, agent, role, session, op, bool(review), json.loads(detail or "{}"), revision
+            )
+            for seq, ts, p, nid, h, parent, agent, role, session, op, review, detail, revision in rows
         ]
 
     def text(self, digest: str) -> str | None:
@@ -282,23 +311,36 @@ class History:
         self,
         agent: str | None = None,
         note: str | None = None,
-        kind: str | None = None,
+        kinds: Iterable[str] = (),
         since: str | None = None,
         limit: int = 50,
         *,
+        until: str | None = None,
+        before: int | None = None,
         after: int | None = None,
     ) -> list[dict]:
         """Newest first; with `after` (a `seq`), the events after it, oldest first, as a stream replays them.
-        `since` is an ISO time; `agent` matches case-insensitively. Each event carries its `seq`."""
+        `agent` matches in any letter case (Python's folding); `kinds` is any of them (none: every kind); `since`
+        and `until` are ISO times, `since` included and `until` not (`utc_time` puts them in the stored form);
+        `before` is a `seq`, for the page older than one already shown. Each event carries its `seq`."""
         clauses: list[str] = []
         args: list[object] = []
-        for column, value in (("lower(agent)", agent and agent.lower()), ("note", note), ("kind", kind)):
+        for column, value in (("fold(agent)", agent and agent.lower()), ("note", note)):
             if value:
                 clauses.append(f"{column} = ?")
                 args.append(value)
+        if kinds := list(kinds):
+            clauses.append(f"kind IN ({','.join('?' * len(kinds))})")
+            args.extend(kinds)
         if since:
             clauses.append("ts >= ?")
-            args.append(since)
+            args.append(utc_time(since, "since"))
+        if until:
+            clauses.append("ts < ?")
+            args.append(utc_time(until, "until"))
+        if before is not None:
+            clauses.append("seq < ?")
+            args.append(before)
         if after is not None:
             clauses.append("seq > ?")
             args.append(after)

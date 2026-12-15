@@ -60,9 +60,10 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from praetorium import __version__, autostart, files, mcp
 from praetorium.api import TIERS, Api
 from praetorium.errors import LeaseHeld, LockTimeout, SharedName, UsageError, WaitCancelled, WriteRefused
-from praetorium.history import History, now_iso
+from praetorium.history import History, kinds_of, now_iso, utc_time
 from praetorium.identity import HUB, MAX_ID_LEN, acting_as, checked, make, observed
 from praetorium.leases import DEFAULT_TTL_S, MAX_WAIT_S, cancellable, lease_ref
+from praetorium.linkouts import check_links
 from praetorium.logfile import RotatingLog
 from praetorium.private import open_warning
 from praetorium.query import QueryError
@@ -399,6 +400,8 @@ def r_events(api: Api, r: Request) -> dict:
         note=r.q("note"),
         kind=r.q("kind"),
         since=r.q("since"),
+        until=r.q("until"),
+        before=None if r.q("before") is None else r.int("before", 0, *mcp.BOUNDS["events"]["before"]),
         limit=r.int("limit", 50, *mcp.BOUNDS["events"]["limit"]),
     )
 
@@ -547,8 +550,10 @@ class Engine:
         pull_every: float = PULL_EVERY_S,
         commit_every: float = COMMIT_EVERY_S,
         ui_dir: Path = UI_DIST,
+        links: list[dict[str, str]] | None = None,
     ):
         self.vault = vault
+        self.links = list(links or [])  # link-out URL templates for the hub, checked (linkouts.py)
         self.ui_dir = ui_dir
         self.tokens = tokens
         self.sessions = SessionStore(sessions_path(tokens.path), tokens)  # browser sign-ins, next to the tokens
@@ -584,6 +589,7 @@ class Engine:
             "started": self.started,
             **self.addresses(),
             "git_sync": self.sync is not None,
+            "links": self.links,
         }
 
     def api(self) -> Api:
@@ -1350,10 +1356,15 @@ class Handler(BaseHTTPRequestHandler):
             after = int(resume) if resume else None
         except ValueError:
             raise UsageError("Last-Event-ID must be an event id (a whole number).") from None
-        since, agent = r.q("since"), r.q("agent")
+        agent, kinds = r.q("agent"), kinds_of(r.q("kind"))
+        for name in ("until", "before"):
+            if r.q(name) is not None:
+                raise UsageError(f"'{name}' is for the listing; a stream goes on from now, Last-Event-ID or since.")
+        # checked before the response starts: once the 200 is sent, an error can only end the stream (audit M1)
+        since = utc_time(s, "since") if (s := r.q("since")) else None
         note = engine.api().index.resolve(split_ref(n)[0]) if (n := r.q("note")) else None
         try:
-            sub = engine.events.subscribe(agent, note)
+            sub = engine.events.subscribe(agent, note, kinds)
         except StreamsFull as exc:
             raise HttpError(503, "busy", str(exc)) from None
         sent = 0
@@ -1367,7 +1378,7 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             self._emit(b"retry: 2000\n\n")
             if after is not None or since:
-                sent, cursor = self._replay(sub, agent, note, None if after is not None else since, after or 0)
+                sent, cursor = self._replay(sub, None if after is not None else since, after or 0)
             else:  # a fresh stream starts now, however far the broadcaster has got
                 with History(engine.vault) as history:
                     cursor = history.last_seq()
@@ -1378,15 +1389,13 @@ class Handler(BaseHTTPRequestHandler):
             engine.events.unsubscribe(sub)
         return sent
 
-    def _replay(
-        self, sub: Subscription, agent: str | None, note: str | None, since: str | None, cursor: int
-    ) -> tuple[int, int]:
+    def _replay(self, sub: Subscription, since: str | None, cursor: int) -> tuple[int, int]:
         """Send stored events after `cursor` up to where the subscription took over. Returns how many were sent and
         the last seq the client now has."""
         sent = 0
         with History(self.server.engine.vault) as history:
             while True:
-                page = history.events(agent=agent, note=note, since=since, after=cursor, limit=PAGE)
+                page = history.events(sub.agent, sub.note, sub.kinds, since, after=cursor, limit=PAGE)
                 page = [e for e in page if e["seq"] <= sub.start]  # later ones come through the subscription
                 for event in page:
                     self._event(event)
@@ -1588,6 +1597,7 @@ def _serve_checks(args: argparse.Namespace) -> tuple[Path, TokenStore, list[tupl
         if folder.is_dir() and (warning := open_warning(folder, what)):  # audit 2h M1, L5
             notice(warning)
     listen = [parse_listen(spec, args.port) for spec in (args.listen or ["127.0.0.1"])]
+    check_links(args.link)
     for name in ("pull_every", "commit_every"):
         if not MIN_EVERY_S <= getattr(args, name) <= MAX_EVERY_S:
             flag = "--" + name.replace("_", "-")
@@ -1619,6 +1629,7 @@ def _serve(args: argparse.Namespace) -> int:
             git_sync=args.git_sync,
             pull_every=args.pull_every,
             commit_every=args.commit_every,
+            links=check_links(args.link),
         )
     except SyncError as exc:
         raise UsageError(f"--git-sync: {exc}") from None
@@ -1753,6 +1764,7 @@ def _autostart(args: argparse.Namespace) -> int:
         git_sync=args.git_sync,
         pull_every=args.pull_every,
         commit_every=args.commit_every,
+        links=args.link or [],
     )
     user = args.user or autostart.default_user()
     xml = autostart.task_xml(
@@ -1867,6 +1879,13 @@ def _serve_options(p: argparse.ArgumentParser) -> None:
     )
     p.add_argument(
         "--commit-every", type=float, default=COMMIT_EVERY_S, metavar="SECONDS", help="with --git-sync (default 300)"
+    )
+    p.add_argument(
+        "--link",
+        action="append",
+        metavar="NAME=TEMPLATE",
+        help="a link-out URL template for the hub's activity log, e.g. run=https://hub:8080/runs/{session} "
+        "(repeatable; see docs/http-api.md)",
     )
 
 

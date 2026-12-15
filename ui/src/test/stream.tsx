@@ -2,11 +2,12 @@
 import { act, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import type { VaultEvent } from "../event.ts";
-import type { EventClient, EventsSnapshot } from "../events.ts";
+import { type EventClient, type EventsSnapshot, FEED_SIZE } from "../events.ts";
 import { EventsContext } from "../live.ts";
 import { type Sighting, sight, sightingOf } from "../presence.ts";
 
-/** The event stream as the screen reads it, set by the test: `push` adds events, newest last. */
+/** The event stream as the screen reads it, set by the test: `push` adds events, newest last, and keeps the latest
+ * `FEED_SIZE`, as the shell's feed does. */
 export function stream() {
   let snapshot: EventsSnapshot = {
     connection: "live",
@@ -42,7 +43,7 @@ export function stream() {
       for (const event of events) sight(sightings, sightingOf(event));
       snapshot = {
         ...snapshot,
-        events: [...events].reverse().concat(snapshot.events),
+        events: [...events].reverse().concat(snapshot.events).slice(0, FEED_SIZE),
         sightings,
       };
       act(() => {

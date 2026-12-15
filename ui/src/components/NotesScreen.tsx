@@ -7,7 +7,12 @@ import { api, type NoteRendered } from "../api.ts";
 import { useNoteAnswer } from "../answer.ts";
 import { useIsPhone } from "../hooks.ts";
 import { useEvents } from "../live.ts";
-import { closeNote, followRename, openNote, useCurrentNote } from "../notes/current.ts";
+import {
+  closeNote,
+  followRename,
+  openNote,
+  useCurrentNote,
+} from "../notes/current.ts";
 import { useVaultListing } from "../notes/listing.ts";
 import { editingNotices, lastName, noteVersions } from "../notes/reader.ts";
 import { SHAPE_KINDS, useSettledChange } from "../notes/settled.ts";
@@ -20,15 +25,24 @@ export function NotesScreen() {
   const phone = useIsPhone();
   const open = useCurrentNote();
   const listing = useVaultListing();
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set(open === null ? [] : foldersOf(open)));
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(
+    () => new Set(open === null ? [] : foldersOf(open)),
+  );
   const [treeShown, setTreeShown] = useState(false); // on a phone, the tree over the note
-  const tree = useMemo(() => (listing.state === "ready" ? buildTree(notesOf(listing.graph)) : null), [listing]);
+  const tree = useMemo(
+    () =>
+      listing.state === "ready" ? buildTree(notesOf(listing.graph)) : null,
+    [listing],
+  );
 
   // a note opened (here, from the graph, by a link) opens its folders in the tree
   const [shownFor, setShownFor] = useState(open);
   if (open !== shownFor) {
     setShownFor(open);
-    const missing = open === null ? [] : foldersOf(open).filter((folder) => !expanded.has(folder));
+    const missing =
+      open === null
+        ? []
+        : foldersOf(open).filter((folder) => !expanded.has(folder));
     if (missing.length > 0) setExpanded(new Set([...expanded, ...missing]));
   }
 
@@ -46,7 +60,11 @@ export function NotesScreen() {
 
   const showTree = !phone || treeShown || open === null;
   return (
-    <section className="screen notes-screen" aria-labelledby="screen-notes" data-phone={phone || undefined}>
+    <section
+      className="screen notes-screen"
+      aria-labelledby="screen-notes"
+      data-phone={phone || undefined}
+    >
       <h1 id="screen-notes" className="visually-hidden">
         Notes
       </h1>
@@ -68,7 +86,9 @@ export function NotesScreen() {
               </button>
             )}
           </header>
-          {listing.state === "loading" && <p className="screen-note">Loading the vault…</p>}
+          {listing.state === "loading" && (
+            <p className="screen-note">Loading the vault…</p>
+          )}
           {listing.state === "failed" && (
             <p className="screen-note" role="alert">
               Couldn't list the notes: {listing.message}
@@ -78,7 +98,13 @@ export function NotesScreen() {
             (tree.children.length === 0 ? (
               <p className="screen-note">The vault has no notes yet.</p>
             ) : (
-              <FolderTree root={tree} open={open} expanded={expanded} onToggle={toggle} onOpen={pick} />
+              <FolderTree
+                root={tree}
+                open={open}
+                expanded={expanded}
+                onToggle={toggle}
+                onOpen={pick}
+              />
             ))}
         </nav>
       )}
@@ -103,27 +129,49 @@ export function NotesScreen() {
   );
 }
 
-function NoteReader({ path: opened, onShowTree }: { path: string; onShowTree: (() => void) | null }) {
+function NoteReader({
+  path: opened,
+  onShowTree,
+}: {
+  path: string;
+  onShowTree: (() => void) | null;
+}) {
   const { events } = useEvents();
   // renamed, perhaps while another screen was in front: read it under its last name from the start, never a gone one
   const moved = useMemo(() => lastName(events, opened), [events, opened]);
   const path = moved ?? opened;
   const versions = useMemo(() => noteVersions(events, path), [events, path]);
   const shape = useSettledChange(SHAPE_KINDS); // a note created, renamed or deleted elsewhere: its links may lead elsewhere
-  const note = useNoteAnswer<NoteRendered>(path, Math.max(versions.changed, shape), api.note);
+  const note = useNoteAnswer<NoteRendered>(
+    path,
+    Math.max(versions.changed, shape),
+    api.note,
+  );
   const leases = useNoteAnswer(path, versions.touched, api.leases);
 
   useEffect(() => {
     if (moved !== null) followRename(moved); // the Notes screen and its address take the new name, on any screen
   }, [moved]);
 
-  const notices = leases?.state === "ready" ? editingNotices(leases.value.leases) : [];
-  const gone = versions.deleted || (note?.state === "failed" && note.status === 404);
+  const notices =
+    leases?.state === "ready" ? editingNotices(leases.value.leases) : [];
+  const gone =
+    versions.deleted || (note?.state === "failed" && note.status === 404);
   return (
-    <article className="note-reader" aria-labelledby="note-title" aria-busy={note === null}>
+    <article
+      className="note-reader"
+      aria-labelledby="note-title"
+      aria-busy={note === null}
+    >
       <header className="note-header">
         {onShowTree !== null && (
-          <button type="button" className="icon-button" aria-label="Show the folders" title="Show the folders" onClick={onShowTree}>
+          <button
+            type="button"
+            className="icon-button"
+            aria-label="Show the folders"
+            title="Show the folders"
+            onClick={onShowTree}
+          >
             <FolderIcon size={18} aria-hidden />
           </button>
         )}
@@ -131,7 +179,13 @@ function NoteReader({ path: opened, onShowTree }: { path: string; onShowTree: ((
           <button type="button" className="mode-option" aria-pressed="true">
             Read
           </button>
-          <button type="button" className="mode-option" aria-pressed="false" disabled title="Editing comes with the editor (Phase 5)">
+          <button
+            type="button"
+            className="mode-option"
+            aria-pressed="false"
+            disabled
+            title="Editing comes with the editor (Phase 5)"
+          >
             Edit
           </button>
         </div>

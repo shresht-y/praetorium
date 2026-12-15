@@ -2,30 +2,54 @@
 // finds notes by title, alias or path, fuzzily, and Enter opens the one picked. With nothing typed it lists the
 // notes opened lately, then the rest, last updated first. The notes come from `GET /graph`, asked for each time it
 // opens, so a note written a moment ago is there.
-import { type KeyboardEvent as ReactKeyboardEvent, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  type KeyboardEvent as ReactKeyboardEvent,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { api, SignedOut } from "../api.ts";
 import { openNote } from "../notes/current.ts";
 import { type Candidate, type Hit, switcherHits } from "../notes/fuzzy.ts";
 import { recentNotes } from "../notes/recent.ts";
 import { foldersOf, notesOf } from "../notes/tree.ts";
 
-type Listing = { state: "loading" } | { state: "ready"; notes: Candidate[] } | { state: "failed"; message: string };
+type Listing =
+  | { state: "loading" }
+  | { state: "ready"; notes: Candidate[] }
+  | { state: "failed"; message: string };
 
 /** The shortcut, as this platform writes it. */
-export function switcherShortcut(platform: string = navigator.platform): string {
+export function switcherShortcut(
+  platform: string = navigator.platform,
+): string {
   return /mac|iphone|ipad/iu.test(platform) ? "⌘O" : "Ctrl+O";
 }
 
 /** Whether a key press is the switcher's shortcut: Ctrl or ⌘ with O. On a layout whose keys aren't Latin letters (Greek,
  * Cyrillic …) `key` is the local letter, so the key in O's place counts too (audit L10); on a Latin layout only the
  * letter does, so Dvorak's Ctrl+R (in O's place) still reloads. */
-export function isSwitcherKey(event: Pick<KeyboardEvent, "ctrlKey" | "metaKey" | "altKey" | "shiftKey" | "key" | "code">): boolean {
-  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return false;
+export function isSwitcherKey(
+  event: Pick<
+    KeyboardEvent,
+    "ctrlKey" | "metaKey" | "altKey" | "shiftKey" | "key" | "code"
+  >,
+): boolean {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey)
+    return false;
   const key = event.key.toLowerCase();
   return key === "o" || (!/^[a-z]$/u.test(key) && event.code === "KeyO");
 }
 
-function Marked({ text, marks }: { text: string; marks: readonly number[] }) {
+export function Marked({
+  text,
+  marks,
+}: {
+  text: string;
+  marks: readonly number[];
+}) {
   if (marks.length === 0) return <>{text}</>;
   const marked = new Set(marks);
   const parts: { text: string; mark: boolean; at: number }[] = [];
@@ -50,7 +74,19 @@ function Marked({ text, marks }: { text: string; marks: readonly number[] }) {
   );
 }
 
-function Option({ hit, id, active, onPick, onPoint }: { hit: Hit; id: string; active: boolean; onPick: () => void; onPoint: () => void }) {
+function Option({
+  hit,
+  id,
+  active,
+  onPick,
+  onPoint,
+}: {
+  hit: Hit;
+  id: string;
+  active: boolean;
+  onPick: () => void;
+  onPoint: () => void;
+}) {
   const folder = foldersOf(hit.path).at(-1) ?? "";
   return (
     <li
@@ -65,7 +101,10 @@ function Option({ hit, id, active, onPick, onPoint }: { hit: Hit; id: string; ac
       onMouseMove={onPoint}
     >
       <span className="switcher-title">
-        <Marked text={hit.title} marks={hit.field === "title" ? hit.marks : []} />
+        <Marked
+          text={hit.title}
+          marks={hit.field === "title" ? hit.marks : []}
+        />
       </span>
       {hit.field === "alias" && (
         <span className="switcher-alias">
@@ -74,7 +113,11 @@ function Option({ hit, id, active, onPick, onPoint }: { hit: Hit; id: string; ac
         </span>
       )}
       <span className="switcher-path">
-        {hit.field === "path" ? <Marked text={hit.text} marks={hit.marks} /> : folder}
+        {hit.field === "path" ? (
+          <Marked text={hit.text} marks={hit.marks} />
+        ) : (
+          folder
+        )}
       </span>
     </li>
   );
@@ -93,12 +136,20 @@ export function QuickSwitcher({ onClose }: { onClose: () => void }) {
     api.graph().then(
       (graph) => {
         if (!live) return;
-        const notes = notesOf(graph).map((node) => ({ path: node.path, title: node.title, aliases: node.aliases, updated: node.updated }));
+        const notes = notesOf(graph).map((node) => ({
+          path: node.path,
+          title: node.title,
+          aliases: node.aliases,
+          updated: node.updated,
+        }));
         setListing({ state: "ready", notes });
       },
       (error: unknown) => {
         if (!live || error instanceof SignedOut) return;
-        setListing({ state: "failed", message: error instanceof Error ? error.message : String(error) });
+        setListing({
+          state: "failed",
+          message: error instanceof Error ? error.message : String(error),
+        });
       },
     );
     return () => {
@@ -106,20 +157,22 @@ export function QuickSwitcher({ onClose }: { onClose: () => void }) {
     };
   }, []);
 
-  // the focus goes back where it was when the box closes: read on the first render, before the field takes it
-  const [before] = useState(() => document.activeElement);
-  useEffect(() => {
-    return () => {
-      if (before instanceof HTMLElement && before.isConnected) before.focus();
-    };
-  }, [before]);
+  // the shell gives the focus back when the last box closes (3g audit M4)
 
-  const hits = useMemo(() => (listing.state === "ready" ? switcherHits(query, listing.notes, recent) : []), [listing, query, recent]);
+  const hits = useMemo(
+    () =>
+      listing.state === "ready"
+        ? switcherHits(query, listing.notes, recent)
+        : [],
+    [listing, query, recent],
+  );
   const active = Math.min(picked, hits.length - 1);
   const optionId = (i: number) => `${ids}-option-${String(i)}`;
 
   useEffect(() => {
-    list.current?.querySelector(".is-active")?.scrollIntoView({ block: "nearest" });
+    list.current
+      ?.querySelector(".is-active")
+      ?.scrollIntoView({ block: "nearest" });
   }, [active, hits]);
 
   const pick = (hit: Hit | undefined) => {
@@ -168,7 +221,9 @@ export function QuickSwitcher({ onClose }: { onClose: () => void }) {
     <div
       className="switcher-backdrop"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (event.target !== event.currentTarget) return;
+        event.preventDefault(); // the click outside mustn't take the focus the box gives back
+        onClose();
       }}
     >
       <div
@@ -178,7 +233,8 @@ export function QuickSwitcher({ onClose }: { onClose: () => void }) {
         aria-label="Open a note"
         onMouseDown={(event) => {
           // a click on the box (its padding, the status, the help) keeps the keys in the input (audit L10)
-          if (!(event.target instanceof HTMLInputElement)) event.preventDefault();
+          if (!(event.target instanceof HTMLInputElement))
+            event.preventDefault();
         }}
       >
         <input
@@ -201,7 +257,13 @@ export function QuickSwitcher({ onClose }: { onClose: () => void }) {
           }}
           onKeyDown={key}
         />
-        <ul ref={list} id={`${ids}-list`} role="listbox" aria-label="Notes" className="switcher-list">
+        <ul
+          ref={list}
+          id={`${ids}-list`}
+          role="listbox"
+          aria-label="Notes"
+          className="switcher-list"
+        >
           {hits.map((hit, i) => (
             <Option
               key={hit.path}
@@ -223,7 +285,8 @@ export function QuickSwitcher({ onClose }: { onClose: () => void }) {
           </p>
         )}
         <p className="switcher-help" aria-hidden="true">
-          <kbd>↑</kbd> <kbd>↓</kbd> to move · <kbd>Enter</kbd> to open · <kbd>Esc</kbd> to close
+          <kbd>↑</kbd> <kbd>↓</kbd> to move · <kbd>Enter</kbd> to open ·{" "}
+          <kbd>Esc</kbd> to close
         </p>
       </div>
     </div>

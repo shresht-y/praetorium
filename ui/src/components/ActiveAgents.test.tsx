@@ -29,7 +29,8 @@ const IRIS: AgentProfile = {
 /** An element's text as a screen reader reads it: what is aria-hidden (the avatars' initials) left out. */
 function spoken(element: Element | undefined): string {
   const copy = element?.cloneNode(true) as Element | undefined;
-  for (const hidden of copy?.querySelectorAll('[aria-hidden="true"]') ?? []) hidden.remove();
+  for (const hidden of copy?.querySelectorAll('[aria-hidden="true"]') ?? [])
+    hidden.remove();
   return copy?.textContent ?? "";
 }
 
@@ -40,8 +41,13 @@ describe("the agents active now", () => {
     events.profiles([IRIS]);
     events.push(
       event("moss", "read", "Knowledge/SQLite.md"),
-      event("finch", "lease", "Knowledge/Git.md", { scope: "Knowledge/Git.md" }),
-      event("Iris", "wait", "Knowledge/Git.md", { scope: "Knowledge/Git.md", queue_position: 1 }),
+      event("finch", "lease", "Knowledge/Git.md", {
+        scope: "Knowledge/Git.md",
+      }),
+      event("Iris", "wait", "Knowledge/Git.md", {
+        scope: "Knowledge/Git.md",
+        queue_position: 1,
+      }),
       event("tide", "search", null),
       event("sage", "append", "Knowledge/SQLite.md"),
     );
@@ -55,21 +61,31 @@ describe("the agents active now", () => {
       "finch, Editing Git",
     ]);
     expect(rows[2]?.getAttribute("title")).toBe("Iris: Waiting for access Git");
-    expect(rows[2]?.querySelector(".presence-avatar")?.classList.contains("state-waiting")).toBe(true);
+    expect(
+      rows[2]
+        ?.querySelector(".presence-avatar")
+        ?.classList.contains("state-waiting"),
+    ).toBe(true);
     expect(rows[2]?.querySelector(".avatar")?.textContent).toBe("I"); // the profile's colour and initial
     expect(rows[BAR_AGENTS]?.textContent).toBe("+1 more: moss, Reading SQLite");
-    expect(rows[BAR_AGENTS]?.getAttribute("title")).toBe("moss: Reading SQLite");
+    expect(rows[BAR_AGENTS]?.getAttribute("title")).toBe(
+      "moss: Reading SQLite",
+    );
   });
 
   test("an agent leaves the bar once it has gone quiet", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const { events } = show(<ActiveAgents compact={false} />);
     events.push(event("moss", "read", "Knowledge/SQLite.md"));
-    expect(screen.getByRole("list", { name: "Agents active now" }).textContent).toContain("moss");
+    expect(
+      screen.getByRole("list", { name: "Agents active now" }).textContent,
+    ).toContain("moss");
     act(() => {
       vi.advanceTimersByTime(PRESENCE_S * 1000);
     });
-    expect(screen.queryByRole("list", { name: "Agents active now" })).toBeNull();
+    expect(
+      screen.queryByRole("list", { name: "Agents active now" }),
+    ).toBeNull();
   });
 
   test("on a phone: one button with the count, that opens the list and closes on Escape or a tap elsewhere", async () => {
@@ -80,7 +96,12 @@ describe("the agents active now", () => {
         <p>elsewhere</p>
       </>,
     );
-    events.push(event("moss", "read", "Knowledge/SQLite.md"), event("finch", "lease", "Knowledge/Git.md", { scope: "Knowledge/Git.md" }));
+    events.push(
+      event("moss", "read", "Knowledge/SQLite.md"),
+      event("finch", "lease", "Knowledge/Git.md", {
+        scope: "Knowledge/Git.md",
+      }),
+    );
     const button = screen.getByRole("button", { name: "2 agents active now" });
     expect(button.getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByRole("list")).toBeNull();

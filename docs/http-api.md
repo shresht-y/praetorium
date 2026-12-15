@@ -10,7 +10,7 @@ praetoriumd token new --label "legion hub"     # prints a token once; store it a
 praetoriumd token list                         # id, created, label (never the token)
 praetoriumd token revoke <id-or-label>         # refused at once, no restart
 praetoriumd serve --vault PATH [--listen HOST[:PORT]]... [--port 7341] [--quiet] [--log-file PATH]
-                  [--git-sync [--pull-every 60] [--commit-every 300]]
+                  [--git-sync [--pull-every 60] [--commit-every 300]] [--link NAME=TEMPLATE]...
 praetoriumd stop --vault PATH [--wait 90]     # stop the engine serving PATH cleanly, and wait for it
 praetoriumd autostart install|remove|status [--name Praetorium] [--user ACCOUNT] [--logon password|interactive]
                   [--watchdog 5] [--no-start] [serve's options]   # Windows: start the engine at boot
@@ -68,6 +68,20 @@ praetoriumd sync resume --vault PATH          # lift a halt after a conflict (se
   timers, pulling every `--pull-every` seconds (default 60) and committing every `--commit-every` (default 300;
   both 5 to 86400). It checks the repository first and refuses to start if it isn't fit for sync, saying why.
   See [git sync](sync.md).
+- **Link-outs** (`--link NAME=TEMPLATE`, repeatable; Task 3g, `src/praetorium/linkouts.py`): URL templates the hub's
+  activity log links each event out to, such as legion's run record for its session or a Grafana dashboard around
+  its time: `--link run=https://hub:8080/runs/{session} --link "grafana=http://127.0.0.1:3000/d/legion?from={from}&to={to}"`.
+  `GET /health` serves them as `links`, in the order given; `autostart install` passes them on.
+  - **Placeholders**, filled in by the hub for each event, every value URL-encoded: `{agent}`, `{role}`,
+    `{session}`, `{note}` (the vault path, empty for a vault-wide event), `{seq}`, `{ts}` (its ISO time), and `{from}`
+    and `{to}`, Unix milliseconds five minutes before and after it. `{{` and `}}` are literal braces. A value of `.`
+    or `..` that would stand alone as a path segment leaves that link out for the event: the browser would resolve
+    it to another path on the host, and no encoding stops that.
+  - **Checked at start**, else the engine refuses to start (exit 1) saying why: a name is lower-case letters, digits
+    and hyphens, starting with a letter, at most 32, given once; a template is an `http://` or `https://` URL with a
+    host, at most 2000 characters, without spaces or control characters; only the placeholders above, bare (no
+    format or conversion), and never in the scheme or host, so an event's fields can't change which site a link
+    goes to. At most 8 links.
 - **Listening:** loopback (`127.0.0.1`, `::1`, `localhost`) and the address ranges Tailscale uses
   (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`; this machine's are in `tailscale ip`) only. Anything else, wildcards
   included, is refused at start. `--listen` repeats; the default is `127.0.0.1:7341`. The check is by range only:
@@ -172,6 +186,40 @@ praetoriumd sync resume --vault PATH          # lift a halt after a conflict (se
     history), so a reload or a shared link shows the same search. `/app/search` alone, or the rail, shows the search
     made last in this tab. The screen always asks `GET /search` with `why=1&printed=1`; the hub's own searches are
     never logged.
+  - **Activity log** (Task 3g): `/app/activity?agent=<name>&note=<path>&kind=<kinds>&range=<range>` opens the log
+    with those filters (each left out when it is the default: all agents, all notes, all kinds, today). `kind` is
+    comma-separated, as `GET /events` takes it; `range` is `15m`, `1h`, `today` (since local midnight), `7d` or
+    `30d`. The screen asks `GET /events` with the filters and `since` worked out when they are set, 200 events at a
+    time (`before` for older ones), and adds events from the stream that pass the same filters at the top. It keeps
+    those rows itself, up to 500 (then the oldest go, for "Load older" to bring back), and if the stream brought
+    more than the hub's feed kept between two looks, it asks `GET /events` again rather than leave a hole. The
+    address follows the filters (replacing it), and the rail goes back to the log as it was left in this tab. The
+    detail panel links out through the engine's `--link` templates (see "Link-outs").
+  - **Agent pages** (Task 3g): `/app/agents/<name>` (the name percent-encoded as one segment; a name of only `.` or `..`, which the
+    browser would resolve as a path, is `/app/agents?name=..` instead) shows an agent's page:
+    its profile when it has one of its own (found by name, any letter case), what it is doing now and the edit locks
+    it holds or waits for (`GET /leases` without a note), and its latest 10 sessions and 20 edits of the last 30 days (one
+    `GET /events?agent=<name>&since=…&limit=1000`, then the stream, kept as the log keeps its rows). When all 1,000
+    come back, or new events push the oldest out, the page says its counts start at the oldest event it has, since
+    older ones of the 30 days are left out. An agent without a profile
+    gets a page too, and one whose profile was found by its role is shown so. `/app/agents` is the list; the rail goes back to the page
+    left open in this tab.
+  - **A note to pick in the graph** (Task 3g): `/app/graph?note=<path>` opens the live graph with that note picked
+    (and centred once the graph view shows); the graph then takes `note` out of the address. A path the graph
+    doesn't have is ignored.
+  - **Loading:** the live graph, the screen the hub opens on, comes with the page; the other screens are fetched the
+    first time they open (owner decision 2026-12-14). A screen that can't be fetched (the engine updated under an open
+    tab, or the connection dropped) says so in its place with **Reload**, and the rest of the hub stays.
+  - **Command palette** (Task 3g): **Ctrl+P** (⌘P on a Mac; the browser's "print" is taken over), or the top bar's
+    button, lists the commands that apply now: going to another screen, things to do with what is open (show the
+    open note in the graph, its activity; an agent's activity; clear the log's filters), **Show edit locks** (a dialog
+    of every lock held and every wait, from `GET /leases` without a note, asked again whenever a lock changes and when
+    the soonest one runs out, each with its time left on the engine's clock), and
+    one command per note in the vault (`GET /graph`, asked for each time it opens) and per agent known. Typing finds
+    them by name, fuzzily (a note by its aliases and path too). The last 100 used are listed first, and win a close
+    match (local storage, `praetorium.commands.v1`). One box at a time: the quick switcher, the palette and the
+    edit-locks dialog each close the one open, and keep Tab inside themselves; the focus goes back where it was before
+    the first of them opened once the last one closes.
 - **Signing in from a browser** (Task 3a; `src/praetorium/sessions.py`):
 
   | Method and path | Body | Returns |
@@ -262,12 +310,12 @@ praetoriumd sync resume --vault PATH          # lift a halt after a conflict (se
 | `GET /notes/{note}/backlinks` | `unlinked` | `{note, linked: [...], unlinked: [...]}` |
 | `GET /graph` | `local` (a note), `hops` | `{nodes: [{path, id, title, type, status, tokens, updated, tags, aliases}], edges: [{src, dest, target, links}]}`; `updated` is the note's `updated` property (`null` if it has none), `tags` its tags without `#` (frontmatter first, then inline) and `aliases` its `aliases` property as a list (empty without one; the quick switcher's, Task 3e); unresolved targets are nodes with `path: null` and `target`, and their edges have `dest: null`; `links` counts the links one edge stands for. The answer carries an `ETag` (a hash of its body); a request whose `If-None-Match` names it gets `304` with no body. It stays `Cache-Control: no-store`, so the browser keeps nothing on disk: the hub keeps its last answer in memory and revalidates it itself |
 | `GET /agents` | | `{agents: [{agent, role, session, state, kind, note, section, ts, profile, profile_by}], profiles: [{name, path, role, title, summary, status, active, color, avatar, avatar_version, reports_to}]}`: `agents` are the agents seen in the last hour, newest first, and `state` follows the presence rule in [events](events.md); `profiles` are every agent profile in the vault, seen lately or not (see "Agent profiles") |
-| `GET /versions/{note}` | `limit` | `{note, versions: [{seq, ts, op, hash, parent, agent, role, session, review, path}]}`: newest first; `role` is the writer's, so the hub finds its profile as `/agents` does (Task 3e) |
+| `GET /versions/{note}` | `limit` | `{note, versions: [{seq, ts, op, hash, parent, agent, role, session, review, path, revision}]}`: newest first; `role` is the writer's, so the hub finds its profile as `/agents` does (Task 3e); `revision` is the version's place in the note's whole history, 1 for the first one stored, counted over every version (outside edits and versions from before a rename included), not just the page returned (Task 3g) |
 | `GET /versions/{note}/{hash}` | | `{note, hash, text}`: the note's text at that version |
-| `GET /leases` | `note` | `{leases: [...], waiting: [...]}`; a lease's `token` appears only for its holder |
-| `GET /health` | | `{version, vault, pid, started, listening, waiting, git_sync}`: the engine itself; `vault` is the vault folder's name (the UI's breadcrumb starts with it). `listening` and `waiting` are URLs; `waiting` holds the listen addresses this machine doesn't have yet (see "Listening") |
+| `GET /leases` | `note` (optional: without it, every note) | `{leases: [...], waiting: [...]}`; a lease's `token` appears only for its holder |
+| `GET /health` | | `{version, vault, pid, started, listening, waiting, git_sync, links}`: the engine itself; `vault` is the vault folder's name (the UI's breadcrumb starts with it). `listening` and `waiting` are URLs; `waiting` holds the listen addresses this machine doesn't have yet (see "Listening"). `links` is `[{name, template}]`, the link-out templates given with `--link`, in order (see "Link-outs"; empty without them) |
 | `GET /sync` | | `{enabled: false}` without `--git-sync`; else `{enabled: true, branch, remote, upstream, pull_every, commit_every, halted, last_commit, last_push, last}`: `halted` is `null` or the conflict sync is halted on (`files`, `remote`, `local`, `since`), and `last` holds the latest `outcome` and `ts` of each of `pull`, `commit` and `push` ([git sync](sync.md)) |
-| `GET /events` | `agent`, `note`, `kind`, `since` (ISO time), `limit` | `{events: [...]}`, newest first, each with its `seq`. With `Accept: text/event-stream`, a live stream instead, filtered by `agent` and `note`, resumable with `Last-Event-ID` (or `last_id=<seq>` in the query, for clients that can't set headers) or `since` (see [events](events.md), "Streaming") |
+| `GET /events` | `agent`, `note`, `kind`, `since`, `until`, `before`, `limit` | `{events: [...]}`, newest first, each with its `seq`. `agent` matches in any letter case (folded as Python's `lower()`, so `łukasz` finds `Łukasz`); `kind` is one kind or several, comma-separated (`append,supersede`); `since` (included) and `until` (not included) are ISO times, a time with an offset converted to UTC, one without taken as UTC and a date alone its midnight, anything else `400 usage`; `before` is a `seq` (from 1): only older events, the next page back after the oldest one shown (Task 3g). With `Accept: text/event-stream`, a live stream instead, filtered by `agent`, `note` and `kind` (`until` and `before` are `400 usage` there), resumable with `Last-Event-ID` (or `last_id=<seq>` in the query, for clients that can't set headers) or `since` (see [events](events.md), "Streaming") |
 
 ### Agent profiles
 A profile is a note with `type: agent`, in any folder (usually `Agents/`; properties in

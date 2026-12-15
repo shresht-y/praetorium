@@ -18,7 +18,7 @@ from praetorium import events, migrate
 from praetorium.errors import UsageError, WriteRefused
 from praetorium.files import servable, version
 from praetorium.frontmatter import Value
-from praetorium.history import History
+from praetorium.history import History, kinds_of
 from praetorium.identity import identity
 from praetorium.index import NoteMeta, VaultIndex, open_index
 from praetorium.leases import DEFAULT_TTL_S, MAX_HOLD_S, Lease, Leases, Scope, is_holder, scope_for
@@ -573,6 +573,7 @@ class Api:
                 "session": v.session,
                 "review": v.review,
                 "path": v.path,
+                "revision": v.revision,
             }
             for v in rows
         ]
@@ -594,10 +595,29 @@ class Api:
         kind: str | None = None,
         since: str | None = None,
         limit: int = 50,
+        until: str | None = None,
+        before: int | None = None,
     ) -> dict:
+        """The event log, newest first. `kind` is one kind or several, comma-separated (`append,supersede`); `since`
+        (included) and `until` (not) are ISO times; `before` is a `seq`, for the page older than one already shown.
+        Both numbers are held to the bounds HTTP and MCP hold them to, so the CLI's direct mode agrees (audit L7)."""
+        from praetorium.mcp import BOUNDS  # mcp.py's top level needs nothing of this module
+
+        for name, value in (("limit", limit), ("before", before)):
+            lo, hi = BOUNDS["events"][name]
+            if value is not None and not lo <= value <= hi:
+                raise UsageError(f"'{name}' must be {lo} to {hi}, not {value}.")
         path = self._path(note) if note else None
         with History(self.vault) as history:
-            rows = history.events(agent=agent, note=path, kind=kind, since=since, limit=limit)
+            rows = history.events(
+                agent=agent,
+                note=path,
+                kinds=kinds_of(kind),
+                since=since,
+                until=until,
+                before=before,
+                limit=limit,
+            )
         return {"events": rows}
 
 

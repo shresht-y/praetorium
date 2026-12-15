@@ -11,11 +11,25 @@ interface ActiveNotesProps {
   onPick: (path: string) => void;
 }
 
-export function ActiveNotes({ rings, titleOf, selected, onPick }: ActiveNotesProps) {
+export function ActiveNotes({
+  rings,
+  titleOf,
+  selected,
+  onPick,
+}: ActiveNotesProps) {
   const rows = rings
     .map((ring) => ({ ring, title: titleOf(ring.note) ?? ring.note }))
-    .sort((a, b) => RANK[b.ring.state] - RANK[a.ring.state] || a.title.localeCompare(b.title));
-  if (rows.length === 0) return <p className="screen-note active-notes-empty">No agent is on a note right now.</p>;
+    .sort(
+      (a, b) =>
+        RANK[b.ring.state] - RANK[a.ring.state] ||
+        a.title.localeCompare(b.title),
+    );
+  if (rows.length === 0)
+    return (
+      <p className="screen-note active-notes-empty">
+        No agent is on a note right now.
+      </p>
+    );
   return (
     <ul className="active-notes" aria-label="Active notes">
       {rows.map(({ ring, title }) => (
@@ -28,9 +42,14 @@ export function ActiveNotes({ rings, titleOf, selected, onPick }: ActiveNotesPro
               onPick(ring.note);
             }}
           >
-            <span className={`active-note-ring graph-ring-${ring.state}`} aria-hidden />
+            <span
+              className={`active-note-ring graph-ring-${ring.state}`}
+              aria-hidden
+            />
             <span className="active-note-title">{title}</span>
-            <span className={`active-note-state graph-state-${ring.state}`}>{STATE_TEXT[ring.state]}</span>
+            <span className={`active-note-state graph-state-${ring.state}`}>
+              {STATE_TEXT[ring.state]}
+            </span>
             <span className="active-note-agents">{ring.agents.join(", ")}</span>
           </button>
         </li>

@@ -438,7 +438,14 @@ run alongside Phases 3–5, once Phase 2 is done.
        `prae search` prints it. The recall inspector shows a message's search words, the vault's rule, what recall
        attaches and its first 8 near misses, each with the engine's own checks and verdict (`over_budget` included);
        the top bar shows the agents active now.
-     - **3g, agents, the activity log and the command palette** (issue #29).
+     - **3g, agents, the activity log and the command palette** (issue #29, built 2026-12-14): the activity log, the
+       vault's events in words, filtered by agent, note, kind and time through the engine's own `GET /events`
+       (`until`, `before`, a list of kinds, ISO times in any offset, agent names in any letter case), a page at a
+       time and live, with each event's revision and links out to legion's run records and Grafana (`serve --link`);
+       agent pages (profile, what it is doing, its locks, sessions and edits, a lent profile shown as such) and the
+       agents list; the command palette (Ctrl+P) with a live edit-locks dialog; screens other than the graph loaded
+       when first opened (owner decision 2026-12-14). The engine's refused connections found in its re-check are #51,
+       to be fixed next.
      - **3h, the living graph: agent trails, afterglow, flash on save and zero gravity** (issue #44; added
        2026-12-09, owner decision), with folder regions and memory strength.
      - **3i, Sources** (issue #30) and **3j, `read --active` and the current-state toggle** (issue #31), from

@@ -244,4 +244,4 @@ def test_a_cancelled_reservation_leaves_no_ticket(vault):
     _, waiting = leases.current()
     assert waiting == []
     with History(vault) as history:
-        assert history.events(kind="wait", limit=1)[0]["detail"]["outcome"] == "left"
+        assert history.events(kinds=["wait"], limit=1)[0]["detail"]["outcome"] == "left"

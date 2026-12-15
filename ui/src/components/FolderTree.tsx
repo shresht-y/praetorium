@@ -12,23 +12,45 @@ interface FolderTreeProps {
   onOpen: (path: string) => void;
 }
 
-export function FolderTree({ root, open, expanded, onToggle, onOpen }: FolderTreeProps) {
+export function FolderTree({
+  root,
+  open,
+  expanded,
+  onToggle,
+  onOpen,
+}: FolderTreeProps) {
   const tree = useRef<HTMLUListElement | null>(null);
   useEffect(() => {
     // the open note in view, as its folders open (a note opened from the graph may be deep in the tree)
-    tree.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: "nearest" });
+    tree.current
+      ?.querySelector('[aria-current="page"]')
+      ?.scrollIntoView({ block: "nearest" });
   }, [open]);
   return (
     <ul ref={tree} className="tree" aria-label="Vault folders">
       {root.children.map((node) => (
-        <Branch key={node.path} node={node} depth={0} {...{ open, expanded, onToggle, onOpen }} />
+        <Branch
+          key={node.path}
+          node={node}
+          depth={0}
+          {...{ open, expanded, onToggle, onOpen }}
+        />
       ))}
     </ul>
   );
 }
 
-function Branch({ node, depth, open, expanded, onToggle, onOpen }: Omit<FolderTreeProps, "root"> & { node: TreeNode; depth: number }) {
-  const indent = { paddingInlineStart: `calc(${String(depth)} * var(--space-4) + var(--space-2))` };
+function Branch({
+  node,
+  depth,
+  open,
+  expanded,
+  onToggle,
+  onOpen,
+}: Omit<FolderTreeProps, "root"> & { node: TreeNode; depth: number }) {
+  const indent = {
+    paddingInlineStart: `calc(${String(depth)} * var(--space-4) + var(--space-2))`,
+  };
   if (node.kind === "note") {
     const current = node.path === open;
     return (
@@ -69,7 +91,12 @@ function Branch({ node, depth, open, expanded, onToggle, onOpen }: Omit<FolderTr
       {shown && (
         <ul aria-label={node.name}>
           {node.children.map((child) => (
-            <Branch key={child.path} node={child} depth={depth + 1} {...{ open, expanded, onToggle, onOpen }} />
+            <Branch
+              key={child.path}
+              node={child}
+              depth={depth + 1}
+              {...{ open, expanded, onToggle, onOpen }}
+            />
           ))}
         </ul>
       )}

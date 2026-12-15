@@ -20,19 +20,35 @@ export function writersOf(versions: readonly NoteVersion[]): Writer[] {
   const found = new Map<string, Writer>();
   for (const version of versions) {
     if (version.agent === null || version.agent === "") continue;
-    if (!found.has(version.agent)) found.set(version.agent, { agent: version.agent, role: version.role, last: version.ts });
+    if (!found.has(version.agent))
+      found.set(version.agent, {
+        agent: version.agent,
+        role: version.role,
+        last: version.ts,
+      });
   }
   return [...found.values()];
 }
 
 function when(iso: string): string {
   const at = new Date(iso);
-  return Number.isNaN(at.getTime()) ? iso : at.toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+  return Number.isNaN(at.getTime())
+    ? iso
+    : at.toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
 }
 
-const listOf = (value: string | string[]): string[] => (Array.isArray(value) ? value : [value]);
+const listOf = (value: string | string[]): string[] =>
+  Array.isArray(value) ? value : [value];
 
-function Value({ name, value, note }: { name: string; value: string | string[]; note: NoteRendered }) {
+function Value({
+  name,
+  value,
+  note,
+}: {
+  name: string;
+  value: string | string[];
+  note: NoteRendered;
+}) {
   const items = listOf(value).filter((item) => item.trim() !== "");
   if (items.length === 0) return <span className="property-empty">Empty</span>;
   if (name === "tags") {
@@ -47,13 +63,25 @@ function Value({ name, value, note }: { name: string; value: string | string[]; 
     );
   }
   if (!Array.isArray(value)) {
-    return <span dangerouslySetInnerHTML={{ __html: renderProperty(value, note.note, note.resolved) }} />;
+    return (
+      <span
+        dangerouslySetInnerHTML={{
+          __html: renderProperty(value, note.note, note.resolved),
+        }}
+      />
+    );
   }
   return (
     <>
       {items.map((item, i) => (
         // a list may hold the same item twice: its place keeps them apart
-        <span key={`${String(i)}:${item}`} className="property-item" dangerouslySetInnerHTML={{ __html: renderProperty(item, note.note, note.resolved) }} />
+        <span
+          key={`${String(i)}:${item}`}
+          className="property-item"
+          dangerouslySetInnerHTML={{
+            __html: renderProperty(item, note.note, note.resolved),
+          }}
+        />
       ))}
     </>
   );
@@ -62,9 +90,16 @@ function Value({ name, value, note }: { name: string; value: string | string[]; 
 export function NoteProperties({ note }: { note: NoteRendered }) {
   const { events } = useEvents();
   const { profileOf } = useProfiles();
-  const changed = useMemo(() => noteVersions(events, note.note).changed, [events, note.note]);
+  const changed = useMemo(
+    () => noteVersions(events, note.note).changed,
+    [events, note.note],
+  );
   const versions = useNoteAnswer(note.note, changed, api.versions);
-  const writers = useMemo(() => (versions?.state === "ready" ? writersOf(versions.value.versions) : []), [versions]);
+  const writers = useMemo(
+    () =>
+      versions?.state === "ready" ? writersOf(versions.value.versions) : [],
+    [versions],
+  );
   const entries = Object.entries(note.properties);
   if (entries.length === 0 && writers.length === 0) return null;
   return (
@@ -91,7 +126,12 @@ export function NoteProperties({ note }: { note: NoteRendered }) {
               const match = profileOf(writer.agent, writer.role);
               return (
                 <li key={writer.agent} className="writer">
-                  <Avatar name={writer.agent} profile={match?.profile ?? null} by={match?.by} size="sm" />
+                  <Avatar
+                    name={writer.agent}
+                    profile={match?.profile ?? null}
+                    by={match?.by}
+                    size="sm"
+                  />
                 </li>
               );
             })}

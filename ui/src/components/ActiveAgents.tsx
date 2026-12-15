@@ -6,32 +6,59 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { usePresence, useProfiles } from "../live.ts";
 import { titleOfPath } from "../notes/tree.ts";
-import { type ActiveState, type AgentPresence, STATE_TEXT } from "../presence.ts";
+import {
+  type ActiveState,
+  type AgentPresence,
+  STATE_TEXT,
+} from "../presence.ts";
 import { Avatar } from "./Avatar.tsx";
 
 /** Shown by name in the bar; the rest are counted. */
 export const BAR_AGENTS = 4;
 
 /** The agents at work now: seen recently enough that they aren't idle, newest first. */
-export function activeNow(presence: readonly AgentPresence[]): (AgentPresence & { state: ActiveState })[] {
-  return presence.filter((agent): agent is AgentPresence & { state: ActiveState } => agent.state !== "idle");
+export function activeNow(
+  presence: readonly AgentPresence[],
+): (AgentPresence & { state: ActiveState })[] {
+  return presence.filter(
+    (agent): agent is AgentPresence & { state: ActiveState } =>
+      agent.state !== "idle",
+  );
 }
 
 /** What an agent is doing: its state, and the note it is on. */
-export function activity(agent: AgentPresence & { state: ActiveState }): string {
-  const where = agent.note === null ? "" : ` ${titleOfPath(agent.note)}${agent.section === null ? "" : ` › ${agent.section}`}`;
+export function activity(
+  agent: AgentPresence & { state: ActiveState },
+): string {
+  const where =
+    agent.note === null
+      ? ""
+      : ` ${titleOfPath(agent.note)}${agent.section === null ? "" : ` › ${agent.section}`}`;
   return `${STATE_TEXT[agent.state]}${where}`;
 }
 
 /** Who is doing what, in a line. */
-export const doing = (agent: AgentPresence & { state: ActiveState }): string => `${agent.agent}: ${activity(agent)}`;
+export const doing = (agent: AgentPresence & { state: ActiveState }): string =>
+  `${agent.agent}: ${activity(agent)}`;
 
-function Face({ agent, size }: { agent: AgentPresence & { state: ActiveState }; size: "sm" | "md" }) {
+function Face({
+  agent,
+  size,
+}: {
+  agent: AgentPresence & { state: ActiveState };
+  size: "sm" | "md";
+}) {
   const { profileOf } = useProfiles();
   const match = profileOf(agent.agent, agent.role);
   return (
     <span className={`presence-avatar state-${agent.state}`}>
-      <Avatar name={agent.agent} profile={match?.profile ?? null} by={match?.by} size={size} decorative />
+      <Avatar
+        name={agent.agent}
+        profile={match?.profile ?? null}
+        by={match?.by}
+        size={size}
+        decorative
+      />
       <span className="presence-dot" aria-hidden="true" />
     </span>
   );
@@ -43,7 +70,11 @@ export function ActiveAgents({ compact }: { compact: boolean }) {
   return compact ? <Collapsed agents={agents} /> : <Strip agents={agents} />;
 }
 
-function Strip({ agents }: { agents: (AgentPresence & { state: ActiveState })[] }) {
+function Strip({
+  agents,
+}: {
+  agents: (AgentPresence & { state: ActiveState })[];
+}) {
   const shown = agents.slice(0, BAR_AGENTS);
   const more = agents.slice(BAR_AGENTS);
   return (
@@ -56,7 +87,10 @@ function Strip({ agents }: { agents: (AgentPresence & { state: ActiveState })[] 
         </li>
       ))}
       {more.length > 0 && (
-        <li className="bar-agent bar-agent-more" title={more.map(doing).join("\n")}>
+        <li
+          className="bar-agent bar-agent-more"
+          title={more.map(doing).join("\n")}
+        >
           +{more.length}
           <span className="visually-hidden">{` more: ${more.map((agent) => `${agent.agent}, ${activity(agent)}`).join("; ")}`}</span>
         </li>
@@ -65,7 +99,11 @@ function Strip({ agents }: { agents: (AgentPresence & { state: ActiveState })[] 
   );
 }
 
-function Collapsed({ agents }: { agents: (AgentPresence & { state: ActiveState })[] }) {
+function Collapsed({
+  agents,
+}: {
+  agents: (AgentPresence & { state: ActiveState })[];
+}) {
   const [open, setOpen] = useState(false);
   const id = useId();
   const box = useRef<HTMLDivElement | null>(null);
@@ -73,7 +111,8 @@ function Collapsed({ agents }: { agents: (AgentPresence & { state: ActiveState }
   useEffect(() => {
     if (!open) return;
     const away = (event: PointerEvent) => {
-      if (box.current !== null && !box.current.contains(event.target as Node)) setOpen(false);
+      if (box.current !== null && !box.current.contains(event.target as Node))
+        setOpen(false);
     };
     const escape = (event: KeyboardEvent) => {
       if (event.key === "Escape") setOpen(false);

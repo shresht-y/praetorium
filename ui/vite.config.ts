@@ -89,6 +89,9 @@ export default defineConfig({
         "/files",
       ].map((path) => [path, { target: process.env.PRAETORIUM_URL ?? "http://127.0.0.1:7341" }]),
     ),
+    // the UI's own folder, and the repository's docs: a test reads docs/events.md as text (`?raw`, which Vite
+    // refuses outside these) to check every documented event kind has its words (wording.test.ts, Task 3g)
+    fs: { allow: [".", "../docs"] },
   },
   test: {
     environment: "jsdom",

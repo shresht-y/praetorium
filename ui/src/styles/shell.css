@@ -249,18 +249,6 @@
   overflow-y: auto;
 }
 
-.activity-columns {
-  display: grid;
-  grid-template-columns: minmax(220px, 1fr) minmax(320px, 2fr);
-  gap: var(--space-4);
-  margin-top: var(--space-5);
-  align-items: start;
-}
-
-.shell-phone .activity-columns {
-  grid-template-columns: 1fr;
-}
-
 .panel {
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
@@ -369,73 +357,165 @@
   color: var(--color-text-muted);
 }
 
-.feed-row {
-  display: grid;
-  grid-template-columns: auto minmax(0, 8em) minmax(0, 7em) 1fr;
-  column-gap: var(--space-3);
-  padding: var(--space-1) 0;
+/* --- the activity log (Task 3g) --------------------------------------------------------------------------- */
+.log-header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3) var(--space-5);
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: var(--space-4);
+}
+
+.log-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.log-filters .filter-menu {
+  position: relative;
+}
+
+.log-filters .filter-menu-select {
+  max-width: 14em;
+  font-family: var(--font-sans);
+}
+
+.log-table {
+  width: 100%;
+  border-collapse: collapse;
   font-size: var(--text-sm);
 }
 
-.feed-time {
-  color: var(--color-text-faint);
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  line-height: inherit;
+.log-table th {
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--color-border-strong);
+  color: var(--color-text-muted);
+  font-weight: var(--weight-medium);
+  text-align: start;
 }
 
-.feed-agent,
-.feed-kind,
-.feed-where {
+.log-table td {
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--color-border);
+  vertical-align: middle;
+}
+
+.log-row {
+  cursor: pointer;
+}
+
+.log-row:hover {
+  background: var(--color-bg-hover);
+}
+
+.log-row.is-picked {
+  background: var(--color-bg-selected);
+  box-shadow: inset 0 0 0 1px var(--color-accent);
+}
+
+.log-time {
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
+  white-space: nowrap;
+}
+
+.log-agent {
+  white-space: nowrap;
+}
+
+.log-agent > span:last-child {
+  margin-inline-start: var(--space-2);
+}
+
+.log-pick {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-text);
+  text-align: start;
+  cursor: pointer;
+}
+
+.log-note {
+  max-width: 24em;
   overflow: hidden;
+  color: var(--color-accent);
+  font-family: var(--font-mono);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.feed-agent {
+.log-older {
+  margin-top: var(--space-3);
+}
+
+.log-detail {
+  position: sticky;
+  bottom: 0;
   display: flex;
-  gap: var(--space-2);
-  align-items: center;
+  gap: var(--space-5);
+  align-items: flex-start;
+  margin-top: var(--space-4);
+  padding: var(--space-4);
+  border-top: 1px solid var(--color-border-strong);
+  background: var(--color-bg-raised);
+}
+
+.log-detail-body {
+  flex: 1;
   min-width: 0;
 }
 
-.feed-agent-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
+.log-detail-sentence {
+  margin: var(--space-1) 0 var(--space-2);
 }
 
-.feed-kind {
-  color: var(--color-accent);
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  line-height: inherit;
-}
-
-.feed-where {
+.log-detail-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
   color: var(--color-text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
 }
 
-.shell-phone .feed-row {
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  grid-template-areas:
-    "time agent kind"
-    ". where where";
+.log-detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
 }
 
-.shell-phone .feed-time {
-  grid-area: time;
+/* a phone: each event is a short block, time and agent over the event and its note */
+.shell-phone .log-table thead {
+  display: none;
 }
 
-.shell-phone .feed-agent {
-  grid-area: agent;
+.shell-phone .log-table,
+.shell-phone .log-table tbody {
+  display: block;
 }
 
-.shell-phone .feed-kind {
-  grid-area: kind;
+.shell-phone .log-table tbody tr {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  border-bottom: 1px solid var(--color-border);
 }
 
-.shell-phone .feed-where {
-  grid-area: where;
+.shell-phone .log-table td {
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+}
+
+.shell-phone .log-note {
+  max-width: none;
+}
+
+.shell-phone .log-detail {
+  flex-direction: column;
+  gap: var(--space-3);
 }
 
 /* --- panes (dockview), in the theme's colors ------------------------------------------------------------------- */
@@ -1409,7 +1489,6 @@ button.graph-agent-note:hover {
   align-items: flex-start;
 }
 
-
 /* the reading view's columns (Task 3e): the note, and beside it the outline and backlinks once the reader is wide
    enough; narrower, they follow the note in one scroll */
 .note-reader {
@@ -1653,7 +1732,9 @@ button.graph-agent-note:hover {
 }
 
 .switcher-option.is-active .switcher-path {
-  color: var(--color-text-muted); /* the readability check "secondary text on a selected row" */
+  color: var(
+    --color-text-muted
+  ); /* the readability check "secondary text on a selected row" */
 }
 
 .switcher-title {
@@ -1728,7 +1809,6 @@ button.graph-agent-note:hover {
 .shell-phone .switcher-help {
   display: none; /* no keyboard to speak of */
 }
-
 
 /* --- search: the query box, the filter menus and the results (Task 3f) -------------------------------------- */
 .screen.search-screen {
@@ -1876,7 +1956,8 @@ button.graph-agent-note:hover {
 }
 
 .filter-menu-select {
-  padding: var(--space-2) calc(var(--space-3) + 20px) var(--space-2) var(--space-2);
+  padding: var(--space-2) calc(var(--space-3) + 20px) var(--space-2)
+    var(--space-2);
   border: 0;
   background: transparent;
   color: var(--color-text);
@@ -1977,7 +2058,9 @@ button.graph-agent-note:hover {
 }
 
 .search-result[aria-pressed="true"] .search-result-why {
-  color: var(--color-text-muted); /* the readability check "secondary text on a selected row" */
+  color: var(
+    --color-text-muted
+  ); /* the readability check "secondary text on a selected row" */
 }
 
 .search-result-icon {
@@ -2440,7 +2523,9 @@ button.graph-agent-note:hover {
   position: absolute;
   z-index: 20;
   top: calc(100% + var(--space-2));
-  right: var(--space-4); /* the bar's edge: the button sits mid-bar, so a list hung from it ran off a phone's left */
+  right: var(
+    --space-4
+  ); /* the bar's edge: the button sits mid-bar, so a list hung from it ran off a phone's left */
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
@@ -2484,4 +2569,223 @@ button.graph-agent-note:hover {
 
 .bar-agents-list .presence-dot {
   border-color: var(--color-bg-raised);
+}
+
+/* --- names that lead somewhere, and an agent's page (Task 3g) ---------------------------------------------------- */
+.link-button {
+  justify-self: start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-accent);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.link-button:hover {
+  color: var(--color-accent-hover);
+  text-decoration: underline;
+}
+
+.presence-agent.link-button,
+.profile-name.link-button {
+  color: var(--color-text);
+}
+
+.agent-back {
+  margin-bottom: var(--space-3);
+  font-size: var(--text-sm);
+}
+
+.agent-head {
+  display: flex;
+  gap: var(--space-5);
+  align-items: flex-start;
+  margin-bottom: var(--space-5);
+  padding-inline-start: var(--space-4);
+  border-inline-start: 4px solid var(--color-border-strong);
+}
+
+.agent-head-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.agent-head .screen-title {
+  margin-bottom: var(--space-1);
+}
+
+.agent-title {
+  margin: 0;
+  color: var(--color-text-muted);
+}
+
+.agent-summary {
+  margin: var(--space-2) 0 0;
+}
+
+.agent-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-5);
+  margin: var(--space-3) 0 0;
+  font-size: var(--text-sm);
+}
+
+.agent-fact {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.agent-fact dt {
+  color: var(--color-text-muted);
+}
+
+.agent-fact dd {
+  display: flex;
+  gap: var(--space-1);
+  align-items: center;
+  margin: 0;
+}
+
+.agent-swatch {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+}
+
+.agent-muted {
+  color: var(--color-text-muted);
+}
+
+.agent-state {
+  font-weight: var(--weight-medium);
+}
+
+.agent-state.state-reading {
+  color: var(--color-reading);
+}
+
+.agent-state.state-editing {
+  color: var(--color-editing);
+}
+
+.agent-state.state-waiting {
+  color: var(--color-waiting);
+}
+
+.agent-locks,
+.agent-edits,
+.agent-team {
+  display: grid;
+  gap: var(--space-2);
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-sm);
+}
+
+.agent-edits li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  align-items: baseline;
+}
+
+.agent-edits .link-button {
+  font-family: var(--font-mono);
+}
+
+.agent-session {
+  font-family: var(--font-mono);
+}
+
+.agent-link + .agent-link {
+  margin-inline-start: var(--space-3);
+}
+
+.agent-team .link-button {
+  display: inline-flex;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.shell-phone .agent-head {
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+/* a session's cells one under another: beside the session's name, its times ran off the panel (3g live check) */
+.shell-phone .agent-sessions tbody tr {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.agent-link {
+  white-space: nowrap;
+}
+
+/* --- the command palette and the live leases dialog (Task 3g) ------------------------------------------------- */
+.palette-hint {
+  direction: ltr; /* a group or a folder: read from its start */
+}
+
+.leases-dialog {
+  width: min(720px, 100%);
+}
+
+.leases-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.leases-head .panel-title {
+  margin: 0;
+}
+
+.leases-body {
+  overflow-y: auto;
+  padding: var(--space-2) var(--space-4) var(--space-4);
+}
+
+.leases-subtitle {
+  margin: var(--space-3) 0 var(--space-2);
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.leases-list {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-sm);
+}
+
+.leases-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: var(--space-3);
+  align-items: center;
+}
+
+.leases-scope {
+  overflow: hidden;
+  font-family: var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.leases-agent {
+  display: inline-flex;
+  gap: var(--space-2);
+  align-items: center;
+  color: var(--color-text);
 }

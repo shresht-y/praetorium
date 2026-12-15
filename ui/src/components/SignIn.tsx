@@ -34,7 +34,10 @@ export function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
       <form className="signin-card" onSubmit={(event) => void submit(event)}>
         <Mark className="signin-logo" size={36} />
         <h1>Praetorium</h1>
-        <p className="signin-lead">Sign in with the engine's token. This browser stays signed in for 30 days.</p>
+        <p className="signin-lead">
+          Sign in with the engine's token. This browser stays signed in for 30
+          days.
+        </p>
         <label className="signin-label" htmlFor="token">
           Token
         </label>
@@ -53,14 +56,19 @@ export function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
         />
         {error === null ? (
           <p id="token-help" className="signin-help">
-            Make one on the hub: <code className="mono">praetoriumd token new --label browser</code>
+            Make one on the hub:{" "}
+            <code className="mono">praetoriumd token new --label browser</code>
           </p>
         ) : (
           <p id="token-error" className="signin-error" role="alert">
             {error}
           </p>
         )}
-        <button className="button button-primary" type="submit" disabled={busy || token.trim() === ""}>
+        <button
+          className="button button-primary"
+          type="submit"
+          disabled={busy || token.trim() === ""}
+        >
           {busy ? "Signing in…" : "Sign in"}
         </button>
       </form>

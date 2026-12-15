@@ -31,7 +31,12 @@ export function showScreen(dock: DockviewApi, id: ScreenId): void {
     if (dock.activePanel?.id !== id) panel.api.setActive();
     return;
   }
-  dock.addPanel<ScreenParams>({ id, component: "screen", title: screen(id).title, params: { screen: id } });
+  dock.addPanel<ScreenParams>({
+    id,
+    component: "screen",
+    title: screen(id).title,
+    params: { screen: id },
+  });
 }
 
 /** The desktop panes (dockview): one per open screen, in tabs and splits you arrange, remembered in the browser.
@@ -65,7 +70,8 @@ export function DockWorkspace({
     }
     showScreen(dock, active);
     dock.onDidActivePanelChange((event) => {
-      const id = (event.panel?.params as Partial<ScreenParams> | undefined)?.screen;
+      const id = (event.panel?.params as Partial<ScreenParams> | undefined)
+        ?.screen;
       if (id !== undefined) activateRef.current(id);
     });
     dock.onDidLayoutChange(() => {
@@ -79,7 +85,12 @@ export function DockWorkspace({
 
   return (
     <div className="dock">
-      <DockviewReact components={components} onReady={ready} theme={themeDark} watermarkComponent={Empty} />
+      <DockviewReact
+        components={components}
+        onReady={ready}
+        theme={themeDark}
+        watermarkComponent={Empty}
+      />
     </div>
   );
 }

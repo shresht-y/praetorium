@@ -1,5 +1,6 @@
 // The live graph screen without WebGL: the renderer and the layout's worker are replaced, so what is checked is the
 // screen's own part (asking the engine, saving positions once the layout settles, fullscreen, empty and failed).
+import { resetPendingPick, showInGraph } from "../graph/address.ts";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -39,7 +40,12 @@ const layout = vi.hoisted(() => ({
 
 vi.mock("../graph/renderer.ts", () => ({
   graphTheme: () => ({}),
-  createRenderer: (graph: VaultGraphModel, _container: unknown, _theme: unknown, handlers: GraphHandlers) => {
+  createRenderer: (
+    graph: VaultGraphModel,
+    _container: unknown,
+    _theme: unknown,
+    handlers: GraphHandlers,
+  ) => {
     renderer.created += 1;
     renderer.graph = graph;
     renderer.handlers = handlers;
@@ -68,7 +74,12 @@ vi.mock("../graph/renderer.ts", () => ({
 
 vi.mock("../graph/layout.ts", async (original) => ({
   ...(await original<typeof import("../graph/layout.ts")>()),
-  runLayout: (_graph: unknown, budget: number, done: () => void, moving?: ReadonlySet<string>) => {
+  runLayout: (
+    _graph: unknown,
+    budget: number,
+    done: () => void,
+    moving?: ReadonlySet<string>,
+  ) => {
     const run = {
       budget,
       done,
@@ -131,24 +142,86 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe("a note named in the address (Task 3g: an agent page's View in graph)", () => {
+  test("is picked once the graph is drawn and centred, and leaves the address", async () => {
+    history.replaceState(null, "", "/app/graph?note=Git.md");
+    resetPendingPick();
+    const engine = fakeEngine(true);
+    engine.graph = VAULT;
+    show(<GraphScreen />);
+    const panel = await screen.findByRole("complementary", {
+      name: "Agents and the picked note",
+    });
+    expect(
+      await within(panel).findByRole("heading", { name: "Git" }),
+    ).toBeDefined();
+    await waitFor(() => {
+      expect(renderer.centred).toContain("Git.md");
+    });
+    expect(location.search).toBe("");
+  });
+
+  test("named while the graph is open (its pane stays mounted), it is picked too", async () => {
+    history.replaceState(null, "", "/app/graph");
+    resetPendingPick();
+    const engine = fakeEngine(true);
+    engine.graph = VAULT;
+    show(<GraphScreen />);
+    await screen.findByText(/^2 notes · 2 links/u);
+    act(() => {
+      showInGraph("Home.md");
+    });
+    const panel = screen.getByRole("complementary", {
+      name: "Agents and the picked note",
+    });
+    expect(
+      await within(panel).findByRole("heading", { name: "Home" }),
+    ).toBeDefined();
+    expect(location.pathname + location.search).toBe("/app/graph");
+  });
+
+  test("a note the graph doesn't have is let go", async () => {
+    history.replaceState(null, "", "/app/graph?note=Nowhere.md");
+    resetPendingPick();
+    const engine = fakeEngine(true);
+    engine.graph = VAULT;
+    show(<GraphScreen />);
+    await screen.findByText(/^2 notes · 2 links/u);
+    await waitFor(() => {
+      expect(location.search).toBe("");
+    });
+    expect(
+      screen.queryByRole("button", { name: "Back to the agents" }),
+    ).toBeNull(); // nothing picked
+  });
+});
+
 describe("the live graph screen", () => {
   test("draws the vault, lays it out once, and saves where the notes settled", async () => {
     const engine = fakeEngine(true);
     engine.graph = VAULT;
     const { unmount } = show(<GraphScreen />);
-    expect(await screen.findByText(/2 notes · 2 links · laying out…/)).toBeDefined();
+    expect(
+      await screen.findByText(/2 notes · 2 links · laying out…/),
+    ).toBeDefined();
     await waitFor(() => {
       expect(renderer.created).toBe(1); // the drawing's effect may run just after the text shows
     });
     expect(layout.runs).toHaveLength(1);
-    expect(screen.getByRole("region", { name: "Live graph" }).dataset.layout).toBe("running");
+    expect(
+      screen.getByRole("region", { name: "Live graph" }).dataset.layout,
+    ).toBe("running");
 
     act(() => {
       layout.runs[0]?.done();
     });
     expect(screen.getByText("2 notes · 2 links")).toBeDefined();
-    expect(screen.getByRole("region", { name: "Live graph" }).dataset.layout).toBe("settled");
-    const saved = JSON.parse(localStorage.getItem(POSITIONS_KEY) ?? "{}") as Record<string, unknown>;
+    expect(
+      screen.getByRole("region", { name: "Live graph" }).dataset.layout,
+    ).toBe("settled");
+    const saved = JSON.parse(
+      localStorage.getItem(POSITIONS_KEY) ?? "{}",
+    ) as Record<string, unknown>;
     expect(Object.keys(saved).sort()).toEqual(["?Someday", "n-git", "n-home"]);
 
     unmount();
@@ -185,18 +258,26 @@ describe("the live graph screen", () => {
       </StrictMode>,
     );
     await waitFor(() => {
-      expect(engine.calls.filter((call) => call.endsWith("/graph"))).toHaveLength(2);
+      expect(
+        engine.calls.filter((call) => call.endsWith("/graph")),
+      ).toHaveLength(2);
     });
     await waitFor(() => {
-      expect(screen.getByRole("region", { name: "Live graph" }).dataset.layout).toBe("running");
+      expect(
+        screen.getByRole("region", { name: "Live graph" }).dataset.layout,
+      ).toBe("running");
     });
     const live = layout.runs.filter((run) => !run.stopped);
     expect(live).toHaveLength(1); // the second answer restarted the layout from where the notes were, didn't end it
     act(() => {
       live[0]?.done();
     });
-    expect(screen.getByRole("region", { name: "Live graph" }).dataset.layout).toBe("settled");
-    const saved = JSON.parse(localStorage.getItem(POSITIONS_KEY) ?? "{}") as Record<string, unknown>;
+    expect(
+      screen.getByRole("region", { name: "Live graph" }).dataset.layout,
+    ).toBe("settled");
+    const saved = JSON.parse(
+      localStorage.getItem(POSITIONS_KEY) ?? "{}",
+    ) as Record<string, unknown>;
     expect(Object.keys(saved).sort()).toEqual(["?Someday", "n-git", "n-home"]);
   });
 
@@ -243,7 +324,8 @@ describe("the live graph screen", () => {
     edges: VAULT.edges,
   });
   const stepUntil = async (done: () => boolean) => {
-    for (let step = 0; step < 100 && !done(); step += 1) await act(() => vi.advanceTimersByTimeAsync(100));
+    for (let step = 0; step < 100 && !done(); step += 1)
+      await act(() => vi.advanceTimersByTimeAsync(100));
   };
 
   test("audit L2: a first load that fails tries again by itself, and recovers", async () => {
@@ -251,7 +333,9 @@ describe("the live graph screen", () => {
     const engine = fakeEngine(true);
     engine.graph = "network-error";
     show(<GraphScreen />);
-    expect((await screen.findByRole("alert")).textContent).toMatch(/Trying again/);
+    expect((await screen.findByRole("alert")).textContent).toMatch(
+      /Trying again/,
+    );
     engine.graph = VAULT;
     await stepUntil(() => screen.queryByText(/^2 notes · 2 links/) !== null);
     expect(screen.getByText(/^2 notes · 2 links/)).toBeDefined();
@@ -270,7 +354,8 @@ describe("the live graph screen", () => {
     );
     const engine = fakeEngine(true);
     engine.graph = VAULT;
-    const fetches = () => engine.calls.filter((call) => call.includes("/graph")).length;
+    const fetches = () =>
+      engine.calls.filter((call) => call.includes("/graph")).length;
     const { events } = show(<GraphScreen />);
     await screen.findByText("2 notes · 2 links");
     engine.graph = "network-error";
@@ -296,7 +381,8 @@ describe("the live graph screen", () => {
     );
     const engine = fakeEngine(true);
     engine.graph = VAULT;
-    const fetches = () => engine.calls.filter((call) => call.includes("/graph")).length;
+    const fetches = () =>
+      engine.calls.filter((call) => call.includes("/graph")).length;
     const { events } = show(<GraphScreen />);
     await screen.findByText("2 notes · 2 links");
     events.connect("reconnecting");
@@ -323,9 +409,15 @@ describe("the live graph screen", () => {
       }),
       event("moss", "read", "Git.md"),
     );
-    expect(renderer.scenes.at(-1)?.rings.map(({ note, agents }) => [note, agents])).toEqual([["Git.md", ["moss"]]]);
+    expect(
+      renderer.scenes.at(-1)?.rings.map(({ note, agents }) => [note, agents]),
+    ).toEqual([["Git.md", ["moss"]]]);
     const agents = screen.getByRole("list", { name: "Agents at work" });
-    expect([...agents.querySelectorAll(".graph-agent-name")].map((name) => name.textContent)).toEqual(["moss"]);
+    expect(
+      [...agents.querySelectorAll(".graph-agent-name")].map(
+        (name) => name.textContent,
+      ),
+    ).toEqual(["moss"]);
   });
 
   test("presence: rings in each agent's state, one per note, a legend counting them, and a walk", async () => {
@@ -339,12 +431,17 @@ describe("the live graph screen", () => {
       event("moss", "read", "Git.md"), // Home → Git: an edge, walked
     );
     const scene = renderer.scenes.at(-1);
-    expect(scene?.rings.map(({ note, state, agents }) => [note, state, agents])).toEqual([
-      ["Git.md", "editing", ["finch", "iris", "moss"]],
-    ]);
-    expect(scene?.walks.map(({ agent, from, to }) => [agent, from, to])).toEqual([["moss", "Home.md", "Git.md"]]);
+    expect(
+      scene?.rings.map(({ note, state, agents }) => [note, state, agents]),
+    ).toEqual([["Git.md", "editing", ["finch", "iris", "moss"]]]);
+    expect(
+      scene?.walks.map(({ agent, from, to }) => [agent, from, to]),
+    ).toEqual([["moss", "Home.md", "Git.md"]]);
     const legend = screen.getByRole("list", { name: "Presence" });
-    const counts = [...legend.querySelectorAll("li")].map((li) => [li.dataset.state, li.dataset.count]);
+    const counts = [...legend.querySelectorAll("li")].map((li) => [
+      li.dataset.state,
+      li.dataset.count,
+    ]);
     expect(counts).toEqual([
       ["reading", "0"],
       ["editing", "1"],
@@ -353,7 +450,9 @@ describe("the live graph screen", () => {
     expect(screen.getByLabelText("1 note").textContent).toBe("1");
 
     events.push(event("finch", "search", null), event("iris", "search", null)); // they leave Git
-    expect(renderer.scenes.at(-1)?.rings.map(({ note, state }) => [note, state])).toEqual([["Git.md", "reading"]]);
+    expect(
+      renderer.scenes.at(-1)?.rings.map(({ note, state }) => [note, state]),
+    ).toEqual([["Git.md", "reading"]]);
   });
 
   test("live updates: a write asks for the graph again once writes pause, merged into the graph on screen", async () => {
@@ -368,14 +467,17 @@ describe("the live graph screen", () => {
     );
     const engine = fakeEngine(true);
     engine.graph = VAULT;
-    const fetches = () => engine.calls.filter((call) => call.includes("/graph")).length;
+    const fetches = () =>
+      engine.calls.filter((call) => call.includes("/graph")).length;
     const { events } = show(<GraphScreen />);
     await screen.findByText("2 notes · 2 links");
     expect(fetches()).toBe(1);
 
     engine.graph = {
       nodes: [
-        ...VAULT.nodes.map((node) => (node.path === "Git.md" ? { ...node, title: "Git, renamed" } : node)),
+        ...VAULT.nodes.map((node) =>
+          node.path === "Git.md" ? { ...node, title: "Git, renamed" } : node,
+        ),
         {
           path: "Linux.md",
           id: "n-linux",
@@ -388,9 +490,15 @@ describe("the live graph screen", () => {
           aliases: [],
         },
       ],
-      edges: [...VAULT.edges, { src: "Git.md", dest: "Linux.md", target: "Linux", links: 1 }],
+      edges: [
+        ...VAULT.edges,
+        { src: "Git.md", dest: "Linux.md", target: "Linux", links: 1 },
+      ],
     };
-    events.push(event("moss", "read", "Git.md"), event("moss", "lease", "Git.md"));
+    events.push(
+      event("moss", "read", "Git.md"),
+      event("moss", "lease", "Git.md"),
+    );
     await act(() => vi.advanceTimersByTimeAsync(3 * REFETCH_DEBOUNCE_MS));
     expect(fetches()).toBe(1); // reading and leasing change nothing
 
@@ -403,7 +511,9 @@ describe("the live graph screen", () => {
     expect(fetches()).toBe(1);
     await act(() => vi.advanceTimersByTimeAsync(REFETCH_DEBOUNCE_MS * 0.5));
     expect(fetches()).toBe(2); // one fetch for the burst
-    expect(await screen.findByText("3 notes · 3 links · laying out…")).toBeDefined();
+    expect(
+      await screen.findByText("3 notes · 3 links · laying out…"),
+    ).toBeDefined();
     expect(renderer.created).toBe(1); // the same drawing, the camera where it was
     const graph = renderer.graph;
     expect(graph?.getNodeAttribute("Git.md", "label")).toBe("Git, renamed");
@@ -422,7 +532,9 @@ describe("the live graph screen", () => {
       layout.runs[0]?.done();
     });
     expect(screen.getByText("3 notes · 3 links")).toBeDefined();
-    const saved = JSON.parse(localStorage.getItem(POSITIONS_KEY) ?? "{}") as Record<string, unknown>;
+    const saved = JSON.parse(
+      localStorage.getItem(POSITIONS_KEY) ?? "{}",
+    ) as Record<string, unknown>;
     expect(Object.keys(saved)).toContain("n-linux");
     await act(() => vi.advanceTimersByTimeAsync(REFETCH_DEBOUNCE_MS));
     expect(fetches()).toBe(3);
@@ -462,7 +574,8 @@ describe("the live graph screen", () => {
     );
     const engine = fakeEngine(true);
     engine.graph = VAULT;
-    const fetches = () => engine.calls.filter((call) => call.includes("/graph")).length;
+    const fetches = () =>
+      engine.calls.filter((call) => call.includes("/graph")).length;
     const { events } = show(<GraphScreen />);
     await screen.findByText("2 notes · 2 links");
     let release: () => void = () => undefined;
@@ -480,7 +593,8 @@ describe("the live graph screen", () => {
       release();
     });
     // the answer comes through the response body's own async read: step until it has, within a bound
-    for (let step = 0; step < 50 && fetches() < 3; step += 1) await act(() => vi.advanceTimersByTimeAsync(100));
+    for (let step = 0; step < 50 && fetches() < 3; step += 1)
+      await act(() => vi.advanceTimersByTimeAsync(100));
     expect(fetches()).toBe(3); // then the later change is fetched
   });
 
@@ -505,8 +619,14 @@ describe("the live graph screen", () => {
       name: "Agents and the picked note",
     });
     expect(within(panel).getByRole("heading", { name: "Git" })).toBeDefined();
-    const renamed = (from: string, to: string, graph: VaultGraph): VaultGraph => ({
-      nodes: graph.nodes.map((node) => (node.path === from ? { ...node, path: to } : node)),
+    const renamed = (
+      from: string,
+      to: string,
+      graph: VaultGraph,
+    ): VaultGraph => ({
+      nodes: graph.nodes.map((node) =>
+        node.path === from ? { ...node, path: to } : node,
+      ),
       edges: graph.edges.map((edge) => ({
         ...edge,
         src: edge.src === from ? to : edge.src,
@@ -515,14 +635,20 @@ describe("the live graph screen", () => {
     });
     // Git keeps its id: found by it
     engine.graph = renamed("Git.md", "Tools/Git.md", VAULT);
-    events.push(event("moss", "rename", "Tools/Git.md", { renamed_from: "Git.md" }));
+    events.push(
+      event("moss", "rename", "Tools/Git.md", { renamed_from: "Git.md" }),
+    );
     await act(() => vi.advanceTimersByTimeAsync(2 * REFETCH_DEBOUNCE_MS));
-    expect(await within(panel).findByRole("heading", { name: "Git" })).toBeDefined();
+    expect(
+      await within(panel).findByRole("heading", { name: "Git" }),
+    ).toBeDefined();
     expect(renderer.selected).toBe("Tools/Git.md");
     // Home has no id here: followed through the rename event
     const idless: VaultGraph = {
       ...engine.graph,
-      nodes: engine.graph.nodes.map((node) => (node.path === "Home.md" ? { ...node, id: null } : node)),
+      nodes: engine.graph.nodes.map((node) =>
+        node.path === "Home.md" ? { ...node, id: null } : node,
+      ),
     };
     engine.graph = idless;
     events.push(event("moss", "append", "Home.md"));
@@ -538,7 +664,9 @@ describe("the live graph screen", () => {
       renderer.handlers?.onSelect("Home.md");
     });
     engine.graph = renamed("Home.md", "Start.md", idless);
-    events.push(event("moss", "rename", "Start.md", { renamed_from: "Home.md" }));
+    events.push(
+      event("moss", "rename", "Start.md", { renamed_from: "Home.md" }),
+    );
     await act(() => vi.advanceTimersByTimeAsync(2 * REFETCH_DEBOUNCE_MS));
     await waitFor(() => {
       expect(renderer.selected).toBe("Start.md");
@@ -624,7 +752,9 @@ describe("the live graph screen", () => {
     ]); // newest first
 
     // an agent's note picks it: the panel shows who holds it and who waits
-    await userEvent.click(within(agents).getAllByRole("button", { name: "Git" })[0] as HTMLElement);
+    await userEvent.click(
+      within(agents).getAllByRole("button", { name: "Git" })[0] as HTMLElement,
+    );
     expect(renderer.selected).toBe("Git.md");
     expect(screen.getByRole("heading", { name: "Git" })).toBeDefined();
     const lines = await screen.findByRole("list", { name: "Lease and queue" });
@@ -680,12 +810,20 @@ describe("the live graph screen", () => {
     const picker = within(panel).getByRole("button", { name: "Git" });
     picker.focus();
     await userEvent.keyboard("{Enter}");
-    expect(document.activeElement).toBe(within(panel).getByRole("heading", { name: "Git" }));
+    expect(document.activeElement).toBe(
+      within(panel).getByRole("heading", { name: "Git" }),
+    );
     await userEvent.keyboard("{Escape}");
-    expect(document.activeElement).toBe(within(panel).getByRole("button", { name: "Git" })); // where the reader was
+    expect(document.activeElement).toBe(
+      within(panel).getByRole("button", { name: "Git" }),
+    ); // where the reader was
     await userEvent.keyboard("{Enter}");
-    await userEvent.click(within(panel).getByRole("button", { name: "Back to the agents" }));
-    expect(document.activeElement).toBe(within(panel).getByRole("button", { name: "Git" }));
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Back to the agents" }),
+    );
+    expect(document.activeElement).toBe(
+      within(panel).getByRole("button", { name: "Git" }),
+    );
     // a pick made on the graph while focus is elsewhere leaves focus there
     const display = screen.getByRole("button", { name: /Display/ });
     display.focus();
@@ -713,8 +851,15 @@ describe("the live graph screen", () => {
     };
     const { events } = show(<GraphScreen />);
     await screen.findByText(/2 notes/);
-    events.push(event("moss", "read", "Git.md"), event("iris", "read", "Home.md"));
-    expect(screen.getByRole("list", { name: "Agents at work" }).querySelectorAll("li")).toHaveLength(2);
+    events.push(
+      event("moss", "read", "Git.md"),
+      event("iris", "read", "Home.md"),
+    );
+    expect(
+      screen
+        .getByRole("list", { name: "Agents at work" })
+        .querySelectorAll("li"),
+    ).toHaveLength(2);
 
     // picked: the agents list gives way to the note alone
     act(() => {
@@ -724,21 +869,33 @@ describe("the live graph screen", () => {
       name: "Agents and the picked note",
     });
     expect(panel.dataset.focus).toBe("note");
-    expect(within(panel).queryByRole("list", { name: "Agents at work" })).toBeNull();
+    expect(
+      within(panel).queryByRole("list", { name: "Agents at work" }),
+    ).toBeNull();
     expect(within(panel).getByRole("heading", { name: "Git" })).toBeDefined();
     const onIt = within(panel).getByRole("list", { name: "Agents on it" }); // moss, not iris (she is on Home)
-    expect([...onIt.querySelectorAll(".graph-agent-name")].map((n) => n.textContent)).toEqual(["moss"]);
+    expect(
+      [...onIt.querySelectorAll(".graph-agent-name")].map((n) => n.textContent),
+    ).toEqual(["moss"]);
     expect(onIt.textContent).toContain("Reading");
-    expect(await within(panel).findByText("How we use git, and what bit us.")).toBeDefined();
-    expect(within(panel).getByRole("list", { name: "Links out" }).textContent).toBe("Someday");
-    expect(within(panel).getByRole("list", { name: "Links in" }).textContent).toBe("Home");
+    expect(
+      await within(panel).findByText("How we use git, and what bit us."),
+    ).toBeDefined();
+    expect(
+      within(panel).getByRole("list", { name: "Links out" }).textContent,
+    ).toBe("Someday");
+    expect(
+      within(panel).getByRole("list", { name: "Links in" }).textContent,
+    ).toBe("Home");
 
     // a link picks the note at its other end, and the camera goes there
     await userEvent.click(within(panel).getByRole("button", { name: "Home" }));
     expect(renderer.selected).toBe("Home.md");
     expect(renderer.centred).toEqual(["Home.md"]);
     expect(within(panel).getByRole("heading", { name: "Home" })).toBeDefined();
-    expect(within(panel).getByRole("list", { name: "Links out" }).textContent).toBe("Git");
+    expect(
+      within(panel).getByRole("list", { name: "Links out" }).textContent,
+    ).toBe("Git");
     expect(within(panel).queryByRole("list", { name: "Links in" })).toBeNull(); // nothing links to Home
 
     // Escape in the panel clears the pick, and so does the back button
@@ -746,13 +903,19 @@ describe("the live graph screen", () => {
     await userEvent.keyboard("{Escape}");
     expect(renderer.selected).toBeNull();
     expect(panel.dataset.focus).toBe("agents");
-    expect(within(panel).getByRole("list", { name: "Agents at work" })).toBeDefined();
+    expect(
+      within(panel).getByRole("list", { name: "Agents at work" }),
+    ).toBeDefined();
     act(() => {
       renderer.handlers?.onSelect("Git.md");
     });
-    await userEvent.click(within(panel).getByRole("button", { name: "Back to the agents" }));
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Back to the agents" }),
+    );
     expect(renderer.selected).toBeNull();
-    expect(within(panel).getByText(/Pick a note in the graph to focus on it/)).toBeDefined();
+    expect(
+      within(panel).getByText(/Pick a note in the graph to focus on it/),
+    ).toBeDefined();
   });
 
   test("the list view: the active notes, strongest state first; picking one shows it in the panel", async () => {
@@ -761,18 +924,32 @@ describe("the live graph screen", () => {
     await screen.findByText(/2 notes/);
     await userEvent.click(screen.getByRole("button", { name: "Active notes" }));
     expect(screen.getByText("No agent is on a note right now.")).toBeDefined();
-    events.push(event("moss", "read", "Home.md"), event("finch", "lease", "Git.md", { scope: "Git.md" }));
+    events.push(
+      event("moss", "read", "Home.md"),
+      event("finch", "lease", "Git.md", { scope: "Git.md" }),
+    );
     const list = screen.getByRole("list", { name: "Active notes" });
-    expect([...list.querySelectorAll("li")].map((li) => [li.dataset.state, li.textContent])).toEqual([
+    expect(
+      [...list.querySelectorAll("li")].map((li) => [
+        li.dataset.state,
+        li.textContent,
+      ]),
+    ).toEqual([
       ["editing", "GitEditingfinch"],
       ["reading", "HomeReadingmoss"],
     ]);
-    expect(document.querySelector(".graph-stage")?.hasAttribute("hidden")).toBe(true); // kept, not torn down
+    expect(document.querySelector(".graph-stage")?.hasAttribute("hidden")).toBe(
+      true,
+    ); // kept, not torn down
     await userEvent.click(within(list).getByRole("button", { name: /Home/ }));
     expect(renderer.selected).toBe("Home.md");
     expect(renderer.centred).toEqual([]); // the graph is hidden: it centres once it shows
     expect(screen.getByRole("heading", { name: "Home" })).toBeDefined();
-    expect(within(list).getByRole("button", { name: /Home/ }).getAttribute("aria-pressed")).toBe("true");
+    expect(
+      within(list)
+        .getByRole("button", { name: /Home/ })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
     await userEvent.click(screen.getByRole("button", { name: "Graph" }));
     expect(screen.queryByRole("list", { name: "Active notes" })).toBeNull();
     expect(renderer.centred).toEqual(["Home.md"]);
@@ -786,7 +963,9 @@ describe("the live graph screen", () => {
     engine.graph = {
       ...VAULT,
       nodes: VAULT.nodes.map((node) =>
-        node.path === "Git.md" ? { ...node, type: "knowledge", tags: ["git"], updated: "2020-01-01" } : node,
+        node.path === "Git.md"
+          ? { ...node, type: "knowledge", tags: ["git"], updated: "2020-01-01" }
+          : node,
       ),
     };
     const { events } = show(<GraphScreen />);
@@ -803,20 +982,35 @@ describe("the live graph screen", () => {
     const legend = screen.getByRole("list", { name: "Presence" });
     expect(attrs("Git.md").stale).toBe(true);
     expect(attrs("Home.md").stale).toBe(false); // no date: not judged
-    expect(legend.querySelector<HTMLElement>("[data-state=stale]")?.dataset.count).toBe("1");
+    expect(
+      legend.querySelector<HTMLElement>("[data-state=stale]")?.dataset.count,
+    ).toBe("1");
 
     // filters: knowledge only; Git's unresolved link stays with it, Home and its link go
     await userEvent.click(screen.getByRole("button", { name: "Display" }));
     const panel = screen.getByRole("region", { name: "Display" });
-    await userEvent.click(within(panel).getByRole("button", { name: "knowledge" }));
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "knowledge" }),
+    );
     expect(screen.getByText(/1 of 2 notes shown/)).toBeDefined();
-    expect([attrs("Home.md").hidden, attrs("Git.md").hidden, attrs("?Someday").hidden]).toEqual([true, false, false]);
-    await userEvent.click(within(panel).getByRole("button", { name: "knowledge" }));
+    expect([
+      attrs("Home.md").hidden,
+      attrs("Git.md").hidden,
+      attrs("?Someday").hidden,
+    ]).toEqual([true, false, false]);
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "knowledge" }),
+    );
     expect(attrs("Home.md").hidden).toBe(false);
 
     // a color group, named in the legend
-    await userEvent.click(within(panel).getByRole("button", { name: "Add group" }));
-    await userEvent.type(within(panel).getByRole("textbox", { name: "Group 1 query" }), "tag:git");
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Add group" }),
+    );
+    await userEvent.type(
+      within(panel).getByRole("textbox", { name: "Group 1 query" }),
+      "tag:git",
+    );
     expect([attrs("Git.md").group, attrs("Home.md").group]).toEqual([0, null]);
     expect(legend.querySelector("[data-group]")?.textContent).toBe("tag:git");
 
@@ -833,17 +1027,27 @@ describe("the live graph screen", () => {
     expect(screen.getByText(/around Git/)).toBeDefined();
     expect(renderer.centred).toEqual(["Git.md"]); // the camera goes to the local graph's centre
     expect(attrs("Home.md").hidden).toBe(false); // Home links to Git: one hop in
-    await userEvent.click(within(panel).getByRole("checkbox", { name: "Links in" }));
+    await userEvent.click(
+      within(panel).getByRole("checkbox", { name: "Links in" }),
+    );
     expect(attrs("Home.md").hidden).toBe(true);
     expect(attrs("?Someday").hidden).toBe(false);
     // an agent on a hidden note: no ring drawn, so the legend doesn't count it; the agents list still names it
     act(() => {
       events.push(event("moss", "read", "Home.md"));
     });
-    expect(legend.querySelector<HTMLElement>("[data-state=reading]")?.dataset.count).toBe("0");
-    expect(screen.getByText(/1 of 2 notes shown · 1 of 2 links · around Git/)).toBeDefined();
-    await userEvent.click(screen.getByRole("button", { name: "Back to the agents" })); // unpick: local mode waits
-    expect(screen.getByRole("list", { name: "Agents at work" }).textContent).toContain("moss");
+    expect(
+      legend.querySelector<HTMLElement>("[data-state=reading]")?.dataset.count,
+    ).toBe("0");
+    expect(
+      screen.getByText(/1 of 2 notes shown · 1 of 2 links · around Git/),
+    ).toBeDefined();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Back to the agents" }),
+    ); // unpick: local mode waits
+    expect(
+      screen.getByRole("list", { name: "Agents at work" }).textContent,
+    ).toContain("moss");
     expect(screen.getByText(/2 notes · 2 links/)).toBeDefined();
 
     // kept for the next visit; Reset gives the plain graph back
@@ -854,8 +1058,15 @@ describe("the live graph screen", () => {
     expect(kept.groups).toEqual([{ query: "tag:git", color: 0 }]);
     expect(kept.local.on).toBe(true);
     await userEvent.click(within(panel).getByRole("button", { name: "Reset" }));
-    expect([attrs("Home.md").hidden, attrs("Git.md").group]).toEqual([false, null]);
-    expect(within(panel).getByRole("button", { name: "Reset" }).hasAttribute("disabled")).toBe(true);
+    expect([attrs("Home.md").hidden, attrs("Git.md").group]).toEqual([
+      false,
+      null,
+    ]);
+    expect(
+      within(panel)
+        .getByRole("button", { name: "Reset" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
   });
 
   test("fullscreen fills the window where the browser has no fullscreen, until Escape", async () => {
@@ -865,7 +1076,11 @@ describe("the live graph screen", () => {
     await userEvent.click(button);
     const region = screen.getByRole("region", { name: "Live graph" });
     expect(region.classList.contains("graph-full")).toBe(true);
-    expect(screen.getByRole("button", { name: "Leave fullscreen" }).getAttribute("aria-pressed")).toBe("true");
+    expect(
+      screen
+        .getByRole("button", { name: "Leave fullscreen" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
     await userEvent.keyboard("{Escape}");
     expect(region.classList.contains("graph-full")).toBe(false);
   });
@@ -878,9 +1093,19 @@ describe("audit L8: the Display panel's local mode", () => {
       ...DEFAULT_VIEW,
       local: { ...DEFAULT_VIEW.local, on: true, incoming: false },
     };
-    const { rerender } = render(<GraphDisplay id="d" view={outOnly} facets={facets} picked="Git" onChange={vi.fn()} />);
-    const out = () => screen.getByRole<HTMLInputElement>("checkbox", { name: "Links out" });
-    const into = () => screen.getByRole<HTMLInputElement>("checkbox", { name: "Links in" });
+    const { rerender } = render(
+      <GraphDisplay
+        id="d"
+        view={outOnly}
+        facets={facets}
+        picked="Git"
+        onChange={vi.fn()}
+      />,
+    );
+    const out = () =>
+      screen.getByRole<HTMLInputElement>("checkbox", { name: "Links out" });
+    const into = () =>
+      screen.getByRole<HTMLInputElement>("checkbox", { name: "Links in" });
     expect([out().disabled, into().disabled]).toEqual([true, false]);
     rerender(
       <GraphDisplay

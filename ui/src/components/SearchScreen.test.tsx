@@ -11,7 +11,10 @@ import { media } from "../test/setup.ts";
 import { show } from "../test/stream.tsx";
 import { ErrorSpan, SearchScreen } from "./SearchScreen.tsx";
 
-const note = (path: string, fields: { status?: string; type?: string; tags?: string[] } = {}) => ({
+const note = (
+  path: string,
+  fields: { status?: string; type?: string; tags?: string[] } = {},
+) => ({
   path,
   id: null,
   title: path.replace(/^.*\//, "").replace(/\.md$/, ""),
@@ -27,7 +30,11 @@ const VAULT: VaultGraph = {
   nodes: [
     note("Projects/billing-api.md", { type: "project", status: "active" }),
     note("Projects/weather-app/Notes.md"),
-    note("20-Reference/Patterns/Idempotent webhook processing.md", { type: "pattern", status: "active", tags: ["webhooks"] }),
+    note("20-Reference/Patterns/Idempotent webhook processing.md", {
+      type: "pattern",
+      status: "active",
+      tags: ["webhooks"],
+    }),
     note("30-Incidents/Old.md", { status: "superseded" }),
   ],
   edges: [],
@@ -58,12 +65,30 @@ function vault() {
     ...renderedNote(
       WEBHOOK_PATH,
       "# Idempotent webhook processing\n\n## Idempotency\n- Record the delivery ID before applying side effects. ^d1\n- See [[Delivery IDs]] and [[Nowhere yet]]. ![[flow.png]]\n",
-      { "Delivery IDs": "20-Reference/Delivery IDs.md", "Nowhere yet": null, "flow.png": "Attachments/flow.png" },
+      {
+        "Delivery IDs": "20-Reference/Delivery IDs.md",
+        "Nowhere yet": null,
+        "flow.png": "Attachments/flow.png",
+      },
     ),
-    properties: { type: "pattern", repo: "billing-api", summary: "Record the delivery ID before applying side effects." },
+    properties: {
+      type: "pattern",
+      repo: "billing-api",
+      summary: "Record the delivery ID before applying side effects.",
+    },
   };
   engine.backlinks[WEBHOOK_PATH] = {
-    linked: [{ note: "30-Incidents/Old.md", line: 4, kind: "wiki", embed: false, heading: null, block: null, text: "- Fixed by [[Idempotent webhook processing]]." }],
+    linked: [
+      {
+        note: "30-Incidents/Old.md",
+        line: 4,
+        kind: "wiki",
+        embed: false,
+        heading: null,
+        block: null,
+        text: "- Fixed by [[Idempotent webhook processing]].",
+      },
+    ],
     unlinked: [],
   };
   const asked: URLSearchParams[] = [];
@@ -71,7 +96,15 @@ function vault() {
     asked.push(params);
     const q = params.get("q") ?? "";
     if (q.includes("(")) {
-      return { status: 400, body: { error: "usage", message: "Missing ')'.", position: q.indexOf("(") + 1, length: 1 } };
+      return {
+        status: 400,
+        body: {
+          error: "usage",
+          message: "Missing ')'.",
+          position: q.indexOf("(") + 1,
+          length: 1,
+        },
+      };
     }
     const printed = `1. ${WEBHOOK_PATH.replace(/\.md$/, "")} › Idempotency  (score 12.3, ~14 tok, line 9)\n   - Record the delivery ID before applying side effects.\n-- 1 results, ~14 tokens`;
     return { status: 200, body: { results: [WEBHOOK], tokens: 14, printed } };
@@ -91,25 +124,37 @@ describe("the search screen", () => {
     const { asked } = vault();
     const user = userEvent.setup();
     show(<SearchScreen />);
-    expect(screen.getByRole("status").textContent).toMatch(/Search the vault as an agent does/);
+    expect(screen.getByRole("status").textContent).toMatch(
+      /Search the vault as an agent does/,
+    );
     await user.type(box(), "ErrDuplicateEvent");
 
     const results = await screen.findByRole("list");
     expect(asked).toHaveLength(1); // one search for the whole word, not one per letter
     const params = asked[0];
     expect(params?.get("q")).toBe("ErrDuplicateEvent");
-    expect([params?.get("unit"), params?.get("why"), params?.get("printed")]).toEqual(["bullet", "1", "1"]);
+    expect([
+      params?.get("unit"),
+      params?.get("why"),
+      params?.get("printed"),
+    ]).toEqual(["bullet", "1", "1"]);
 
-    expect(screen.getByRole("status").textContent).toBe("1 result · ~14 tokens");
+    expect(screen.getByRole("status").textContent).toBe(
+      "1 result · ~14 tokens",
+    );
     const row = within(results).getByRole("button");
-    expect(row.textContent).toContain("Idempotent webhook processing › Idempotency");
+    expect(row.textContent).toContain(
+      "Idempotent webhook processing › Idempotency",
+    );
     expect(row.textContent).toContain("Exact alias matchErrDuplicateEvent+1"); // the strongest reason first
     expect(row.textContent).toContain("Record the delivery ID");
     expect(row.textContent).toContain("20-Reference / Patterns");
     expect(row.textContent).toContain("score 12.3");
     expect(row.textContent).toContain("~14 tokens");
     // every reason, for a screen reader and a tooltip
-    expect(row.textContent).toContain("Exact alias match: ErrDuplicateEvent; Text match: delivery");
+    expect(row.textContent).toContain(
+      "Exact alias match: ErrDuplicateEvent; Text match: delivery",
+    );
     expect(row.getAttribute("aria-pressed")).toBe("true"); // the first result is picked
     expect(location.search).toBe("?q=ErrDuplicateEvent"); // a reload runs it again
   });
@@ -121,7 +166,11 @@ describe("the search screen", () => {
     await user.type(box(), "webhook");
     const repo = await screen.findByRole("combobox", { name: "Repo" });
     await waitFor(() => {
-      expect(within(repo).getAllByRole("option").map((o) => o.textContent)).toEqual(["Any", "billing-api", "weather-app"]);
+      expect(
+        within(repo)
+          .getAllByRole("option")
+          .map((o) => o.textContent),
+      ).toEqual(["Any", "billing-api", "weather-app"]);
     });
     await user.selectOptions(repo, "billing-api");
     expect(box()).toHaveProperty("value", "webhook repo:billing-api");
@@ -130,23 +179,44 @@ describe("the search screen", () => {
     });
 
     const status = screen.getByRole("combobox", { name: "Status" });
-    expect(within(status).getAllByRole("option").map((o) => o.textContent)).toEqual(["Active", "active", "superseded"]);
+    expect(
+      within(status)
+        .getAllByRole("option")
+        .map((o) => o.textContent),
+    ).toEqual(["Active", "active", "superseded"]);
     await user.selectOptions(status, "superseded");
-    expect(box()).toHaveProperty("value", "webhook repo:billing-api status:superseded");
+    expect(box()).toHaveProperty(
+      "value",
+      "webhook repo:billing-api status:superseded",
+    );
 
     // a term typed by hand sets its menu; "Any" takes the term out
     await user.clear(box());
     await user.type(box(), "webhook repo:elsewhere");
-    expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Repo" }).value).toBe("elsewhere");
-    await user.selectOptions(screen.getByRole("combobox", { name: "Repo" }), "Any");
+    expect(
+      screen.getByRole<HTMLSelectElement>("combobox", { name: "Repo" }).value,
+    ).toBe("elsewhere");
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "Repo" }),
+      "Any",
+    );
     expect(box()).toHaveProperty("value", "webhook");
 
     // more filters: type, tag and folder
     expect(screen.queryByRole("combobox", { name: "Type" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "More filters" }));
-    await user.selectOptions(screen.getByRole("combobox", { name: "Tag" }), "webhooks");
-    await user.selectOptions(screen.getByRole("combobox", { name: "Folder" }), "20-Reference/Patterns");
-    expect(box()).toHaveProperty("value", "webhook tag:webhooks path:20-Reference/Patterns");
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "Tag" }),
+      "webhooks",
+    );
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "Folder" }),
+      "20-Reference/Patterns",
+    );
+    expect(box()).toHaveProperty(
+      "value",
+      "webhook tag:webhooks path:20-Reference/Patterns",
+    );
   });
 
   test("a query error says what to fix and marks where it is", async () => {
@@ -155,10 +225,14 @@ describe("the search screen", () => {
     show(<SearchScreen />);
     await user.type(box(), "wal (busy");
     const alert = await screen.findByRole("alert");
-    expect(alert.querySelector(".search-error-message")?.textContent).toBe("Missing ')'.");
+    expect(alert.querySelector(".search-error-message")?.textContent).toBe(
+      "Missing ')'.",
+    );
     expect(alert.querySelector("mark")?.textContent).toBe("(");
     expect(box().getAttribute("aria-invalid")).toBe("true");
-    expect(screen.getByRole("status").textContent).toBe("No results: the query needs fixing.");
+    expect(screen.getByRole("status").textContent).toBe(
+      "No results: the query needs fixing.",
+    );
 
     await user.type(box(), ")");
     await waitFor(() => {
@@ -208,37 +282,68 @@ describe("the search screen", () => {
     const user = userEvent.setup();
     show(<SearchScreen />);
     await user.type(box(), "ErrDuplicateEvent");
-    const preview = await screen.findByRole("complementary", { name: "Preview" });
-    const tabs = await within(preview).findByRole("tablist", { name: "Preview" });
-    expect(within(tabs).getAllByRole("tab").map((t) => [t.textContent, t.getAttribute("aria-selected")])).toEqual([
+    const preview = await screen.findByRole("complementary", {
+      name: "Preview",
+    });
+    const tabs = await within(preview).findByRole("tablist", {
+      name: "Preview",
+    });
+    expect(
+      within(tabs)
+        .getAllByRole("tab")
+        .map((t) => [t.textContent, t.getAttribute("aria-selected")]),
+    ).toEqual([
       ["Summary", "true"],
       ["Links", "false"],
       ["Full note", "false"],
     ]);
     const panel = within(preview).getByRole("tabpanel");
-    await within(panel).findByText("Record the delivery ID before applying side effects.", { selector: ".preview-summary" });
-    expect(within(panel).getByRole("heading", { level: 2 }).textContent).toBe("Idempotent webhook processing");
+    await within(panel).findByText(
+      "Record the delivery ID before applying side effects.",
+      { selector: ".preview-summary" },
+    );
+    expect(within(panel).getByRole("heading", { level: 2 }).textContent).toBe(
+      "Idempotent webhook processing",
+    );
     expect(panel.textContent).toContain("billing-api"); // its properties
-    expect(panel.querySelector(".preview-hit")?.textContent).toContain("This bullet · line 9");
+    expect(panel.querySelector(".preview-hit")?.textContent).toContain(
+      "This bullet · line 9",
+    );
 
     // the arrow keys move between the tabs
     within(tabs).getByRole("tab", { name: "Summary" }).focus();
     await user.keyboard("{ArrowRight}");
     expect(document.activeElement?.textContent).toBe("Links");
     const links = within(preview).getByRole("tabpanel");
-    expect(within(links).getByRole("link", { name: "Delivery IDs" }).getAttribute("href")).toBe("/app/notes/20-Reference/Delivery%20IDs.md");
-    expect(within(links).getByText("Nowhere yet").getAttribute("title")).toBe("No note has this name yet");
+    expect(
+      within(links)
+        .getByRole("link", { name: "Delivery IDs" })
+        .getAttribute("href"),
+    ).toBe("/app/notes/20-Reference/Delivery%20IDs.md");
+    expect(within(links).getByText("Nowhere yet").getAttribute("title")).toBe(
+      "No note has this name yet",
+    );
     expect(within(links).queryByText("flow.png")).toBeNull(); // audit 3f L9: an embedded image isn't a note link
-    expect(links.querySelector(".preview-link-list")?.querySelectorAll("li")).toHaveLength(2); // the links from it
-    expect(await within(links).findByRole("link", { name: "Old" })).toBeDefined(); // what links here
+    expect(
+      links.querySelector(".preview-link-list")?.querySelectorAll("li"),
+    ).toHaveLength(2); // the links from it
+    expect(
+      await within(links).findByRole("link", { name: "Old" }),
+    ).toBeDefined(); // what links here
 
     await user.click(within(tabs).getByRole("tab", { name: "Full note" }));
     await waitFor(() => {
-      expect(preview.querySelector('[data-block="d1"]')?.classList.contains("search-hit")).toBe(true);
+      expect(
+        preview
+          .querySelector('[data-block="d1"]')
+          ?.classList.contains("search-hit"),
+      ).toBe(true);
     });
 
     // Open note: the Notes screen, at the result's block
-    await user.click(within(preview).getByRole("button", { name: "Open note" }));
+    await user.click(
+      within(preview).getByRole("button", { name: "Open note" }),
+    );
     expect(currentNote()).toBe(WEBHOOK_PATH);
     expect(location.pathname + location.hash).toBe(
       "/app/notes/20-Reference/Patterns/Idempotent%20webhook%20processing.md#%5Ed1",
@@ -251,7 +356,10 @@ describe("the search screen", () => {
     show(<SearchScreen />);
     await user.type(box(), "webhook");
     await screen.findByRole("list");
-    await user.selectOptions(screen.getByRole("combobox", { name: "Unit" }), "Sections");
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "Unit" }),
+      "Sections",
+    );
     const budget = screen.getByRole("textbox", { name: /Budget/ });
     await user.type(budget, "x");
     expect(budget.getAttribute("aria-invalid")).toBe("true"); // not a number: no budget is sent
@@ -260,7 +368,11 @@ describe("the search screen", () => {
     await user.click(screen.getByRole("checkbox", { name: "Superseded too" }));
     await waitFor(() => {
       const last = asked.at(-1);
-      expect([last?.get("unit"), last?.get("budget"), last?.get("all")]).toEqual(["section", "120", "1"]);
+      expect([
+        last?.get("unit"),
+        last?.get("budget"),
+        last?.get("all"),
+      ]).toEqual(["section", "120", "1"]);
     });
     expect(location.search).toBe("?q=webhook&unit=section&budget=120&all=1");
 
@@ -279,8 +391,12 @@ describe("the search screen", () => {
     show(<SearchScreen />);
     await user.type(box(), "webhook");
     await screen.findByRole("list");
-    await user.click(screen.getByRole("button", { name: "What an agent would get" }));
-    const text = screen.getByLabelText("What an agent would get", { selector: "pre" });
+    await user.click(
+      screen.getByRole("button", { name: "What an agent would get" }),
+    );
+    const text = screen.getByLabelText("What an agent would get", {
+      selector: "pre",
+    });
     expect(text.textContent).toBe(
       "1. 20-Reference/Patterns/Idempotent webhook processing › Idempotency  (score 12.3, ~14 tok, line 9)\n   - Record the delivery ID before applying side effects.\n-- 1 results, ~14 tokens",
     );
@@ -288,7 +404,9 @@ describe("the search screen", () => {
     await user.click(screen.getByRole("button", { name: "Copy the answer" }));
     expect(await navigator.clipboard.readText()).toBe(text.textContent);
     expect(screen.getByRole("button", { name: "Copied" })).toBeDefined();
-    expect(screen.getByText("Copied the answer.").getAttribute("role")).toBe("status"); // audit 3f L11: announced
+    expect(screen.getByText("Copied the answer.").getAttribute("role")).toBe(
+      "status",
+    ); // audit 3f L11: announced
   });
 
   test("audit 3f L11: a copy the browser refuses is said, not silent", async () => {
@@ -297,16 +415,27 @@ describe("the search screen", () => {
     show(<SearchScreen />);
     await user.type(box(), "webhook");
     await screen.findByRole("list");
-    await user.click(screen.getByRole("button", { name: "What an agent would get" }));
-    vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("denied"));
+    await user.click(
+      screen.getByRole("button", { name: "What an agent would get" }),
+    );
+    vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(
+      new Error("denied"),
+    );
     await user.click(screen.getByRole("button", { name: "Copy the answer" }));
-    expect(await screen.findByText("Couldn't copy: the browser refused.")).toBeDefined();
-    expect(screen.getByRole("button", { name: "Copy the answer" })).toBeDefined();
+    expect(
+      await screen.findByText("Couldn't copy: the browser refused."),
+    ).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: "Copy the answer" }),
+    ).toBeDefined();
   });
 
   test("audit 3f L11: only a query the engine refused is marked invalid, not an engine that failed", async () => {
     const { engine } = vault();
-    engine.search = () => ({ status: 500, body: { error: "internal", message: "Something broke." } });
+    engine.search = () => ({
+      status: 500,
+      body: { error: "internal", message: "Something broke." },
+    });
     const user = userEvent.setup();
     show(<SearchScreen />);
     await user.type(box(), "webhook");
@@ -333,7 +462,9 @@ describe("the search screen", () => {
 describe("audit 3f L4: the error underline", () => {
   test("counts characters as the engine does, so an emoji before the error is one", () => {
     const marked = (query: string, position: number, length: number) =>
-      show(<ErrorSpan query={query} span={{ position, length }} />).container.querySelector("mark")?.textContent;
+      show(
+        <ErrorSpan query={query} span={{ position, length }} />,
+      ).container.querySelector("mark")?.textContent;
     expect(marked("🙂 (", 3, 1)).toBe("("); // the engine's position 3: the parenthesis, not the space before it
     expect(marked("🙂🙂 [status", 4, 7)).toBe("[status");
     expect(marked("a OR", 3, 2)).toBe("OR");

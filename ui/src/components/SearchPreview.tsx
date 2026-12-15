@@ -3,7 +3,14 @@
 // the note as the reading view renders it, scrolled to the result. Open note opens it in the Notes screen at the
 // result: its block by its ID, else its section. The note is read again when an agent changes it.
 import { ArrowLeft, ExternalLink } from "lucide-react";
-import { type KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  type KeyboardEvent,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { api, type NoteRendered, type SearchResult } from "../api.ts";
 import { useNoteAnswer } from "../answer.ts";
 import { useEvents } from "../live.ts";
@@ -32,18 +39,32 @@ export function resultAnchor(result: Located): string | null {
   return result.section === "" ? null : result.section;
 }
 
-export function SearchPreview({ result, onBack }: { result: Located; onBack: (() => void) | null }) {
+export function SearchPreview({
+  result,
+  onBack,
+}: {
+  result: Located;
+  onBack: (() => void) | null;
+}) {
   const ids = useId();
   const [tab, setTab] = useState<PreviewTab>("summary");
   const { events } = useEvents();
-  const versions = useMemo(() => noteVersions(events, result.note), [events, result.note]);
-  const note = useNoteAnswer<NoteRendered>(result.note, versions.changed, api.note);
+  const versions = useMemo(
+    () => noteVersions(events, result.note),
+    [events, result.note],
+  );
+  const note = useNoteAnswer<NoteRendered>(
+    result.note,
+    versions.changed,
+    api.note,
+  );
   const tabs = useRef<(HTMLButtonElement | null)[]>([]);
 
   // arrows move between the tabs, as a tab list does
   const key = (event: KeyboardEvent) => {
     const at = TABS.findIndex((t) => t.id === tab);
-    const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+    const step =
+      event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
     if (step === 0) return;
     event.preventDefault();
     const next = TABS[(at + step + TABS.length) % TABS.length];
@@ -59,7 +80,12 @@ export function SearchPreview({ result, onBack }: { result: Located; onBack: (()
           <ArrowLeft size={16} aria-hidden /> Results
         </button>
       )}
-      <div className="preview-tabs" role="tablist" aria-label="Preview" onKeyDown={key}>
+      <div
+        className="preview-tabs"
+        role="tablist"
+        aria-label="Preview"
+        onKeyDown={key}
+      >
         {TABS.map((t, i) => (
           <button
             key={t.id}
@@ -81,18 +107,35 @@ export function SearchPreview({ result, onBack }: { result: Located; onBack: (()
           </button>
         ))}
       </div>
-      <div className="preview-panel" role="tabpanel" id={`${ids}-panel`} aria-labelledby={`${ids}-${tab}`}>
+      <div
+        className="preview-panel"
+        role="tabpanel"
+        id={`${ids}-panel`}
+        aria-labelledby={`${ids}-${tab}`}
+      >
         <h2 className="preview-title">{titleOfPath(result.note)}</h2>
-        <p className="preview-where">{[...foldersOf(result.note).slice(-1), result.section].filter(Boolean).join(" › ")}</p>
+        <p className="preview-where">
+          {[...foldersOf(result.note).slice(-1), result.section]
+            .filter(Boolean)
+            .join(" › ")}
+        </p>
         {note === null && <p className="screen-note">Reading the note…</p>}
         {note?.state === "failed" && (
           <p className="screen-note" role="alert">
-            {note.status === 404 ? "This note isn't in the vault any more." : `The note didn't load: ${note.message}`}
+            {note.status === 404
+              ? "This note isn't in the vault any more."
+              : `The note didn't load: ${note.message}`}
           </p>
         )}
-        {note?.state === "ready" && tab === "summary" && <SummaryTab note={note.value} result={result} />}
-        {note?.state === "ready" && tab === "links" && <LinksTab note={note.value} />}
-        {note?.state === "ready" && tab === "full" && <FullTab note={note.value} result={result} />}
+        {note?.state === "ready" && tab === "summary" && (
+          <SummaryTab note={note.value} result={result} />
+        )}
+        {note?.state === "ready" && tab === "links" && (
+          <LinksTab note={note.value} />
+        )}
+        {note?.state === "ready" && tab === "full" && (
+          <FullTab note={note.value} result={result} />
+        )}
         <button
           type="button"
           className="button button-primary preview-open"
@@ -111,7 +154,9 @@ function SummaryTab({ note, result }: { note: NoteRendered; result: Located }) {
   const summary = note.properties.summary;
   return (
     <>
-      {typeof summary === "string" && summary.trim() !== "" && <p className="preview-summary">{summary}</p>}
+      {typeof summary === "string" && summary.trim() !== "" && (
+        <p className="preview-summary">{summary}</p>
+      )}
       <div className="markdown">
         <NoteProperties note={note} />
       </div>
@@ -138,9 +183,14 @@ function LinksTab({ note }: { note: NoteRendered }) {
       const key = dest ?? `?${target}`;
       if (!found.has(key)) found.set(key, dest);
     }
-    return [...found.entries()].map(([key, dest]) => ({ key, dest, label: dest === null ? key.slice(1) : titleOfPath(dest) }));
+    return [...found.entries()].map(([key, dest]) => ({
+      key,
+      dest,
+      label: dest === null ? key.slice(1) : titleOfPath(dest),
+    }));
   }, [note]);
-  const linked = backlinks?.state === "ready" ? bySource(backlinks.value.linked) : null;
+  const linked =
+    backlinks?.state === "ready" ? bySource(backlinks.value.linked) : null;
   return (
     <div
       className="preview-links"
@@ -156,11 +206,18 @@ function LinksTab({ note }: { note: NoteRendered }) {
           {outgoing.map((link) => (
             <li key={link.key}>
               {link.dest === null ? (
-                <span className="preview-unresolved" title="No note has this name yet">
+                <span
+                  className="preview-unresolved"
+                  title="No note has this name yet"
+                >
                   {link.label}
                 </span>
               ) : (
-                <a className="internal-link" href={pathForNote(link.dest)} data-note={link.dest}>
+                <a
+                  className="internal-link"
+                  href={pathForNote(link.dest)}
+                  data-note={link.dest}
+                >
                   {link.label}
                 </a>
               )}
@@ -182,10 +239,16 @@ function LinksTab({ note }: { note: NoteRendered }) {
           <ul className="preview-link-list">
             {linked.map(({ note: from, items }) => (
               <li key={from}>
-                <a className="internal-link" href={pathForNote(from)} data-note={from}>
+                <a
+                  className="internal-link"
+                  href={pathForNote(from)}
+                  data-note={from}
+                >
                   {titleOfPath(from)}
                 </a>
-                <span className="preview-link-context">{plainText(items[0]?.text ?? "")}</span>
+                <span className="preview-link-context">
+                  {plainText(items[0]?.text ?? "")}
+                </span>
               </li>
             ))}
           </ul>
@@ -210,7 +273,8 @@ function FullTab({ note, result }: { note: NoteRendered; result: Located }) {
       // only the preview scrolls: scrollIntoView would move the screen under the query box as well
       const pane = root.closest<HTMLElement>(".search-preview");
       if (pane === null) return;
-      const offset = marked.getBoundingClientRect().top - pane.getBoundingClientRect().top;
+      const offset =
+        marked.getBoundingClientRect().top - pane.getBoundingClientRect().top;
       pane.scrollTop += offset - pane.clientHeight / 3;
     });
     return () => {

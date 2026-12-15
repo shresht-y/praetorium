@@ -21,7 +21,7 @@ Every CLI command is a tool of the same name, so `prae <command> --help` documen
   `write` takes its text in `body`, and `append` and `supersede` always take theirs in `bullet` and `now_true` (a
   tool's text is never shell syntax, so it needs no file). Unknown arguments, missing required ones and values of the wrong type fail the call
   with a message saying which. Numbers have the HTTP API's bounds, given in the tool's schema as `minimum` and
-  `maximum` (`search` `limit` 1–200, `neighbors` `hops` 1–5, `events` `limit` 1–5000, …); a value outside them
+  `maximum` (`search` `limit` 1–200, `neighbors` `hops` 1–5, `events` `limit` 1–5000 and `before` from 1, …); a value outside them
   fails the call (exit 1), as the route answers `400`.
 - **Results** are the text the command prints, or its JSON payload with `json: true` (the CLI's `--json`). A
   notice the command prints on stderr, such as "being edited by Finch" on a read during an edit, comes first.

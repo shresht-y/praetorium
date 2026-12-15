@@ -383,7 +383,7 @@ def cmd_versions(args) -> int:
     items = payload["versions"]
     lines = [f"{payload['note']}: {len(items)} versions, newest first"]
     lines += [
-        f"  {v['ts']}  {v['op']:<10} {v['hash']}  {v['agent'] or '-'}"
+        f"  r{v['revision']:<4} {v['ts']}  {v['op']:<10} {v['hash']}  {v['agent'] or '-'}"
         + (f" ({v['session']})" if v["session"] else "")
         + ("  [review]" if v["review"] else "")
         for v in items
@@ -393,7 +393,15 @@ def cmd_versions(args) -> int:
 
 
 def cmd_events(args) -> int:
-    payload = _api(args).events(agent=args.agent, note=args.note, kind=args.kind, since=args.since, limit=args.limit)
+    payload = _api(args).events(
+        agent=args.agent,
+        note=args.note,
+        kind=args.kind,
+        since=args.since,
+        until=args.until,
+        before=args.before,
+        limit=args.limit,
+    )
     lines = [
         f"{e['ts']}  {e['agent']:<10} {e['kind']:<10} {e['note'] or '-'}"
         + (f" › {e['section']}" if e["section"] else "")
@@ -595,8 +603,10 @@ def build_parser(parser_class: type[argparse.ArgumentParser] = argparse.Argument
     ev = sub.add_parser("events", parents=[common], help="recent reads and writes, newest first")
     ev.add_argument("--agent", help="only this agent's events")
     ev.add_argument("--note", help="only events on this note")
-    ev.add_argument("--kind", help="only this kind, e.g. append (see docs/events.md)")
-    ev.add_argument("--since", help="ISO time, e.g. 2026-11-25T09:00")
+    ev.add_argument("--kind", help="only these kinds, comma-separated, e.g. append,supersede (see docs/events.md)")
+    ev.add_argument("--since", help="from this ISO time on, e.g. 2026-11-25T09:00 (UTC unless it has an offset)")
+    ev.add_argument("--until", help="before this ISO time (not at it), e.g. 2026-11-25T10:00")
+    ev.add_argument("--before", type=int, metavar="SEQ", help="only events older than this one (its seq), for paging")
     ev.add_argument("--limit", type=int, default=50, help="at most this many events (default 50)")
     ev.set_defaults(func=cmd_events)
 

@@ -3,7 +3,15 @@
 // and its token cost, beside a preview of the picked one. It asks the engine's own `/search`, so the results and their
 // order are `prae search`'s, and "What an agent would get" is the answer as the CLI prints it. The hub's searches run
 // as `hub`: they aren't logged and skip nothing as already seen, so they show what a fresh agent session gets.
-import { Check, ChevronDown, CircleHelp, Copy, FileText, Search, X } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  CircleHelp,
+  Copy,
+  FileText,
+  Search,
+  X,
+} from "lucide-react";
 import { useEffect, useId, useMemo, useState } from "react";
 import {
   api,
@@ -22,8 +30,20 @@ import { useIsPhone } from "../hooks.ts";
 import { useVaultListing } from "../notes/listing.ts";
 import { useSettledChange } from "../notes/settled.ts";
 import { foldersOf, notesOf, titleOfPath } from "../notes/tree.ts";
-import { budgetOf, initialSearch, rememberSearch, type SearchSettings } from "../search/state.ts";
-import { type FilterKey, filterValue, matchHeadline, matchSentence, reposOf, setFilter } from "../search/terms.ts";
+import {
+  budgetOf,
+  initialSearch,
+  rememberSearch,
+  type SearchSettings,
+} from "../search/state.ts";
+import {
+  type FilterKey,
+  filterValue,
+  matchHeadline,
+  matchSentence,
+  reposOf,
+  setFilter,
+} from "../search/terms.ts";
 import { candidateKey, MessageBox, RecallResults } from "./RecallInspector.tsx";
 import { type Located, SearchPreview } from "./SearchPreview.tsx";
 
@@ -34,14 +54,23 @@ type Outcome =
   | { state: "idle" }
   | { state: "loading"; shown: SearchAnswer | null } // the last answer stays up meanwhile, so the list doesn't flicker
   | { state: "ready"; answer: SearchAnswer }
-  | { state: "failed"; message: string; span: { position: number; length: number } | null; refused: boolean };
+  | {
+      state: "failed";
+      message: string;
+      span: { position: number; length: number } | null;
+      refused: boolean;
+    };
 
 /** The answer to `params` (null: nothing to search), asked once typing pauses and again after the vault changes. */
 function useSearch(params: SearchParams | null): Outcome {
   const changed = useSettledChange(); // results follow the agents' writes
   // the request an answer is for: the search, and the vault as of the latest change
-  const asked = params === null ? null : `${searchQuery(params)}#${String(changed)}`;
-  const [settled, setSettled] = useState<{ asked: string; outcome: Outcome } | null>(null);
+  const asked =
+    params === null ? null : `${searchQuery(params)}#${String(changed)}`;
+  const [settled, setSettled] = useState<{
+    asked: string;
+    outcome: Outcome;
+  } | null>(null);
   useEffect(() => {
     if (params === null || asked === null) return;
     let live = true;
@@ -52,10 +81,19 @@ function useSearch(params: SearchParams | null): Outcome {
         },
         (error: unknown) => {
           if (!live || error instanceof SignedOut) return;
-          const message = error instanceof Error ? error.message : String(error);
+          const message =
+            error instanceof Error ? error.message : String(error);
           // refused: the engine called the query wrong (400); a network failure or a 500 isn't the query's fault
           const refused = error instanceof EngineError && error.status === 400;
-          setSettled({ asked, outcome: { state: "failed", message, span: queryErrorSpan(error), refused } });
+          setSettled({
+            asked,
+            outcome: {
+              state: "failed",
+              message,
+              span: queryErrorSpan(error),
+              refused,
+            },
+          });
         },
       );
     }, SEARCH_DEBOUNCE_MS);
@@ -66,7 +104,10 @@ function useSearch(params: SearchParams | null): Outcome {
   }, [params, asked]);
   if (params === null) return { state: "idle" };
   if (settled?.asked === asked) return settled.outcome;
-  return { state: "loading", shown: settled?.outcome.state === "ready" ? settled.outcome.answer : null };
+  return {
+    state: "loading",
+    shown: settled?.outcome.state === "ready" ? settled.outcome.answer : null,
+  };
 }
 
 type View = "results" | "agent";
@@ -74,14 +115,26 @@ type View = "results" | "agent";
 export function SearchScreen() {
   const phone = useIsPhone();
   const [search, setSearch] = useState<SearchSettings>(initialSearch);
-  const [moreShown, setMoreShown] = useState(() => (["type", "tag", "path"] as const).some((k) => filterValue(search.q, k) !== null));
+  const [moreShown, setMoreShown] = useState(() =>
+    (["type", "tag", "path"] as const).some(
+      (k) => filterValue(search.q, k) !== null,
+    ),
+  );
   const [picked, setPicked] = useState<string | null>(null);
   const [view, setView] = useState<View>("results");
   const recall = search.mode === "recall";
   const params = useMemo<SearchParams | null>(() => {
-    if (search.mode === "recall") return search.message.trim() === "" ? null : { q: search.message, unit: "bullet", recall: true };
+    if (search.mode === "recall")
+      return search.message.trim() === ""
+        ? null
+        : { q: search.message, unit: "bullet", recall: true };
     if (search.q.trim() === "") return null;
-    return { q: search.q, unit: search.unit, ...(search.budget === null ? {} : { budget: search.budget }), all: search.all };
+    return {
+      q: search.q,
+      unit: search.unit,
+      ...(search.budget === null ? {} : { budget: search.budget }),
+      all: search.all,
+    };
   }, [search]);
   const outcome = useSearch(params);
 
@@ -95,24 +148,38 @@ export function SearchScreen() {
   const setMessage = (message: string) => {
     setSearch((was) => ({ ...was, message }));
   };
-  const got = outcome.state === "ready" ? outcome.answer : outcome.state === "loading" ? outcome.shown : null;
+  const got =
+    outcome.state === "ready"
+      ? outcome.answer
+      : outcome.state === "loading"
+        ? outcome.shown
+        : null;
   // the answer shown is this mode's: the other mode's last one, still up while this one comes, isn't
   const answer = got !== null && isRecallAnswer(got) === recall ? got : null;
   const recalled = answer !== null && isRecallAnswer(answer) ? answer : null;
   const results = answer?.results ?? [];
   // what can be picked: the results, and the recall inspector's near misses
-  const pickable: Located[] = recalled === null ? results : [...results, ...recalled.near_misses];
+  const pickable: Located[] =
+    recalled === null ? results : [...results, ...recalled.near_misses];
   // on a desktop the first result is shown until another is picked; on a phone the preview opens when one is picked
   const chosen = pickable.find((r) => resultKey(r) === picked) ?? null;
   const selected = chosen ?? (phone ? null : (pickable[0] ?? null));
   const previewOnly = phone && selected !== null && view === "results";
 
   return (
-    <section className="screen search-screen" aria-labelledby="screen-search" data-phone={phone || undefined}>
+    <section
+      className="screen search-screen"
+      aria-labelledby="screen-search"
+      data-phone={phone || undefined}
+    >
       <h1 id="screen-search" className="visually-hidden">
         Search
       </h1>
-      <div className="mode-switch search-mode" role="group" aria-label="Search or inspect recall">
+      <div
+        className="mode-switch search-mode"
+        role="group"
+        aria-label="Search or inspect recall"
+      >
         <button
           type="button"
           className="mode-option"
@@ -136,23 +203,42 @@ export function SearchScreen() {
         </button>
       </div>
       {recall ? (
-        <MessageBox message={search.message} onChange={setMessage} failed={outcome.state === "failed" ? outcome.message : null} />
+        <MessageBox
+          message={search.message}
+          onChange={setMessage}
+          failed={outcome.state === "failed" ? outcome.message : null}
+        />
       ) : (
         <>
           <QueryBox query={search.q} onChange={setQuery} outcome={outcome} />
-          <Filters query={search.q} onChange={setQuery} moreShown={moreShown} onMore={setMoreShown} />
+          <Filters
+            query={search.q}
+            onChange={setQuery}
+            moreShown={moreShown}
+            onMore={setMoreShown}
+          />
         </>
       )}
       <div className="search-columns">
         {!previewOnly && (
-          <section className="search-results" aria-label="Results" aria-busy={outcome.state === "loading"}>
+          <section
+            className="search-results"
+            aria-label="Results"
+            aria-busy={outcome.state === "loading"}
+          >
             <div className="search-results-header">
               <p className="search-count" role="status">
-                {recall ? recallLine(outcome, recalled) : countLine(outcome, answer)}
+                {recall
+                  ? recallLine(outcome, recalled)
+                  : countLine(outcome, answer)}
               </p>
               {!recall && <Options search={search} onChange={setSearch} />}
             </div>
-            <div className="mode-switch search-view" role="group" aria-label="Show">
+            <div
+              className="mode-switch search-view"
+              role="group"
+              aria-label="Show"
+            >
               <button
                 type="button"
                 className="mode-option"
@@ -174,7 +260,9 @@ export function SearchScreen() {
                 What an agent would get
               </button>
             </div>
-            {view === "agent" && answer !== null && <AgentView answer={answer} />}
+            {view === "agent" && answer !== null && (
+              <AgentView answer={answer} />
+            )}
             {view === "results" && recalled !== null && (
               <RecallResults
                 answer={recalled}
@@ -227,7 +315,8 @@ export function SearchScreen() {
 const resultKey = candidateKey;
 
 function recallLine(outcome: Outcome, answer: RecallAnswer | null): string {
-  if (outcome.state === "idle") return "Type a message to see what recall would attach to it, and why.";
+  if (outcome.state === "idle")
+    return "Type a message to see what recall would attach to it, and why.";
   if (outcome.state === "failed") return "Recall couldn't run on this message.";
   if (answer === null) return "Recalling…";
   const n = answer.results.length;
@@ -236,7 +325,8 @@ function recallLine(outcome: Outcome, answer: RecallAnswer | null): string {
 }
 
 function countLine(outcome: Outcome, answer: SearchAnswer | null): string {
-  if (outcome.state === "idle") return "Search the vault as an agent does: words rank, filters narrow.";
+  if (outcome.state === "idle")
+    return "Search the vault as an agent does: words rank, filters narrow.";
   if (outcome.state === "failed") return "No results: the query needs fixing.";
   if (answer === null) return "Searching…";
   const n = answer.results.length;
@@ -245,12 +335,24 @@ function countLine(outcome: Outcome, answer: SearchAnswer | null): string {
 }
 
 // --- the unit, the budget and superseded text ------------------------------------------------------------------
-const UNIT_LABELS: Record<SearchUnit, string> = { bullet: "Bullets", section: "Sections", note: "Notes" };
+const UNIT_LABELS: Record<SearchUnit, string> = {
+  bullet: "Bullets",
+  section: "Sections",
+  note: "Notes",
+};
 
 /** What a result is, how many tokens the answer may take, and whether superseded text counts: `--unit`, `--budget`
  * and `--all`, which aren't grammar. */
-function Options({ search, onChange }: { search: SearchSettings; onChange: (update: (was: SearchSettings) => SearchSettings) => void }) {
-  const [typed, setTyped] = useState(search.budget === null ? "" : String(search.budget));
+function Options({
+  search,
+  onChange,
+}: {
+  search: SearchSettings;
+  onChange: (update: (was: SearchSettings) => SearchSettings) => void;
+}) {
+  const [typed, setTyped] = useState(
+    search.budget === null ? "" : String(search.budget),
+  );
   return (
     <div className="search-options" role="group" aria-label="Answer">
       <label className="filter-menu">
@@ -271,7 +373,10 @@ function Options({ search, onChange }: { search: SearchSettings; onChange: (upda
         </select>
         <ChevronDown size={16} aria-hidden className="filter-menu-chevron" />
       </label>
-      <label className="filter-menu search-budget" title="Stop adding results once their tokens would pass this; the first is always given">
+      <label
+        className="filter-menu search-budget"
+        title="Stop adding results once their tokens would pass this; the first is always given"
+      >
         <span className="filter-menu-label">Budget</span>
         <input
           className="search-budget-input"
@@ -289,7 +394,10 @@ function Options({ search, onChange }: { search: SearchSettings; onChange: (upda
         />
         <span className="filter-menu-label search-budget-unit">tokens</span>
       </label>
-      <label className="search-all" title="Inactive notes and superseded bullets too (--all)">
+      <label
+        className="search-all"
+        title="Inactive notes and superseded bullets too (--all)"
+      >
         <input
           type="checkbox"
           checked={search.all}
@@ -311,7 +419,11 @@ function AgentView({ answer }: { answer: SearchAnswer }) {
   return (
     <div className="agent-view">
       <span className="visually-hidden" role="status">
-        {copied === true ? "Copied the answer." : copied === false ? "Couldn't copy: the browser refused." : ""}
+        {copied === true
+          ? "Copied the answer."
+          : copied === false
+            ? "Couldn't copy: the browser refused."
+            : ""}
       </span>
       <div className="agent-view-header">
         <p className="agent-view-note">
@@ -333,10 +445,18 @@ function AgentView({ answer }: { answer: SearchAnswer }) {
             );
           }}
         >
-          {copied === true ? <Check size={18} aria-hidden /> : <Copy size={18} aria-hidden />}
+          {copied === true ? (
+            <Check size={18} aria-hidden />
+          ) : (
+            <Copy size={18} aria-hidden />
+          )}
         </button>
       </div>
-      <pre className="agent-view-text" tabIndex={0} aria-label="What an agent would get">
+      <pre
+        className="agent-view-text"
+        tabIndex={0}
+        aria-label="What an agent would get"
+      >
         {answer.printed}
       </pre>
     </div>
@@ -344,13 +464,24 @@ function AgentView({ answer }: { answer: SearchAnswer }) {
 }
 
 // --- the query box ----------------------------------------------------------------------------------------------
-function QueryBox({ query, onChange, outcome }: { query: string; onChange: (q: string) => void; outcome: Outcome }) {
+function QueryBox({
+  query,
+  onChange,
+  outcome,
+}: {
+  query: string;
+  onChange: (q: string) => void;
+  outcome: Outcome;
+}) {
   const ids = useId();
   const [helpShown, setHelpShown] = useState(false);
   const failed = outcome.state === "failed" ? outcome : null;
   return (
     <div className="search-query">
-      <div className="search-box" data-invalid={failed?.span ? true : undefined}>
+      <div
+        className="search-box"
+        data-invalid={failed?.span ? true : undefined}
+      >
         <Search size={20} aria-hidden className="search-box-icon" />
         <input
           className="search-input"
@@ -403,7 +534,9 @@ function QueryBox({ query, onChange, outcome }: { query: string; onChange: (q: s
       {failed !== null && (
         <div className="search-error" id={`${ids}-error`} role="alert">
           <p className="search-error-message">{failed.message}</p>
-          {failed.span !== null && <ErrorSpan query={query} span={failed.span} />}
+          {failed.span !== null && (
+            <ErrorSpan query={query} span={failed.span} />
+          )}
         </div>
       )}
       {helpShown && <SearchHelp id={`${ids}-help`} />}
@@ -413,7 +546,13 @@ function QueryBox({ query, onChange, outcome }: { query: string; onChange: (q: s
 
 /** The query with the part the engine named marked (an empty part, at the end, marks a space). The engine counts
  * characters as Python does, in code points, so an emoji is one (audit 3f L4): never JavaScript's UTF-16 units. */
-export function ErrorSpan({ query, span }: { query: string; span: { position: number; length: number } }) {
+export function ErrorSpan({
+  query,
+  span,
+}: {
+  query: string;
+  span: { position: number; length: number };
+}) {
   const chars = Array.from(query);
   const start = Math.min(Math.max(span.position - 1, 0), chars.length);
   const end = Math.min(start + Math.max(span.length, 0), chars.length);
@@ -428,24 +567,41 @@ export function ErrorSpan({ query, span }: { query: string; span: { position: nu
 }
 
 const SYNTAX: readonly [string, string][] = [
-  ["word other", "words rank: a result needs at least one, and more and rarer words score higher"],
+  [
+    "word other",
+    "words rank: a result needs at least one, and more and rarer words score higher",
+  ],
   ['"exact phrase"', "the words together, in order"],
   ["(word other)", "words in parentheses must all match"],
   ["a b OR c d", "either side; every word of the chosen side must match"],
   ["-word", "leaves out anything: a word, a phrase, a filter, a group"],
-  ["/regex/", "the result's text (Python syntax, case-sensitive; (?i) ignores case)"],
+  [
+    "/regex/",
+    "the result's text (Python syntax, case-sensitive; (?i) ignores case)",
+  ],
   ["repo:name", "Projects/name, anything under it, or a repo property"],
-  ["status:superseded", "notes with that status (without one, only active notes)"],
-  ["type: tag: path: file:", "the note's type, a tag (tag:area matches area/storage), its path, its file name"],
+  [
+    "status:superseded",
+    "notes with that status (without one, only active notes)",
+  ],
+  [
+    "type: tag: path: file:",
+    "the note's type, a tag (tag:area matches area/storage), its path, its file name",
+  ],
   ["[property:value] [property]", "a property's value, or that it is set"],
   ["agent:name", "notes that agent read or wrote in the last 30 days"],
-  ["line:(…) block:(…) section:(…)", "one line, block or section of the result holds the inner query"],
+  [
+    "line:(…) block:(…) section:(…)",
+    "one line, block or section of the result holds the inner query",
+  ],
 ];
 
 function SearchHelp({ id }: { id: string }) {
   return (
     <div className="search-help" id={id}>
-      <p className="search-help-lead">The engine's grammar, as agents use it (Obsidian's, plus fleet filters):</p>
+      <p className="search-help-lead">
+        The engine's grammar, as agents use it (Obsidian's, plus fleet filters):
+      </p>
       <dl className="search-help-list">
         {SYNTAX.map(([syntax, meaning]) => (
           <div key={syntax} className="search-help-row">
@@ -472,10 +628,13 @@ interface FilterOptions {
 function useFilterOptions(): FilterOptions {
   const listing = useVaultListing();
   return useMemo(() => {
-    if (listing.state !== "ready") return { repo: [], status: [], type: [], tag: [], path: [] };
+    if (listing.state !== "ready")
+      return { repo: [], status: [], type: [], tag: [], path: [] };
     const notes = notesOf(listing.graph);
     const distinct = (values: (string | null)[]) =>
-      [...new Set(values.filter((v): v is string => v !== null && v !== ""))].sort((a, b) => a.localeCompare(b));
+      [
+        ...new Set(values.filter((v): v is string => v !== null && v !== "")),
+      ].sort((a, b) => a.localeCompare(b));
     return {
       repo: reposOf(notes.map((n) => n.path)),
       status: distinct(notes.map((n) => n.status)),
@@ -548,7 +707,8 @@ function FilterMenu({
   options: string[];
   onPick: (value: string | null) => void;
 }) {
-  const shown = value === null || options.includes(value) ? options : [...options, value]; // a value typed by hand
+  const shown =
+    value === null || options.includes(value) ? options : [...options, value]; // a value typed by hand
   return (
     <label className="filter-menu">
       <span className="filter-menu-label">{label}</span>
@@ -572,16 +732,33 @@ function FilterMenu({
 }
 
 // --- a result ---------------------------------------------------------------------------------------------------
-function ResultRow({ result, rank, selected, onPick }: { result: SearchResult; rank: number; selected: boolean; onPick: () => void }) {
+function ResultRow({
+  result,
+  rank,
+  selected,
+  onPick,
+}: {
+  result: SearchResult;
+  rank: number;
+  selected: boolean;
+  onPick: () => void;
+}) {
   const headline = matchHeadline(result.match);
   const folders = foldersOf(result.note);
   return (
-    <button type="button" className="search-result" aria-pressed={selected} onClick={onPick}>
+    <button
+      type="button"
+      className="search-result"
+      aria-pressed={selected}
+      onClick={onPick}
+    >
       <FileText size={20} aria-hidden className="search-result-icon" />
       <span className="search-result-title">
         <span className="visually-hidden">{`${String(rank)}. `}</span>
         {titleOfPath(result.note)}
-        {result.section !== "" && <span className="search-result-section"> › {result.section}</span>}
+        {result.section !== "" && (
+          <span className="search-result-section"> › {result.section}</span>
+        )}
       </span>
       {headline !== null && (
         <span className="search-result-why" title={matchSentence(result.match)}>
@@ -593,13 +770,21 @@ function ResultRow({ result, rank, selected, onPick }: { result: SearchResult; r
                 {word}
               </code>
             ))}
-            {headline.more > 0 && <span className="search-result-more">+{headline.more}</span>}
+            {headline.more > 0 && (
+              <span className="search-result-more">+{headline.more}</span>
+            )}
           </span>
         </span>
       )}
-      {result.text !== "" && <span className="search-result-text">{result.text}</span>}
+      {result.text !== "" && (
+        <span className="search-result-text">{result.text}</span>
+      )}
       <span className="search-result-meta">
-        {folders.length > 0 && <span className="search-result-path">{folders.at(-1)?.split("/").join(" / ")}</span>}
+        {folders.length > 0 && (
+          <span className="search-result-path">
+            {folders.at(-1)?.split("/").join(" / ")}
+          </span>
+        )}
         {result.score !== 0 && <span>score {result.score.toFixed(1)}</span>}
         <span>~{result.tokens} tokens</span>
         <span>line {result.line}</span>

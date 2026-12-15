@@ -25,9 +25,19 @@ import { type NoteRendered, api } from "../api.ts";
 import { type AnswerCache, useNoteAnswer } from "../answer.ts";
 import { useCanHover } from "../hooks.ts";
 import { useEvents } from "../live.ts";
-import { findAnchor, markRepeatedTitle, REPEATED_TITLE, sectionOf } from "../notes/anchor.ts";
+import {
+  findAnchor,
+  markRepeatedTitle,
+  REPEATED_TITLE,
+  sectionOf,
+} from "../notes/anchor.ts";
 import { handleNoteClick, holdInView, reveal } from "../notes/clicks.ts";
-import { anchorFromLocation, currentNote, NAVIGATE_EVENT, pathForNote } from "../notes/current.ts";
+import {
+  anchorFromLocation,
+  currentNote,
+  NAVIGATE_EVENT,
+  pathForNote,
+} from "../notes/current.ts";
 import { drawDiagrams } from "../notes/diagram.ts";
 import { highlightAll } from "../notes/highlight.ts";
 import { renderNote } from "../notes/markdown.ts";
@@ -49,7 +59,10 @@ const DRAWN_MAX = 50; // places kept; the oldest goes first
 
 export function NoteBody({ note }: { note: NoteRendered }) {
   const place = useId(); // this rendering's own footnote ids (audit L3)
-  const html = useMemo(() => renderNote(note.text, note.note, note.resolved, place), [note, place]);
+  const html = useMemo(
+    () => renderNote(note.text, note.note, note.resolved, place),
+    [note, place],
+  );
   const box = useRef<HTMLDivElement | null>(null);
   const shown = useRef<string | null>(null); // the note and anchor last scrolled to: a re-read after a write stays put
 
@@ -105,7 +118,12 @@ export function NoteBody({ note }: { note: NoteRendered }) {
       <NoteProperties note={note} />
       <EmbedCache value={embeds}>
         <Drawn value={drawn}>
-          <Markdown html={html} depth={0} chain={[`${note.note}#`]} title={titleOfPath(note.note)} />
+          <Markdown
+            html={html}
+            depth={0}
+            chain={[`${note.note}#`]}
+            title={titleOfPath(note.note)}
+          />
           {hover.preview}
         </Drawn>
       </EmbedCache>
@@ -137,11 +155,16 @@ function Markdown({
       if (drawn !== null) {
         drawn.delete(where);
         drawn.set(where, el);
-        if (drawn.size > DRAWN_MAX) drawn.delete(drawn.keys().next().value ?? "");
+        if (drawn.size > DRAWN_MAX)
+          drawn.delete(drawn.keys().next().value ?? "");
       }
       if (title !== null) markRepeatedTitle(el, title); // the reader's own note only: an embed shows its heading
       if (before !== undefined && before !== el) carryOver(before, el);
-      setSlots(depth < MAX_EMBED_DEPTH ? [...el.querySelectorAll<HTMLElement>(".embed-note[data-note]")] : []);
+      setSlots(
+        depth < MAX_EMBED_DEPTH
+          ? [...el.querySelectorAll<HTMLElement>(".embed-note[data-note]")]
+          : [],
+      );
       highlightAll(el, () => el.isConnected);
       drawDiagrams(el, () => el.isConnected);
     },
@@ -149,7 +172,12 @@ function Markdown({
   );
   return (
     <>
-      <div key={html} ref={attach} className="markdown-part" dangerouslySetInnerHTML={{ __html: html }} />
+      <div
+        key={html}
+        ref={attach}
+        className="markdown-part"
+        dangerouslySetInnerHTML={{ __html: html }}
+      />
       {slots.map((slot, i) =>
         createPortal(
           <NoteEmbed
@@ -168,7 +196,11 @@ function Markdown({
 
 /** Elements of `root` itself, not of the notes embedded in it, each with a key that names it across renderings (the
  * nth with the same text): what `carryOver` matches. */
-function keyed(root: HTMLElement, selector: string, text: (el: HTMLElement) => string): Map<string, HTMLElement> {
+function keyed(
+  root: HTMLElement,
+  selector: string,
+  text: (el: HTMLElement) => string,
+): Map<string, HTMLElement> {
   const found = new Map<string, HTMLElement>();
   const seen = new Map<string, number>();
   for (const el of root.querySelectorAll<HTMLElement>(selector)) {
@@ -186,24 +218,34 @@ function keyed(root: HTMLElement, selector: string, text: (el: HTMLElement) => s
  * wrapped, and code already coloured keeps its colours instead of showing plain until Shiki is done (audit M3). Each
  * is matched by its text, so a write elsewhere in the note doesn't move them. */
 export function carryOver(from: HTMLElement, to: HTMLElement): void {
-  const title = (el: HTMLElement) => el.querySelector(":scope > summary")?.textContent ?? "";
+  const title = (el: HTMLElement) =>
+    el.querySelector(":scope > summary")?.textContent ?? "";
   const was = keyed(from, "details.callout", title);
   for (const [key, el] of keyed(to, "details.callout", title)) {
     const old = was.get(key);
-    if (old instanceof HTMLDetailsElement && el instanceof HTMLDetailsElement) el.open = old.open;
+    if (old instanceof HTMLDetailsElement && el instanceof HTMLDetailsElement)
+      el.open = old.open;
   }
-  const code = (el: HTMLElement) => `${el.dataset.lang ?? ""}\n${el.querySelector("code")?.textContent ?? ""}`;
+  const code = (el: HTMLElement) =>
+    `${el.dataset.lang ?? ""}\n${el.querySelector("code")?.textContent ?? ""}`;
   const blocks = keyed(from, ".code-block", code);
   for (const [key, el] of keyed(to, ".code-block", code)) {
     const old = blocks.get(key);
     if (old === undefined) continue;
     if (old.classList.contains("is-wrapped")) {
       el.classList.add("is-wrapped");
-      el.querySelector('[data-action="wrap"]')?.setAttribute("aria-pressed", "true");
+      el.querySelector('[data-action="wrap"]')?.setAttribute(
+        "aria-pressed",
+        "true",
+      );
     }
     const colours = old.querySelector("code");
     const plain = el.querySelector("code");
-    if (old.dataset.highlighted === "yes" && colours !== null && plain !== null) {
+    if (
+      old.dataset.highlighted === "yes" &&
+      colours !== null &&
+      plain !== null
+    ) {
       plain.innerHTML = colours.innerHTML; // Shiki's spans, for the same text
       el.dataset.highlighted = "yes";
     }
@@ -233,12 +275,25 @@ export function NoteEmbed({
   const looped = chain.includes(key) || chain.includes(`${path}#`);
   const { events } = useEvents();
   const shape = useSettledChange(SHAPE_KINDS); // as the reader: a note created, renamed or deleted elsewhere (audit M2)
-  const version = useMemo(() => Math.max(noteVersions(events, path).changed, shape), [events, path, shape]);
-  const note = useNoteAnswer<NoteRendered>(looped ? null : path, version, api.note, useContext(EmbedCache));
+  const version = useMemo(
+    () => Math.max(noteVersions(events, path).changed, shape),
+    [events, path, shape],
+  );
+  const note = useNoteAnswer<NoteRendered>(
+    looped ? null : path,
+    version,
+    api.note,
+    useContext(EmbedCache),
+  );
   const place = useId(); // two embeds of one note, or an embed and a preview, keep their footnotes apart (audit L3)
   const html = useMemo(() => {
     if (note?.state !== "ready") return null;
-    const whole = renderNote(note.value.text, note.value.note, note.value.resolved, place);
+    const whole = renderNote(
+      note.value.text,
+      note.value.note,
+      note.value.resolved,
+      place,
+    );
     return anchor === null ? whole : sectionOf(whole, anchor);
   }, [note, anchor, place]);
   const inner = useMemo(() => [...chain, key], [chain, key]);
@@ -272,7 +327,9 @@ export function NoteEmbed({
       </span>
     );
   }
-  const href = pathForNote(path) + (anchor === null ? "" : `#${encodeURIComponent(anchor)}`);
+  const href =
+    pathForNote(path) +
+    (anchor === null ? "" : `#${encodeURIComponent(anchor)}`);
   return (
     <span className="embed-content" data-embed-depth={depth}>
       <span className="embed-header">
@@ -287,9 +344,13 @@ export function NoteEmbed({
           {anchor === null ? "" : ` › ${anchor}`}
         </a>
       </span>
-      {summary && typeof note.value.properties.summary === "string" && note.value.properties.summary.trim() !== "" && (
-        <span className="preview-summary">{note.value.properties.summary}</span>
-      )}
+      {summary &&
+        typeof note.value.properties.summary === "string" &&
+        note.value.properties.summary.trim() !== "" && (
+          <span className="preview-summary">
+            {note.value.properties.summary}
+          </span>
+        )}
       <span className="embed-body">
         <Markdown html={html} depth={depth} chain={inner} />
       </span>
@@ -308,8 +369,14 @@ interface Previewed {
 }
 
 /** Where a preview goes: below the link, or above it when there's more room there; inside the window. */
-export function previewPlace(at: DOMRect, viewport: { width: number; height: number }): { left: number; top: number } {
-  const left = Math.max(PREVIEW.margin, Math.min(at.left, viewport.width - PREVIEW.width - PREVIEW.margin));
+export function previewPlace(
+  at: DOMRect,
+  viewport: { width: number; height: number },
+): { left: number; top: number } {
+  const left = Math.max(
+    PREVIEW.margin,
+    Math.min(at.left, viewport.width - PREVIEW.width - PREVIEW.margin),
+  );
   const below = viewport.height - at.bottom;
   const top =
     below >= PREVIEW.height + PREVIEW.gap || below >= at.top
@@ -361,7 +428,9 @@ export function useHoverPreview(): {
   }, [shown, close]);
 
   const linkIn = (event: MouseEvent<HTMLElement>): HTMLAnchorElement | null => {
-    const link = (event.target as Element).closest<HTMLAnchorElement>("a[data-note]");
+    const link = (event.target as Element).closest<HTMLAnchorElement>(
+      "a[data-note]",
+    );
     // a link in the preview itself (a portal, whose events still come through here) doesn't open another
     return link !== null && event.currentTarget.contains(link) ? link : null;
   };
@@ -377,7 +446,12 @@ export function useHoverPreview(): {
   };
   const onMouseOut = (event: MouseEvent<HTMLElement>) => {
     const link = linkIn(event);
-    if (link === null || (event.relatedTarget instanceof Node && link.contains(event.relatedTarget))) return;
+    if (
+      link === null ||
+      (event.relatedTarget instanceof Node &&
+        link.contains(event.relatedTarget))
+    )
+      return;
     wait(CLOSE_AFTER_MS, () => {
       setShown(null);
     });
@@ -414,8 +488,13 @@ function HoverPreview({
   onDone: () => void;
 }) {
   const box = useRef<HTMLDivElement | null>(null);
-  const { left, top } = previewPlace(shown.at, { width: window.innerWidth, height: window.innerHeight });
-  const title = titleOfPath(shown.path) + (shown.anchor === null ? "" : ` › ${shown.anchor}`);
+  const { left, top } = previewPlace(shown.at, {
+    width: window.innerWidth,
+    height: window.innerHeight,
+  });
+  const title =
+    titleOfPath(shown.path) +
+    (shown.anchor === null ? "" : ` › ${shown.anchor}`);
   return (
     <div
       ref={box}
@@ -429,7 +508,13 @@ function HoverPreview({
         if (handleNoteClick(event, box.current)) onDone(); // the note's own handler leaves it: it's outside the note
       }}
     >
-      <NoteEmbed path={shown.path} anchor={shown.anchor} depth={1} chain={[]} summary />
+      <NoteEmbed
+        path={shown.path}
+        anchor={shown.anchor}
+        depth={1}
+        chain={[]}
+        summary
+      />
     </div>
   );
 }
