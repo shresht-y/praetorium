@@ -86,7 +86,7 @@ test("the live graph at 5,000 notes and 20,000 links: first draw under 3 s, fram
     const path = `Inbox/New ${String(i)}.md`;
     const hub = vault.nodes[i]?.path ?? "";
     current = {
-      nodes: [...current.nodes, { path, id: null, title: `New ${String(i)}`, type: null, status: null, tokens: 20, updated: null, tags: [], aliases: [] }],
+      nodes: [...current.nodes, { path, id: null, title: `New ${String(i)}`, type: null, status: null, active: true, tokens: 20, updated: null, tags: [], aliases: [] }],
       edges: [...current.edges, { src: path, dest: hub, target: hub, links: 1 }],
     };
     expect((await request.post("/__fake/graph", { data: current })).ok()).toBe(true);
@@ -111,4 +111,98 @@ test("the live graph at 5,000 notes and 20,000 links: first draw under 3 s, fram
     expect(ms.length, `${name} ran: ${steady}`).toBeGreaterThan(0);
     expect(Math.max(...ms), `${name}: ${steady}`).toBeLessThan(MAIN_THREAD_MS);
   }
+});
+
+test("the living graph at 5,000 notes: hover focus, zoom, a drag's physics and the regions, each step's main-thread work within budget", async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(120_000);
+  expect((await request.post("/__fake/reset?play=0")).ok()).toBe(true);
+  const vault = generatedVault(NOTES, LINKS);
+  expect((await request.post("/__fake/graph", { data: vault })).ok()).toBe(true);
+  await page.goto("/app/");
+  await page.getByLabel("Token").fill(FAKE_TOKEN);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  const graph = page.locator("section.graph");
+  await expect(graph).toHaveAttribute("data-layout", "settled", { timeout: 30_000 });
+  const canvas = graph.locator(".graph-canvas");
+
+  // the first note is a hub (generated-vault.ts): the drag that moves most. An agent on it puts it on screen.
+  const hub = vault.nodes[0]?.path ?? "";
+  const read = { agent: "scout", role: "research", kind: "read", note: hub };
+  expect((await request.post("/__fake/event", { data: read })).ok()).toBe(true);
+  const overlay = graph.locator("canvas.graph-presence");
+  await expect.poll(() => overlay.getAttribute("data-points"), { timeout: 5_000 }).toContain(`${hub}@`);
+  const entry = ((await overlay.getAttribute("data-points")) ?? "").split("|").find((e) => e.startsWith(`${hub}@`));
+  const [x = 0, y = 0] = (entry?.split("@")[1] ?? "").split(",").map(Number);
+  const box = await canvas.boundingBox();
+  if (box === null) throw new Error("no canvas");
+
+  // hover focus first (Task 3h, focus.ts): each step of the fade restyles every note and link
+  const restyles = () =>
+    page.evaluate(() => performance.getEntriesByName("praetorium:restyle", "measure").map((entry) => entry.duration));
+  await page.evaluate(() => {
+    performance.clearMeasures("praetorium:restyle");
+  });
+  await page.mouse.move(box.x + x, box.y + y);
+  await expect(canvas).toHaveAttribute("data-focus-level", "1");
+  const hover = await restyles();
+  await page.mouse.down();
+  await page.mouse.move(box.x + x + 150, box.y + y + 80, { steps: 30 });
+  await expect(canvas).toHaveAttribute("data-drag", "held");
+  await page.mouse.up();
+  await expect(canvas).toHaveAttribute("data-drag", "idle", { timeout: 30_000 });
+  const steps = await page.evaluate(() =>
+    ["praetorium:drag-start", "praetorium:drag-tick"].map((name) => ({
+      name: name.slice("praetorium:".length),
+      ms: performance.getEntriesByName(name, "measure").map((entry) => entry.duration),
+    })),
+  );
+  const [start, tick] = steps;
+  const sorted = [...(tick?.ms ?? [])].sort((a, b) => a - b);
+  const measured = `drag at ${String(NOTES)} notes: start ${(start?.ms ?? []).map((m) => m.toFixed(1)).join("/")} ms; ${String(sorted.length)} frames, 95th percentile ${(sorted[Math.floor(sorted.length * 0.95)] ?? 0).toFixed(1)} ms, worst ${(sorted.at(-1) ?? 0).toFixed(1)} ms`;
+  test.info().annotations.push({ type: "performance", description: measured });
+  console.log(measured);
+  expect(start?.ms.length, measured).toBe(1);
+  expect(sorted.length, measured).toBeGreaterThan(10);
+  expect(Math.max(...(start?.ms ?? [])), measured).toBeLessThan(MAIN_THREAD_MS);
+  expect(sorted.at(-1) ?? 0, measured).toBeLessThan(MAIN_THREAD_MS);
+
+  // and a zoom, which restyles the graph as labels fade in or out (focus.ts zoomStep)
+  await page.mouse.move(box.x + 5, box.y + 5); // off the notes: the focus fades back
+  await expect(canvas).toHaveAttribute("data-focus-level", "0");
+  await page.evaluate(() => {
+    performance.clearMeasures("praetorium:restyle");
+  });
+  const zoomFrom = await canvas.getAttribute("data-zoom");
+  for (let i = 0; i < 8; i++) {
+    await page.mouse.wheel(0, -150);
+    await page.waitForTimeout(120);
+  }
+  await expect.poll(() => canvas.getAttribute("data-zoom")).not.toBe(zoomFrom);
+  await page.waitForTimeout(500);
+  const zoom = await restyles();
+  const restyled = `restyles at ${String(NOTES)} notes and ${String(LINKS)} links: hover ${hover.map((m) => m.toFixed(1)).join("/")} ms; zoom ${zoom.map((m) => m.toFixed(1)).join("/")} ms`;
+  test.info().annotations.push({ type: "performance", description: restyled });
+  console.log(restyled);
+  expect(hover.length, restyled).toBeGreaterThan(1); // a fade, over several frames
+  expect(zoom.length, restyled).toBeGreaterThan(0);
+  expect(Math.max(...hover, ...zoom), restyled).toBeLessThan(MAIN_THREAD_MS);
+
+  // regions (regions.ts): made when the graph loads and again as the drag moved notes, never long on the main thread
+  const regions = await page.evaluate(() => performance.getEntriesByName("praetorium:regions", "measure").map((entry) => entry.duration));
+  const regioned = `regions at ${String(NOTES)} notes: ${String(regions.length)} builds, worst ${Math.max(...regions).toFixed(1)} ms`;
+  test.info().annotations.push({ type: "performance", description: regioned });
+  console.log(regioned);
+  await expect(canvas).not.toHaveAttribute("data-regions", "");
+  expect(regions.length, regioned).toBeGreaterThan(1);
+  expect(Math.max(...regions), regioned).toBeLessThan(MAIN_THREAD_MS);
+  // their names, placed again as the zoom above changed steps (audit M1)
+  const names = await page.evaluate(() => performance.getEntriesByName("praetorium:region-labels", "measure").map((entry) => entry.duration));
+  const named = `region names at ${String(NOTES)} notes: placed again ${String(names.length)} times, worst ${Math.max(...names).toFixed(1)} ms`;
+  test.info().annotations.push({ type: "performance", description: named });
+  console.log(named);
+  expect(names.length, named).toBeGreaterThan(0);
+  expect(Math.max(...names), named).toBeLessThan(MAIN_THREAD_MS);
 });

@@ -20,6 +20,7 @@ const note = (
   title: path.replace(/^.*\//, "").replace(/\.md$/, ""),
   type: fields.type ?? null,
   status: fields.status ?? null,
+  active: true,
   tokens: 10,
   updated: null,
   tags: fields.tags ?? [],

@@ -11,7 +11,9 @@ can't drift from them.
 ```toml
 [vault]
 skip_dirs = ["Templates", ".obsidian", ".praetorium", ".git", ".trash"]  # never indexed
-active_statuses = ["active"]          # searched by default; other statuses need status: or --all
+active_statuses = ["active"]          # searched by default; other statuses need status: or --all. A note with no
+                                      # status (missing, blank or not text) counts as "active": the same rule for
+                                      # search, the graph's `active` and a profile's (audit 3h L4)
 drafts_folder = "Inbox/drafts"        # where `draft` writes; its notes skip the folder rule
 
 [bullets]

@@ -36,7 +36,7 @@ npm run tokens            # after changing a preset's seeds or the derivation (s
 - **Size** (`scripts/check-size.ts`, owner decision 2026-12-13, replacing 2026-12-06's single 4 MB cap): two budgets.
   The scripts and styles every page loads (the files `index.html` names and what they import statically) stay under
   1.5 MB; the fonts those styles name aren't counted, and their total is printed beside it. Libraries loaded when a
-  note needs them (Shiki, Mermaid: `LAZY` in `vite.config.ts`) must not reach it. All of
+  note needs them (Shiki, Mermaid, and d3-force on the graph's first drag: `LAZY` in `vite.config.ts`) must not reach it. All of
   `ui_dist` stays under 8 MB. The budgets are there to keep the hub from bloating: raise one when a feature is worth
   it, in its own decision.
 - **Browser tests** (`e2e/`, Playwright, Chromium) run the built UI against a fake engine in plain Node
@@ -68,4 +68,14 @@ npm run tokens            # after changing a preset's seeds or the derivation (s
   slower. To hold the code to one standard there too, `src/graph/cost.test.ts` times each of those steps against a
   plain graphology build of the same graph on the same machine, and fails a step that takes more than its multiple
   of it (`COST_LIMIT`). Frames there aren't held to a budget, since a change to the graph redraws sigma: measure those
-  by hand on a GPU (Chromium with `--use-angle=d3d11 --enable-gpu` on Windows).
+  by hand on a GPU (Chromium with `--use-angle=d3d11 --enable-gpu` on Windows). A drag of a hub note (Task 3h) is
+  held to the same main-thread budget: starting it, and each frame of the physics while it is held and while it
+  floats to rest (`praetorium:drag-start`, `praetorium:drag-tick`). That times the physics, not sigma's redraw of the
+  moved notes, which in headless Chromium's software drawing takes far longer than on a GPU: the drag's frames are
+  measured by hand, like the others. On a GPU (an AMD RX 9070 XT, 2026-12-16, the Task 3h audit) a hub dragged in
+  the 5,000-note, 20,000-link vault held 60 fps, a median frame of 16.7 ms. The renders that restyle the notes are
+  held to the budget too, at each step of a hover focus's fade and of the zoom labels follow (`praetorium:restyle`, timed from sigma's `beforeRender`
+  to `afterRender`). Restyling is the costly part of a render (about 0.4 ms without it, 10 ms with it at 5,000
+  notes), and the links' styles read no graph state, so it never restyles all 20,000 of them. So is making the folder
+  regions again, at the load and as a drag moves notes (`praetorium:regions`: the grid and its image), and placing their
+  names again as the zoom changes (`praetorium:region-labels`).

@@ -18,7 +18,7 @@ function event(seq: number, kind: string): VaultEvent {
 }
 
 const note = (path: string, id: string | null, title: string, tags: string[] = []) =>
-  ({ path, id, title, type: null, status: null, tokens: 10, updated: null, tags, aliases: [] as string[] }) as const;
+  ({ path, id, title, type: null, status: null, active: true, tokens: 10, updated: null, tags, aliases: [] as string[] }) as const;
 
 const BEFORE: VaultGraph = {
   nodes: [note("Home.md", "n-home", "Home"), note("Git.md", "n-git", "Git"), note("Old.md", null, "Old"), { path: null, target: "Someday" }],
@@ -97,6 +97,19 @@ describe("the live graph keeping up with the vault", () => {
     expect(mergeGraph(live, fresh)).toEqual({ added: 0, removed: 0 });
     expect(live.size).toBe(3);
     expect(written).toEqual([]);
+  });
+
+  test("Task 3h: a note that goes out of use with its status unchanged (the schema's active statuses changed) is dimmed", () => {
+    const { graph: live } = buildGraph(BEFORE, new Map());
+    const retired: VaultGraph = {
+      ...BEFORE,
+      nodes: BEFORE.nodes.map((n) => (n.path === "Git.md" ? { ...n, active: false } : n)),
+    };
+    const { graph: fresh } = buildGraph(retired, positionsOf(live));
+    mergeGraph(live, fresh);
+    expect(live.getNodeAttribute("Git.md", "active")).toBe(false);
+    expect(live.getNodeAttribute("Home.md", "active")).toBe(true);
+    expect(live.getNodeAttribute("?Someday", "active")).toBe(true); // an unresolved target is never out of use
   });
 
   test("a link's count follows the vault, and a note emptied of links keeps its place", () => {

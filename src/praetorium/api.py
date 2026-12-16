@@ -25,7 +25,7 @@ from praetorium.leases import DEFAULT_TTL_S, MAX_HOLD_S, Lease, Leases, Scope, i
 from praetorium.links import Resolver
 from praetorium.parse import Note, Props, estimate_tokens
 from praetorium.query import parse_query
-from praetorium.schema import folder_matches, load_schema
+from praetorium.schema import Schema, folder_matches, load_schema
 from praetorium.search import NEAR_MISSES, UNITS, Hit, by_rank, fit, message_words, recall_query, render, search, why
 from praetorium.search import recall as recall_bullets
 from praetorium.store import Store, WriteResult
@@ -390,7 +390,7 @@ class Api:
         else:
             paths = set(index.meta)
             rows = index.all_links()
-        nodes = [_node(index.meta[p]) for p in sorted(paths)]
+        nodes = [_node(index.meta[p], index.schema) for p in sorted(paths)]
         edges: dict[tuple[str, str], dict] = {}
         unresolved: set[str] = set()
         for ln in rows:
@@ -453,7 +453,6 @@ class Api:
             return []
         resolver = Resolver(index.file_paths())
         names = {m.path: m.title for m in metas}
-        active = schema.active_statuses
         found = []
         for m in metas:
             color = _text(m, "color")
@@ -474,7 +473,7 @@ class Api:
                     "title": _text(m, "title"),
                     "summary": _text(m, "summary"),
                     "status": status,
-                    "active": status is None or status in active,
+                    "active": schema.is_active(status),
                     "color": color if color and COLOR.fullmatch(color) else None,
                     "avatar": avatar,
                     "avatar_version": avatar_version,
@@ -625,13 +624,16 @@ def _lease_json(lease: Lease, me: dict[str, Any]) -> dict:
     return lease.to_json(token=is_holder(lease, me))
 
 
-def _node(m: NoteMeta) -> dict:
+def _node(m: NoteMeta, schema: Schema) -> dict:
     return {
         "path": m.path,
         "id": m.id,
         "title": m.title,
         "type": m.prop("type"),
         "status": m.prop("status"),
+        # false for a superseded or archived note (Schema.is_active, the rule search and /agents use too): the graph
+        # draws it dimmer (Task 3h)
+        "active": schema.is_active(m.prop("status")),
         "tokens": m.tokens,
         "updated": m.prop("updated"),  # for the graph's freshness tint; None when the note has no `updated`
         "tags": m.tags,  # frontmatter tags first, then inline, unique, without "#"

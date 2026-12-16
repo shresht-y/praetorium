@@ -74,6 +74,7 @@ function sameNote(a: NodeAttributes, b: NodeAttributes): boolean {
     a.unresolved === b.unresolved &&
     a.type === b.type &&
     a.status === b.status &&
+    a.active === b.active &&
     a.updated === b.updated &&
     a.degree === b.degree &&
     a.hub === b.hub &&

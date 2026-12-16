@@ -35,6 +35,14 @@ class Schema:
     def active_statuses(self) -> set[str]:
         return set(self.raw.get("vault", {}).get("active_statuses", ["active"]))
 
+    def is_active(self, status: object) -> bool:
+        """Whether a note whose `status` property is `status` is active: searched by default, drawn at full strength
+        on the graph, a profile in use. A note with no status (missing, blank or not text) counts as status `active`,
+        so in a vault whose `active_statuses` leave `active` out, it isn't. One rule for search, `/graph` and
+        `/agents` (audit 3h L4)."""
+        text = status.strip() if isinstance(status, str) else ""
+        return (text or "active") in self.active_statuses
+
     @cached_property  # compiled once; the frozen dataclass still has an instance __dict__ for the cache
     def bullet_pattern(self) -> re.Pattern[str]:
         return re.compile(self.raw.get("bullets", {}).get("start_pattern", r"^\S"))

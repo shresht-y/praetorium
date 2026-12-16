@@ -254,12 +254,11 @@ def _bind_agents(index: VaultIndex, query: Query) -> None:
 def _allowed(index: VaultIndex, query: Query, include_all: bool) -> list[NoteMeta]:
     """Notes that pass the status rule and the query's top-level note filters."""
     status_free = include_all or query.filters_status()
-    active = index.schema.active_statuses
     filters = query.note_filters()
     return [
         m
         for m in index.meta.values()
-        if (status_free or (m.prop("status") or "active") in active) and query.accepts_filters(m, filters)
+        if (status_free or index.schema.is_active(m.prop("status"))) and query.accepts_filters(m, filters)
     ]
 
 

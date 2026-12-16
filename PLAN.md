@@ -261,7 +261,7 @@ bypass the locks, presence and schema checks and turn every concurrent edit into
 
 | Screen | Contents |
 |---|---|
-| **Live graph** | The vault graph with filters, color groups and local-graph mode. Live presence: a note's ring shows its state (reading, editing, waiting), with a legend, and edges pulse when an agent walks them. Side panel: each agent with its avatar, state and note; picking a note focuses the panel on it (the agents on it, its lease and queue, summary and links each way) until the pick is cleared |
+| **Live graph** | The vault graph with filters, color groups and local-graph mode. Live presence: a note's ring shows its state (reading, editing, waiting), with a legend; each agent's badge rides the links it walks and leaves a fading trail, touched notes glow and cool, and a save flashes (Task 3h). Side panel: each agent with its avatar, state and note; picking a note focuses the panel on it (the agents on it, its lease and queue, summary and links each way) until the pick is cleared |
 | **Search** | The query box with the grammar and filter menus that add grammar terms, results with breadcrumbs, token costs and why each matched, a preview (summary, links, full note), and the "what an agent would get" toggle. The recall inspector lives here |
 | **Notes** | A folder tree and the reading view (rendered markdown, backlinks, outline, hover preview, properties shown read-only with the agents who wrote the note); the editor in Phase 5 |
 | **Agents** | Profiles (avatar, color, role, what it does, who it reports to), the current activity and lease for each, its recent sessions and edits. Read-only in Phase 3; editing and the role graph with handoff edges, drawn from legion's graph definition, in Phase 4 |
@@ -447,7 +447,12 @@ run alongside Phases 3–5, once Phase 2 is done.
        when first opened (owner decision 2026-12-14). The engine's refused connections found in its re-check are #51,
        to be fixed next.
      - **3h, the living graph: agent trails, afterglow, flash on save and zero gravity** (issue #44; added
-       2026-12-09, owner decision), with folder regions and memory strength.
+       2026-12-09, owner decision; built 2026-12-16): each agent's badge rides the links it walks, hop or jump, and
+       leaves a five-step trail that fades over five minutes; touched notes glow and cool; a save flashes once; zero
+       gravity drag after Obsidian (neighbours follow on springs, a release glides to rest, places saved; d3-force
+       loaded on the first drag); hover focus; folder regions as a soft density tint with names placed clear of
+       notes on screen; memory strength (brightness from links, `active` on `GET /graph` by one active-status rule
+       shared with search and `/agents`). Watched live through a real legion run on a copy of the real vault.
      - **3i, Sources** (issue #30) and **3j, `read --active` and the current-state toggle** (issue #31), from
        "Sources, lint and current state".
      - **3k, property rules in the schema** (issue #40; added 2026-12-08, owner decision during 3b): writes check

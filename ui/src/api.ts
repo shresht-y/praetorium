@@ -210,6 +210,7 @@ export interface GraphNote {
   title: string;
   type: string | null;
   status: string | null;
+  active: boolean; // false when `status` is set and isn't one of the vault's active statuses: drawn dimmer (Task 3h)
   tokens: number;
   updated: string | null; // its `updated` property as written, usually YYYY-MM-DD
   tags: string[];

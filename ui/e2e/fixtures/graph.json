@@ -6,6 +6,7 @@
       "title": "Home",
       "type": "moc",
       "status": "active",
+      "active": true,
       "tokens": 151,
       "updated": null,
       "tags": [],
@@ -17,6 +18,7 @@
       "title": "Docker",
       "type": "knowledge",
       "status": "active",
+      "active": true,
       "tokens": 253,
       "updated": "2026-11-15",
       "tags": [
@@ -34,6 +36,7 @@
       "title": "Git",
       "type": "knowledge",
       "status": "active",
+      "active": true,
       "tokens": 344,
       "updated": "2026-11-18",
       "tags": [
@@ -51,6 +54,7 @@
       "title": "GitHub Actions",
       "type": "knowledge",
       "status": "active",
+      "active": true,
       "tokens": 268,
       "updated": "2026-11-22",
       "tags": [
@@ -69,6 +73,7 @@
       "title": "Old tricks",
       "type": "knowledge",
       "status": "archived",
+      "active": false,
       "tokens": 93,
       "updated": "2026-09-01",
       "tags": [
@@ -82,6 +87,7 @@
       "title": "Python packaging",
       "type": "knowledge",
       "status": "active",
+      "active": true,
       "tokens": 308,
       "updated": "2026-11-19",
       "tags": [
@@ -101,6 +107,7 @@
       "title": "SQLite",
       "type": "knowledge",
       "status": "active",
+      "active": true,
       "tokens": 378,
       "updated": "2026-11-20",
       "tags": [
@@ -119,6 +126,7 @@
       "title": "Windows",
       "type": "knowledge",
       "status": "active",
+      "active": true,
       "tokens": 318,
       "updated": "2026-11-21",
       "tags": [
@@ -136,6 +144,7 @@
       "title": "invoice-cli",
       "type": "project",
       "status": "active",
+      "active": true,
       "tokens": 217,
       "updated": "2026-11-16",
       "tags": [
@@ -151,6 +160,7 @@
       "title": "weather-app",
       "type": "project",
       "status": "active",
+      "active": true,
       "tokens": 283,
       "updated": "2026-11-23",
       "tags": [

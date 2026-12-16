@@ -17,6 +17,7 @@ const node = (path: string, aliases: string[] = []) => ({
   title: path.replace(/^.*\//u, "").replace(/\.md$/u, ""),
   type: null,
   status: null,
+  active: true,
   tokens: 10,
   updated: null,
   tags: [],

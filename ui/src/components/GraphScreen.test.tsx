@@ -103,6 +103,7 @@ const VAULT: VaultGraph = {
       title: "Home",
       type: "moc",
       status: "active",
+      active: true,
       tokens: 40,
       updated: null,
       tags: [],
@@ -114,6 +115,7 @@ const VAULT: VaultGraph = {
       title: "Git",
       type: null,
       status: null,
+      active: true,
       tokens: 90,
       updated: null,
       tags: [],
@@ -330,6 +332,7 @@ describe("the live graph screen", () => {
         title: "Linux",
         type: null,
         status: null,
+        active: true,
         tokens: 9,
         updated: null,
         tags: [],
@@ -435,7 +438,7 @@ describe("the live graph screen", () => {
     ).toEqual(["moss"]);
   });
 
-  test("presence: rings in each agent's state, one per note, a legend counting them, and a walk", async () => {
+  test("presence: rings in each agent's state, one per note, a legend counting them, and a hop", async () => {
     fakeEngine(true).graph = VAULT;
     const { events } = show(<GraphScreen />);
     await screen.findByText(/2 notes/);
@@ -450,8 +453,14 @@ describe("the live graph screen", () => {
       scene?.rings.map(({ note, state, agents }) => [note, state, agents]),
     ).toEqual([["Git.md", "editing", ["finch", "iris", "moss"]]]);
     expect(
-      scene?.walks.map(({ agent, from, to }) => [agent, from, to]),
-    ).toEqual([["moss", "Home.md", "Git.md"]]);
+      scene?.hops.map(({ agent, from, to, linked }) => [agent, from, to, linked]),
+    ).toEqual([
+      ["moss", null, "Home.md", false], // moss shows up on Home... (a lease or a wait isn't a step)
+      ["moss", "Home.md", "Git.md", true], // ...and walks the link to Git
+    ]);
+    expect(scene?.reduced).toBe(false);
+    expect(scene?.touches.has("Home.md")).toBe(true); // both notes moss read glow
+    expect(scene?.touches.has("Git.md")).toBe(true);
     const legend = screen.getByRole("list", { name: "Presence" });
     const counts = [...legend.querySelectorAll("li")].map((li) => [
       li.dataset.state,
@@ -499,6 +508,7 @@ describe("the live graph screen", () => {
           title: "Linux",
           type: null,
           status: null,
+          active: true,
           tokens: 5,
           updated: null,
           tags: [],
@@ -575,6 +585,39 @@ describe("the live graph screen", () => {
       layout.runs[0]?.done();
     });
     expect(renderer.frozen.at(-1)).toBe(true);
+  });
+
+  test("zero gravity: no drag while a layout places notes; a drag's end saves positions, and a refresh waits for it", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const engine = fakeEngine(true);
+    engine.graph = VAULT;
+    const fetches = () =>
+      engine.calls.filter((call) => call.includes("/graph")).length;
+    const { events } = show(<GraphScreen />);
+    await screen.findByText(/laying out/);
+    await onDrawing((handlers) => {
+      expect(handlers.canDrag()).toBe(false); // the first layout is placing notes
+    });
+    act(() => {
+      layout.runs[0]?.done();
+    });
+    await onDrawing((handlers) => {
+      expect(handlers.canDrag()).toBe(true);
+      handlers.onDragging(true); // a drag: nothing is fetched until it comes to rest
+    });
+    events.push(event("moss", "append", "Git.md"));
+    await act(() => vi.advanceTimersByTimeAsync(10 * REFETCH_DEBOUNCE_MS));
+    expect(fetches()).toBe(1);
+    // it comes to rest where the reader left it: saved
+    await onDrawing((handlers) => {
+      renderer.graph?.mergeNodeAttributes("Git.md", { x: 123, y: 45 });
+      handlers.onMoved();
+      handlers.onDragging(false);
+    });
+    const saved = JSON.parse(localStorage.getItem(POSITIONS_KEY) ?? "{}") as Record<string, number[]>;
+    expect(saved["n-git"]).toEqual([123, 45]);
+    await act(() => vi.advanceTimersByTimeAsync(10 * REFETCH_DEBOUNCE_MS));
+    expect(fetches()).toBe(2); // and now the change is fetched
   });
 
   test("audit L3: one /graph request at a time; a change while one is out is fetched after it answers", async () => {

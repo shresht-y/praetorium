@@ -1,7 +1,7 @@
 // Presence drawn over the graph (Task 3c), on a 2D canvas above sigma's WebGL layers: a note an agent is on drawn
 // hollow and labelled, its ring in its state's color (reading green, editing amber, waiting dashed with an hourglass,
-// as in the concept art), a count when more than one agent is on it, and a pulse along an edge an agent walks. All of
-// it here, none in sigma: agents at work never make the WebGL graph redraw, so presence costs the same at any vault
+// as in the concept art), a count when more than one agent is on it; and (Task 3h) each agent's badge riding the links
+// it walks, its trail, the glow of notes touched lately and the flash of a save. All of it here, none in sigma: agents at work never make the WebGL graph redraw, so presence costs the same at any vault
 // size (increment 7). The renderer works out where each node is on screen; this file only draws.
 import type { ActiveState } from "../presence.ts";
 
@@ -26,15 +26,6 @@ export interface ScreenRing {
   state: ActiveState;
   count: number;
   alpha: number;
-}
-
-export interface ScreenPulse {
-  x1: number;
-  y1: number;
-  x2: number;
-  y2: number;
-  progress: number; // 0 to 1, from the first note to the second
-  color: string;
 }
 
 /** A color a canvas can use: a `var(--token)` (as a badge color is) read from the tokens in effect on `element`; any
@@ -151,22 +142,146 @@ export function drawRing(ctx: CanvasRenderingContext2D, ring: ScreenRing, colors
   ctx.restore();
 }
 
-export function drawPulse(ctx: CanvasRenderingContext2D, pulse: ScreenPulse): void {
-  const fade = 1 - pulse.progress;
-  const x = pulse.x1 + (pulse.x2 - pulse.x1) * pulse.progress;
-  const y = pulse.y1 + (pulse.y2 - pulse.y1) * pulse.progress;
+// --- the living graph (Task 3h): trails, badges, glows and flashes -------------------------------------------------
+
+export interface Point2 {
+  x: number;
+  y: number;
+}
+
+export const JUMP_BOW = 0.2; // a jump's arc is drawn toward a point this share of its length to one side (it peaks at half)
+
+/** The point `t` (0…1) of the way from `a` to `b`: straight along a link, or along a jump's arc, which bows to the
+ * left of the way it goes, so a jump back and forth draws two arcs rather than one. */
+export function along(a: Point2, b: Point2, linked: boolean, t: number): Point2 {
+  if (linked) return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
+  const cx = (a.x + b.x) / 2 + (b.y - a.y) * JUMP_BOW;
+  const cy = (a.y + b.y) / 2 - (b.x - a.x) * JUMP_BOW;
+  const u = 1 - t;
+  return { x: u * u * a.x + 2 * u * t * cx + t * t * b.x, y: u * u * a.y + 2 * u * t * cy + t * t * b.y };
+}
+
+export const BADGE_R = 8; // an agent's badge: a disc this big
+export const BADGE_GAP = 3; // above its note, this far clear of the node (and its ring)
+
+/** Where a badge rests on a note: above it, clear of its ring, the label (right), the hourglass (upper left) and the
+ * count (lower left); several agents on one note sit side by side, `slot` of `of`. */
+export function badgeRest(at: { x: number; y: number; r: number }, slot = 0, of = 1): Point2 {
+  return { x: at.x + (slot - (of - 1) / 2) * (2 * BADGE_R + 2), y: at.y - at.r - BADGE_R - BADGE_GAP };
+}
+
+export interface ScreenTrail {
+  a: Point2;
+  b: Point2;
+  linked: boolean;
+  progress: number; // drawn from a to this far toward b
+  color: string;
+  alpha: number;
+}
+
+/** One step of a trail: a line along the link it took, or a faint dotted arc for a jump. */
+export function drawTrail(ctx: CanvasRenderingContext2D, trail: ScreenTrail): void {
+  if (trail.alpha <= 0 || trail.progress <= 0) return;
   ctx.save();
-  ctx.strokeStyle = pulse.color;
-  ctx.globalAlpha = 0.7 * fade;
-  ctx.lineWidth = 2;
+  ctx.strokeStyle = trail.color;
+  ctx.lineCap = "round";
   ctx.beginPath();
-  ctx.moveTo(pulse.x1, pulse.y1);
-  ctx.lineTo(pulse.x2, pulse.y2);
+  ctx.moveTo(trail.a.x, trail.a.y);
+  if (trail.linked) {
+    ctx.globalAlpha = 0.85 * trail.alpha;
+    ctx.lineWidth = 2.5;
+    const end = along(trail.a, trail.b, true, trail.progress);
+    ctx.lineTo(end.x, end.y);
+  } else {
+    ctx.globalAlpha = 0.55 * trail.alpha;
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([2, 4]);
+    const parts = Math.max(2, Math.ceil(16 * trail.progress));
+    for (let i = 1; i <= parts; i++) {
+      const p = along(trail.a, trail.b, false, (trail.progress * i) / parts);
+      ctx.lineTo(p.x, p.y);
+    }
+  }
   ctx.stroke();
-  ctx.globalAlpha = Math.min(1, 0.4 + fade);
-  ctx.fillStyle = pulse.color;
+  ctx.restore();
+}
+
+export interface ScreenBadge extends Point2 {
+  label: string; // the agent's initials
+  fill: string;
+  text: string;
+  image: HTMLImageElement | null; // its profile picture, once loaded
+  edge: string; // the outline, so it stands clear of what is under it
+  alpha: number;
+}
+
+/** An agent's badge: its profile picture in a disc, else its initials on its color, as the agents list draws it. */
+export function drawBadge(ctx: CanvasRenderingContext2D, badge: ScreenBadge): void {
+  if (badge.alpha <= 0) return;
+  ctx.save();
+  ctx.globalAlpha = badge.alpha;
   ctx.beginPath();
-  ctx.arc(x, y, 3.5, 0, 2 * Math.PI);
+  ctx.arc(badge.x, badge.y, BADGE_R, 0, 2 * Math.PI);
+  ctx.fillStyle = badge.fill;
   ctx.fill();
+  if (badge.image !== null) {
+    ctx.save();
+    ctx.clip();
+    ctx.drawImage(badge.image, badge.x - BADGE_R, badge.y - BADGE_R, 2 * BADGE_R, 2 * BADGE_R);
+    ctx.restore();
+  } else {
+    ctx.fillStyle = badge.text;
+    ctx.font = "600 8px sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(badge.label, badge.x, badge.y + 0.5);
+  }
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = badge.edge;
+  ctx.stroke();
+  ctx.restore();
+}
+
+/** `#rgb` or `#rrggbb` as `rgba(…)` with alpha `a`; anything else as it is. */
+export function withAlpha(hex: string, a: number): string {
+  const m = /^#([\da-f]{3}|[\da-f]{6})$/iu.exec(hex.trim());
+  if (m === null) return hex;
+  const h = m[1] ?? "";
+  const full = h.length === 3 ? h.replace(/./gu, "$&$&") : h;
+  const [r, g, b] = [0, 2, 4].map((i) => parseInt(full.slice(i, i + 2), 16));
+  return `rgba(${String(r)}, ${String(g)}, ${String(b)}, ${String(a)})`;
+}
+
+export const GLOW_REACH = 2.6; // a glow spreads this many radii out from its node
+
+/** Afterglow: a soft halo around a note, as strong as `alpha`. */
+export function drawGlow(ctx: CanvasRenderingContext2D, at: { x: number; y: number; r: number }, color: string, alpha: number): void {
+  if (alpha <= 0) return;
+  const outer = at.r * GLOW_REACH + 6;
+  const gradient = ctx.createRadialGradient(at.x, at.y, at.r, at.x, at.y, outer);
+  gradient.addColorStop(0, withAlpha(color, 0.55 * alpha));
+  gradient.addColorStop(1, withAlpha(color, 0));
+  ctx.save();
+  ctx.fillStyle = gradient;
+  ctx.beginPath(); // around the node, not over it: the note keeps its own color
+  ctx.arc(at.x, at.y, outer, 0, 2 * Math.PI);
+  ctx.arc(at.x, at.y, at.r, 0, 2 * Math.PI, true);
+  ctx.fill("evenodd");
+  ctx.restore();
+}
+
+export const FLASH_REACH = 14; // a flash's ring grows this many pixels out from its node
+
+/** Flash on save: a ring that grows out from the note and fades, once. */
+export function drawFlash(ctx: CanvasRenderingContext2D, at: { x: number; y: number; r: number }, color: string, progress: number): void {
+  if (progress < 0 || progress >= 1) return;
+  const out = 1 - (1 - progress) ** 3; // fast, then slowing
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.globalAlpha = 1 - progress;
+  ctx.lineWidth = 0.5 + 2.5 * (1 - progress);
+  ctx.beginPath();
+  ctx.arc(at.x, at.y, at.r + 2 + FLASH_REACH * out, 0, 2 * Math.PI);
+  ctx.stroke();
   ctx.restore();
 }

@@ -189,3 +189,69 @@ def test_graph_nodes_carry_aliases(vault):
         nodes = {n["path"]: n for n in api.graph()["nodes"] if n["path"]}
     assert nodes["Knowledge/SQLite.md"]["aliases"] == ["sqlite3", "FTS5"]
     assert nodes["Projects/demo-app.md"]["aliases"] == ["demo"] and nodes["Home.md"]["aliases"] == []
+
+
+def test_3h_graph_nodes_say_whether_their_status_is_active(vault):
+    """The live graph draws a note whose status isn't one of the schema's active statuses (superseded, archived)
+    dimmer (Task 3h): `/graph` says so with `active`, by the rule `/agents` uses for profiles. A note with no status,
+    or a blank one, is active; unresolved targets stay bare."""
+    (vault / "Old.md").write_text("---\nstatus: superseded\n---\nReplaced by [[Home]].\n", encoding="utf-8")
+    (vault / "Blank.md").write_text("---\nstatus: ' '\n---\nNo status to speak of. [[Nowhere yet]]\n", encoding="utf-8")
+    with Api(vault) as api:
+        nodes = {n["path"] or n["target"]: n for n in api.graph()["nodes"]}
+    assert nodes["Old.md"]["active"] is False and nodes["Old.md"]["status"] == "superseded"
+    assert nodes["Blank.md"]["active"] is True
+    assert nodes["Home.md"]["active"] is True
+    assert "active" not in nodes["Nowhere yet"]
+
+
+def test_3h_graph_active_follows_the_schemas_active_statuses(vault):
+    """A vault that counts `draft` as active too: a draft note is drawn at full strength."""
+    schema = vault / ".praetorium" / "schema.toml"  # a vault table replaces the default one whole
+    schema.parent.mkdir(exist_ok=True)
+    schema.write_text(
+        '[vault]\nskip_dirs = ["Templates", ".obsidian", ".praetorium", ".git", ".trash"]\n'
+        'active_statuses = ["active", "draft"]\ndrafts_folder = "Inbox/drafts"\n',
+        encoding="utf-8",
+    )
+    (vault / "Draft.md").write_text("---\nstatus: draft\n---\nStill being written.\n", encoding="utf-8")
+    with Api(vault) as api:
+        nodes = {n["path"]: n for n in api.graph()["nodes"] if n["path"]}
+    assert nodes["Draft.md"]["active"] is True
+
+
+def test_l4_search_graph_and_agents_agree_on_a_note_with_no_status(vault):
+    """In a vault whose `active_statuses` leave `active` out, a note with no status isn't active anywhere: search
+    leaves it out by default, `/graph` draws it dimmer, and `/agents` counts such a profile retired. A blank status is
+    no status (audit 3h L4)."""
+    schema = vault / ".praetorium" / "schema.toml"
+    schema.parent.mkdir(exist_ok=True)
+    schema.write_text(
+        '[vault]\nskip_dirs = ["Templates", ".obsidian", ".praetorium", ".git", ".trash"]\n'
+        'active_statuses = ["current"]\ndrafts_folder = "Inbox/drafts"\n',
+        encoding="utf-8",
+    )
+    (vault / "Bare.md").write_text("Quokka notes with no status.\n", encoding="utf-8")
+    (vault / "Blank.md").write_text("---\nstatus: ' '\n---\nQuokka notes with a blank status.\n", encoding="utf-8")
+    (vault / "Now.md").write_text("---\nstatus: current\n---\nQuokka notes in use.\n", encoding="utf-8")
+    (vault / "Agents").mkdir(exist_ok=True)
+    (vault / "Agents" / "Wren.md").write_text("---\ntype: agent\nrole: research\n---\n## Summary\n", encoding="utf-8")
+    with Api(vault) as api:
+        nodes = {n["path"]: n for n in api.graph()["nodes"] if n["path"]}
+        found = {r["note"] for r in api.search("quokka", unit="note")["results"]}
+        every = {r["note"] for r in api.search("quokka", unit="note", include_all=True)["results"]}
+        profiles = {p["name"]: p["active"] for p in api.agents()["profiles"]}
+    assert (nodes["Bare.md"]["active"], nodes["Blank.md"]["active"], nodes["Now.md"]["active"]) == (False, False, True)
+    assert found == {"Now.md"}
+    assert every == {"Bare.md", "Blank.md", "Now.md"}
+    assert profiles["Wren"] is False
+
+
+def test_l4_a_note_with_no_status_is_active_by_default(vault):
+    """The default schema lists `active`: a note with no status, or a blank one, is found and drawn in full."""
+    (vault / "Blank.md").write_text("---\nstatus: ' '\n---\nQuokka notes with a blank status.\n", encoding="utf-8")
+    with Api(vault) as api:
+        nodes = {n["path"]: n for n in api.graph()["nodes"] if n["path"]}
+        found = {r["note"] for r in api.search("quokka", unit="note")["results"]}
+    assert nodes["Blank.md"]["active"] is True
+    assert found == {"Blank.md"}

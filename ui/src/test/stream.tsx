@@ -14,6 +14,7 @@ export function stream() {
     events: [],
     sightings: new Map(),
     profiles: [],
+    backlog: 0,
   };
   const listeners = new Set<() => void>();
   const client = {

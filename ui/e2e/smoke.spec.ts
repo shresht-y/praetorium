@@ -1,7 +1,7 @@
 // Smoke tests: the built UI in a real browser, against the fake engine replaying a recorded event stream.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, type Locator, type Page, test } from "@playwright/test";
+import { type APIRequestContext, expect, type Locator, type Page, test } from "@playwright/test";
 import { FAKE_PORT, FAKE_TOKEN, FAKE_VAULT } from "./constants.ts";
 
 // Anything the engine's Content-Security-Policy blocks fails the test: the browser reports it on the console (L4).
@@ -415,7 +415,7 @@ test("the live graph draws the vault, lays it out once, and opens as it was left
     .toBeNull();
 });
 
-test("the live graph shows presence: rings in each state, the legend's counts, and a walked edge's pulse", async ({
+test("the live graph shows presence: rings in each state, the legend's counts, and a badge riding a link", async ({
   page,
   request,
 }) => {
@@ -433,18 +433,21 @@ test("the live graph shows presence: rings in each state, the legend's counts, a
       .locator(`li[data-state=${state}]`);
   expect((await request.post("/__fake/replay")).ok()).toBe(true);
 
-  // scout reads Home, then SQLite, which Home links to: the edge pulses, and SQLite is rung as being read
+  // scout reads Home, then SQLite, which Home links to: its badge rides the link and rests on SQLite, leaving a
+  // trail, both notes glow, and SQLite is rung as being read
   await expect
-    .poll(() => overlay.getAttribute("data-pulses"), {
-      intervals: [50],
+    .poll(() => overlay.getAttribute("data-badges"), {
+      intervals: [20],
       timeout: 5_000,
     })
-    .toBe("Home.md>Knowledge/SQLite.md");
-  const pulseStart = Date.now();
+    .toContain("scout@Home.md>Knowledge/SQLite.md");
   await expect
-    .poll(() => overlay.getAttribute("data-pulses"), { intervals: [50] })
-    .toBe("");
-  expect(Date.now() - pulseStart).toBeGreaterThan(800); // played from its start: PULSE_MS is 1.2 s
+    .poll(() => overlay.getAttribute("data-badges"), { intervals: [50] })
+    .toContain("scout@Knowledge/SQLite.md");
+  expect(await overlay.getAttribute("data-trails")).toContain(
+    "scout:Home.md>Knowledge/SQLite.md",
+  );
+  expect(await overlay.getAttribute("data-glows")).toContain("Home.md:r");
   await expect
     .poll(rings, { intervals: [50] })
     .toContain("Knowledge/SQLite.md:reading:1");
@@ -464,7 +467,495 @@ test("the live graph shows presence: rings in each state, the legend's counts, a
   await expect
     .poll(rings, { intervals: [50], timeout: 6_000 })
     .toContain("Knowledge/Git.md:editing:2");
-  expect(await overlay.getAttribute("data-pulses")).toBe(""); // the pulse played once
+  await expect // keeper's append glows as a write
+    .poll(() => overlay.getAttribute("data-glows"), { intervals: [50] })
+    .toContain("Knowledge/Git.md:w");
+});
+
+/** Keep every value the overlay's data attributes take, so a test can read a sequence it would miss by polling. */
+async function recordOverlay(page: Page): Promise<() => Promise<Record<string, string[]>>> {
+  await page.locator("canvas.graph-presence").evaluate((canvas) => {
+    const seen: Record<string, string[]> = {};
+    (window as unknown as { overlaySeen: typeof seen }).overlaySeen = seen;
+    new MutationObserver((records) => {
+      for (const record of records) {
+        const name = record.attributeName ?? "";
+        (seen[name] ??= []).push(canvas.getAttribute(name) ?? "");
+      }
+    }).observe(canvas, { attributes: true });
+  });
+  return () =>
+    page.evaluate(
+      () => (window as unknown as { overlaySeen: Record<string, string[]> }).overlaySeen,
+    );
+}
+
+const QUICK_READS = [
+  "Home.md",
+  "Knowledge/SQLite.md", // five hops along links: Home is linked to each of the others
+  "Home.md",
+  "Knowledge/Git.md",
+  "Home.md",
+  "Knowledge/Windows.md",
+  "Knowledge/Docker.md", // and a jump: Windows doesn't link to Docker
+].map((note) => ({ agent: "scout", role: "research", session: "scout-9", kind: "read", note }));
+
+test("the living graph: five quick linked reads play as five hops in order, leaving a trail; an unlinked read jumps", async ({
+  page,
+  request,
+}) => {
+  expect((await request.post("/__fake/reset?play=0")).ok()).toBe(true);
+  await signIn(page, "/app/");
+  const graph = page.locator("section.graph");
+  await expect(graph).toHaveAttribute("data-layout", "settled", { timeout: 10_000 });
+  const overlay = graph.locator("canvas.graph-presence");
+  const recorded = await recordOverlay(page);
+  const burst = await request.post("/__fake/burst", { data: { rate: 10, events: QUICK_READS } }); // 100 ms apart
+  expect(burst.ok()).toBe(true);
+  await expect
+    .poll(() => overlay.getAttribute("data-badges"), { intervals: [50], timeout: 8_000 })
+    .toBe("scout@Knowledge/Docker.md"); // the badge rests on the last note it reached
+  const moving = (await recorded())["data-badges"]?.filter((value) => /[>~]/u.test(value)) ?? [];
+  expect(moving.filter((value, i) => value !== moving[i - 1])).toEqual([
+    "scout@Home.md>Knowledge/SQLite.md",
+    "scout@Knowledge/SQLite.md>Home.md",
+    "scout@Home.md>Knowledge/Git.md",
+    "scout@Knowledge/Git.md>Home.md",
+    "scout@Home.md>Knowledge/Windows.md",
+    "scout@Knowledge/Windows.md~Knowledge/Docker.md", // the jump
+  ]); // every hop, in order, none skipped
+  expect(await overlay.getAttribute("data-trails")).toBe(
+    "scout:" +
+      [
+        "Knowledge/SQLite.md>Home.md",
+        "Home.md>Knowledge/Git.md",
+        "Knowledge/Git.md>Home.md",
+        "Home.md>Knowledge/Windows.md",
+        "Knowledge/Windows.md~Knowledge/Docker.md",
+      ].join(","), // the last five steps
+  );
+  const glows = (await overlay.getAttribute("data-glows")) ?? "";
+  for (const note of new Set(QUICK_READS.map((read) => read.note))) expect(glows).toContain(`${note}:r`);
+  await page.screenshot({ path: test.info().outputPath("trail.png") });
+});
+
+test("the living graph under reduced motion: no badge travels and nothing flashes; the trail is drawn still", async ({
+  page,
+  request,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  expect((await request.post("/__fake/reset?play=0")).ok()).toBe(true);
+  await signIn(page, "/app/");
+  const graph = page.locator("section.graph");
+  await expect(graph).toHaveAttribute("data-layout", "settled", { timeout: 10_000 });
+  const overlay = graph.locator("canvas.graph-presence");
+  const recorded = await recordOverlay(page);
+  const write = { agent: "scout", role: "research", session: "scout-9", kind: "append", note: "Knowledge/Docker.md" };
+  const burst = await request.post("/__fake/burst", { data: { rate: 10, events: [...QUICK_READS, write] } });
+  expect(burst.ok()).toBe(true);
+  await expect
+    .poll(() => overlay.getAttribute("data-glows"), { intervals: [50], timeout: 8_000 })
+    .toContain("Knowledge/Docker.md:w");
+  const seen = await recorded();
+  expect(seen["data-badges"]?.some((value) => /[>~]/u.test(value))).toBe(false); // straight to each note
+  expect(seen["data-flashes"]?.some((value) => value !== "") ?? false).toBe(false);
+  expect(await overlay.getAttribute("data-trails")).toContain("Knowledge/Windows.md~Knowledge/Docker.md");
+});
+
+test("zero gravity: a dragged note pulls its neighbours along, floats to rest, and keeps its place across a reload", async ({
+  page,
+  request,
+}) => {
+  expect((await request.post("/__fake/reset?play=0")).ok()).toBe(true);
+  await signIn(page, "/app/");
+  const graph = page.locator("section.graph");
+  await expect(graph).toHaveAttribute("data-layout", "settled", { timeout: 10_000 });
+  const canvas = graph.locator(".graph-canvas");
+  const overlay = graph.locator("canvas.graph-presence");
+  const saved = async () =>
+    JSON.parse(
+      (await page.evaluate(() => localStorage.getItem("praetorium.graph.positions.v1"))) ?? "{}",
+    ) as Record<string, [number, number]>;
+  const before = await saved();
+  // an agent on Git rings it, which puts its place on screen in the overlay's data-points
+  const read = { agent: "scout", role: "research", kind: "read", note: "Knowledge/Git.md" };
+  expect((await request.post("/__fake/event", { data: read })).ok()).toBe(true);
+  await expect.poll(() => overlay.getAttribute("data-points"), { timeout: 5_000 }).toContain("Knowledge/Git.md@");
+  const entry = ((await overlay.getAttribute("data-points")) ?? "").split("|").find((e) => e.startsWith("Knowledge/Git.md@"));
+  const [x = 0, y = 0] = (entry?.split("@")[1] ?? "").split(",").map(Number);
+  const box = await canvas.boundingBox();
+  if (box === null) throw new Error("no canvas");
+
+  // hold Git and move it 120 px right and 60 down, in small steps, as a hand does
+  await page.mouse.move(box.x + x, box.y + y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + x + 120, box.y + y + 60, { steps: 24 });
+  await expect(canvas).toHaveAttribute("data-drag", "held");
+  const gitOnScreen = async () => {
+    const at = ((await overlay.getAttribute("data-points")) ?? "").split("|").find((e) => e.startsWith("Knowledge/Git.md@"));
+    const [gx = Number.NaN, gy = Number.NaN] = (at?.split("@")[1] ?? "").split(",").map(Number);
+    return { x: gx, y: gy };
+  };
+  const letGo = { x: x + 120, y: y + 60 }; // under the pointer: sigma keeps the held note there
+  await page.mouse.up();
+  await expect(canvas).toHaveAttribute("data-drag", "idle", { timeout: 8_000 }); // floated, then still
+  // it glided on past where it was let go, the way the pointer was going (audit 3h L5)
+  const rest = await gitOnScreen();
+  const along = ((rest.x - letGo.x) * 120 + (rest.y - letGo.y) * 60) / Math.hypot(120, 60);
+  expect(along, `glided ${along.toFixed(1)} px`).toBeGreaterThan(5); // about 8 with the throw; 3 without it, from the springs alone
+  expect((await canvas.getAttribute("data-selected")) ?? "").toBe(""); // a drag isn't a click: nothing picked
+
+  const after = await saved();
+  const moved = (key: string) => {
+    const [x0 = 0, y0 = 0] = before[key] ?? [];
+    const [x1 = 0, y1 = 0] = after[key] ?? [];
+    return Math.hypot(x1 - x0, y1 - y0);
+  };
+  const keys = Object.keys(before);
+  const git = keys.find((key) => moved(key) === Math.max(...keys.map(moved))) ?? "";
+  expect(git).toBe("Knowledge/Git.md"); // Git moved most (audit 3h L5)...
+  expect(moved(git)).toBeGreaterThan(0);
+  expect(keys.filter((key) => key !== git && moved(key) > 0).length).toBeGreaterThan(0); // ...and pulled others along
+
+  await page.reload();
+  await expect(graph).toHaveAttribute("data-layout", "settled", { timeout: 10_000 });
+  expect(await saved()).toEqual(after); // the picture stays as it was left: no layout ran again
+});
+
+test("audit l2: a click that moves a pixel or two picks the note, and starts no drag", async ({ page, request }) => {
+  expect((await request.post("/__fake/reset?play=0")).ok()).toBe(true);
+  await signIn(page, "/app/");
+  const graph = page.locator("section.graph");
+  await expect(graph).toHaveAttribute("data-layout", "settled", { timeout: 10_000 });
+  const canvas = graph.locator(".graph-canvas");
+  const git = await placeOf(page, request, "Knowledge/Git.md");
+  await page.waitForTimeout(600);
+  const saved = () => page.evaluate(() => localStorage.getItem("praetorium.graph.positions.v1"));
+  const before = await saved();
+  const seen = await recordGraph(page);
+  // a shaky hand: down, two small moves, up, all within 3 px
+  await page.mouse.move(git.x, git.y);
+  await page.mouse.down();
+  await page.mouse.move(git.x + 1, git.y);
+  await page.mouse.move(git.x + 2, git.y + 1);
+  await page.mouse.up();
+  await expect(canvas).toHaveAttribute("data-selected", "Knowledge/Git.md");
+  await page.waitForTimeout(500);
+  expect((await seen())["data-drag"] ?? [], "no drag, no settle").toEqual([]);
+  expect(await canvas.getAttribute("data-drag")).toBe("idle");
+  expect(await saved()).toBe(before); // nothing moved, nothing saved
+  // the note is where it was: the overlay's ring is drawn at the same spot
+  const again = await placeOf(page, request, "Knowledge/Git.md");
+  expect(Math.hypot(again.x - git.x, again.y - git.y)).toBeLessThan(0.5);
+});
+
+/** Every value the graph's own attributes take from now on (the browser tests can't see into its WebGL canvas). */
+async function recordGraph(page: Page): Promise<() => Promise<Record<string, string[]>>> {
+  await page.locator("section.graph .graph-canvas").evaluate((element) => {
+    const seen: Record<string, string[]> = {};
+    (window as unknown as { graphSeen: typeof seen }).graphSeen = seen;
+    new MutationObserver((records) => {
+      for (const record of records) {
+        const name = record.attributeName ?? "";
+        (seen[name] ??= []).push(element.getAttribute(name) ?? "");
+      }
+    }).observe(element, { attributes: true });
+  });
+  return () => page.evaluate(() => (window as unknown as { graphSeen: Record<string, string[]> }).graphSeen);
+}
+
+/** Where a note is on screen: an agent reading it rings it, and the overlay says where each ringed note is. */
+async function placeOf(page: Page, request: APIRequestContext, note: string): Promise<{ x: number; y: number }> {
+  const read = { agent: "scout", role: "research", kind: "read", note };
+  expect((await request.post("/__fake/event", { data: read })).ok()).toBe(true);
+  const overlay = page.locator("section.graph canvas.graph-presence");
+  await expect.poll(() => overlay.getAttribute("data-points"), { timeout: 5_000 }).toContain(`${note}@`);
+  const entry = ((await overlay.getAttribute("data-points")) ?? "").split("|").find((e) => e.startsWith(`${note}@`));
+  const [x = 0, y = 0] = (entry?.split("@")[1] ?? "").split(",").map(Number);
+  const box = await page.locator("section.graph .graph-canvas").boundingBox();
+  if (box === null) throw new Error("no graph");
+  return { x: box.x + x, y: box.y + y };
+}
+
+test("hover focus: pointing at a note fades the rest back over a few frames, and leaving brings them back", async ({
+  page,
+  request,
+}, info) => {
+  expect((await request.post("/__fake/reset?play=0")).ok()).toBe(true);
+  await signIn(page, "/app/");
+  const graph = page.locator("section.graph");
+  await expect(graph).toHaveAttribute("data-layout", "settled", { timeout: 10_000 });
+  const canvas = graph.locator(".graph-canvas");
+  const git = await placeOf(page, request, "Knowledge/Git.md");
+  const seen = await recordGraph(page);
+  await page.screenshot({ path: info.outputPath("focus-before.png") });
+
+  await page.mouse.move(git.x, git.y);
+  await expect(canvas).toHaveAttribute("data-focus", "Knowledge/Git.md");
+  await expect(canvas).toHaveAttribute("data-focus-level", "1");
+  await page.screenshot({ path: info.outputPath("focus-on.png") });
+  const coming = (await seen())["data-focus-level"] ?? [];
+  expect(coming.some((level) => Number(level) > 0 && Number(level) < 1), coming.join(" ")).toBe(true); // a fade
+
+  await page.mouse.move(git.x + 200, git.y + 200); // the background
+  await expect(canvas).toHaveAttribute("data-focus-level", "0");
+  await expect(canvas).toHaveAttribute("data-focus", ""); // faded back: nothing is marked
+  expect(((await canvas.getAttribute("data-selected")) ?? "")).toBe(""); // pointing isn't picking
+});
+
+test("hover focus under reduced motion: on and off at once", async ({ page, request }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  expect((await request.post("/__fake/reset?play=0")).ok()).toBe(true);
+  await signIn(page, "/app/");
+  const graph = page.locator("section.graph");
+  await expect(graph).toHaveAttribute("data-layout", "settled", { timeout: 10_000 });
+  const canvas = graph.locator(".graph-canvas");
+  const git = await placeOf(page, request, "Knowledge/Git.md");
+  const seen = await recordGraph(page);
+  await page.mouse.move(git.x, git.y);
+  await expect(canvas).toHaveAttribute("data-focus-level", "1");
+  await page.mouse.move(git.x + 200, git.y + 200);
+  await expect(canvas).toHaveAttribute("data-focus-level", "0");
+  expect(new Set((await seen())["data-focus-level"])).toEqual(new Set(["1", "0"]));
+});
+
+test("labels fade in with the zoom: zooming restyles the graph in a few steps, not every frame", async ({
+  page,
+  request,
+}, info) => {
+  expect((await request.post("/__fake/reset?play=0")).ok()).toBe(true);
+  await signIn(page, "/app/");
+  const graph = page.locator("section.graph");
+  await expect(graph).toHaveAttribute("data-layout", "settled", { timeout: 10_000 });
+  const canvas = graph.locator(".graph-canvas");
+  const box = await canvas.boundingBox();
+  if (box === null) throw new Error("no graph");
+  await page.screenshot({ path: info.outputPath("zoom-1.png") });
+  const seen = await recordGraph(page);
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  for (let shot = 1; shot <= 3; shot++) {
+    for (let i = 0; i < 2; i++) {
+      await page.mouse.wheel(0, -200); // in
+      await page.waitForTimeout(150);
+    }
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: info.outputPath(`zoom-in-${String(shot)}.png`) });
+  }
+  await expect.poll(async () => Number(await canvas.getAttribute("data-zoom"))).toBeLessThan(0.5);
+  const zooms = (await seen())["data-zoom"] ?? [];
+  expect(zooms.length, zooms.join(" ")).toBeGreaterThan(1); // it followed the zoom
+  for (const zoom of zooms) {
+    const steps = Math.log2(Number(zoom)) * 8;
+    expect(steps, zooms.join(" ")).toBeCloseTo(Math.round(steps)); // in steps of an eighth of a doubling
+  }
+});
+
+test("regions: a top-level folder with notes enough is tinted and labelled; a filter that hides them takes it away", async ({
+  page,
+  request,
+}, info) => {
+  expect((await request.post("/__fake/reset?play=0")).ok()).toBe(true);
+  await signIn(page, "/app/");
+  const graph = page.locator("section.graph");
+  await expect(graph).toHaveAttribute("data-layout", "settled", { timeout: 10_000 });
+  const canvas = graph.locator(".graph-canvas");
+  // eval/vault: seven notes in Knowledge around Home (at the root), two in Projects (too few for a region)
+  await expect(canvas).toHaveAttribute("data-regions", "Knowledge");
+  await expect(graph.locator("canvas.sigma-regions")).toHaveCount(1); // under sigma's stage
+  await page.screenshot({ path: info.outputPath("regions.png") });
+  await graph.getByRole("button", { name: "Display" }).click();
+  const display = graph.getByRole("region", { name: "Display" });
+  await display.getByRole("button", { name: "project", exact: true }).click(); // only the projects: Knowledge hidden
+  await expect(canvas).toHaveAttribute("data-regions", "");
+  await display.getByRole("button", { name: "project", exact: true }).click();
+  await expect(canvas).toHaveAttribute("data-regions", "Knowledge");
+});
+
+test("live check F2: the regions are made again where the layout put the notes, not left where they started", async ({
+  page,
+  request,
+}) => {
+  expect((await request.post("/__fake/reset?play=0")).ok()).toBe(true);
+  await page.goto("/app/");
+  await page.evaluate(() => {
+    localStorage.removeItem("praetorium.graph.positions.v1"); // a fresh layout, which moves every note
+  });
+  await signIn(page, "/app/");
+  const graph = page.locator("section.graph");
+  await graph.waitFor();
+  // when the layout settled, by the page's clock
+  await graph.evaluate((element) => {
+    const w = window as unknown as { settledAt?: number };
+    if (element.getAttribute("data-layout") === "settled") w.settledAt = performance.now();
+    new MutationObserver(() => {
+      if (element.getAttribute("data-layout") === "settled") w.settledAt ??= performance.now();
+    }).observe(element, { attributes: true, attributeFilter: ["data-layout"] });
+  });
+  await expect(graph).toHaveAttribute("data-layout", "settled", { timeout: 10_000 });
+  await page.waitForTimeout(600); // the regions are made again at most every 250 ms while notes move
+  const { builds, settledAt } = await page.evaluate(() => ({
+    builds: performance.getEntriesByName("praetorium:regions", "measure").map((e) => e.startTime + e.duration),
+    settledAt: (window as unknown as { settledAt?: number }).settledAt ?? Number.NaN,
+  }));
+  // the layout's last move comes just before it settles: a build must follow it. Before the fix the only build was
+  // the first, made before the layout had moved anything
+  expect(Math.max(...builds), `builds at ${builds.map((t) => t.toFixed(0)).join(", ")} ms; settled at ${settledAt.toFixed(0)} ms`).toBeGreaterThan(settledAt - 300);
+});
+
+/** How many times the region names have been placed again, by the page's performance timeline. */
+function labelPlacings(page: Page): Promise<number> {
+  return page.evaluate(() => performance.getEntriesByName("praetorium:region-labels", "measure").length);
+}
+
+/** Signs in to a fresh fake vault and waits until its layout has settled and the regions are made. */
+async function settledGraph(page: Page, request: APIRequestContext): Promise<Locator> {
+  expect((await request.post("/__fake/reset?play=0")).ok()).toBe(true);
+  await signIn(page, "/app/");
+  const graph = page.locator("section.graph");
+  await expect(graph).toHaveAttribute("data-layout", "settled", { timeout: 10_000 });
+  await expect(graph.locator(".graph-canvas")).toHaveAttribute("data-regions", /Knowledge/u);
+  await page.waitForTimeout(600); // the regions are made again at most every 250 ms while notes move
+  return graph;
+}
+
+test("audit m1: the region names are placed again after a zoom out, and after a note is picked", async ({ page, request }) => {
+  const graph = await settledGraph(page, request);
+  const canvas = graph.locator(".graph-canvas");
+  const box = await canvas.boundingBox();
+  if (box === null) throw new Error("no graph");
+  // a pick: a picked note's label always shows, and its halo widens it
+  const git = await placeOf(page, request, "Knowledge/Git.md");
+  await page.waitForTimeout(600);
+  const picked = await labelPlacings(page);
+  await page.mouse.click(git.x, git.y);
+  await expect(canvas).toHaveAttribute("data-selected", "Knowledge/Git.md");
+  await expect.poll(() => labelPlacings(page), { timeout: 3_000 }).toBeGreaterThan(picked);
+  // a zoom out: the names' room is measured on screen, so they are placed again
+  await page.waitForTimeout(600);
+  const zoomed = await labelPlacings(page);
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(0, 600);
+  await expect.poll(async () => Number(await canvas.getAttribute("data-zoom"))).toBeGreaterThan(1);
+  await expect.poll(() => labelPlacings(page), { timeout: 3_000 }).toBeGreaterThan(zoomed);
+  // a smaller window: the fit changes how many pixels a graph unit is
+  await page.waitForTimeout(600);
+  const resized = await labelPlacings(page);
+  const size = page.viewportSize() ?? { width: 1280, height: 720 };
+  await page.setViewportSize({ width: Math.round(size.width * 0.75), height: Math.round(size.height * 0.75) });
+  await expect.poll(() => labelPlacings(page), { timeout: 3_000 }).toBeGreaterThan(resized);
+});
+
+test("audit l6: in a hidden tab the regions wait, and are placed again when it shows", async ({ page, request }) => {
+  const graph = await settledGraph(page, request);
+  const canvas = graph.locator(".graph-canvas");
+  const git = await placeOf(page, request, "Knowledge/Git.md");
+  await page.waitForTimeout(600);
+  const setHidden = (hidden: boolean) =>
+    page.evaluate((h) => {
+      Object.defineProperty(document, "hidden", { configurable: true, get: () => h });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, hidden);
+  await setHidden(true);
+  const before = await labelPlacings(page);
+  await page.mouse.click(git.x, git.y); // a pick moves the names: not while hidden
+  await expect(canvas).toHaveAttribute("data-selected", "Knowledge/Git.md");
+  await page.waitForTimeout(800);
+  expect(await labelPlacings(page)).toBe(before);
+  await setHidden(false);
+  await expect.poll(() => labelPlacings(page), { timeout: 3_000 }).toBeGreaterThan(before);
+});
+
+test("a save flashes its note once", async ({ page, request }) => {
+  expect((await request.post("/__fake/reset?play=0")).ok()).toBe(true);
+  await signIn(page, "/app/");
+  const graph = page.locator("section.graph");
+  await expect(graph).toHaveAttribute("data-layout", "settled", { timeout: 10_000 });
+  const overlay = graph.locator("canvas.graph-presence");
+  const recorded = await recordOverlay(page);
+  const write = { agent: "scout", role: "research", session: "scout-9", kind: "append", note: "Knowledge/Git.md" };
+  expect((await request.post("/__fake/burst", { data: { rate: 10, events: [write] } })).ok()).toBe(true);
+  await expect.poll(() => overlay.getAttribute("data-glows"), { intervals: [50], timeout: 5_000 }).toContain("Knowledge/Git.md:w");
+  await expect.poll(() => overlay.getAttribute("data-flashes"), { intervals: [50] }).toBe("");
+  const flashes = (await recorded())["data-flashes"] ?? [];
+  expect(flashes.filter((value) => value !== "")).toEqual(["Knowledge/Git.md"]); // once, then gone
+});
+
+test("audit l1: a page reloaded just after a save and a hop doesn't flash the note or replay the hop", async ({ page, request }) => {
+  expect((await request.post("/__fake/reset?play=0")).ok()).toBe(true);
+  await signIn(page, "/app/");
+  const graph = page.locator("section.graph");
+  await expect(graph).toHaveAttribute("data-layout", "settled", { timeout: 10_000 });
+  const overlay = graph.locator("canvas.graph-presence");
+  const session = { agent: "scout", role: "research", session: "scout-9" };
+  const events = [
+    { ...session, kind: "read", note: "Home.md" },
+    { ...session, kind: "read", note: "Knowledge/SQLite.md" },
+    { ...session, kind: "append", note: "Knowledge/Git.md" },
+  ];
+  expect((await request.post("/__fake/burst", { data: { rate: 10, events } })).ok()).toBe(true);
+  await expect.poll(() => overlay.getAttribute("data-glows"), { intervals: [50], timeout: 5_000 }).toContain("Knowledge/Git.md:w");
+  // every value the overlay's attributes take on the reloaded page, from its first frame
+  await page.addInitScript(() => {
+    const seen: Record<string, string[]> = {};
+    (window as unknown as { overlaySeen: typeof seen }).overlaySeen = seen;
+    new MutationObserver((records) => {
+      for (const record of records) {
+        const element = record.target as Element;
+        if (!element.classList.contains("graph-presence")) continue;
+        const name = record.attributeName ?? "";
+        (seen[name] ??= []).push(element.getAttribute(name) ?? "");
+      }
+    }).observe(document, { attributes: true, subtree: true });
+  });
+  await page.reload(); // within a second or two of the save: inside the 5 s a live event would still play in
+  await expect(graph).toHaveAttribute("data-layout", "settled", { timeout: 10_000 });
+  await expect.poll(() => overlay.getAttribute("data-glows"), { timeout: 5_000 }).toContain("Knowledge/Git.md:w"); // the backlog is in
+  await page.waitForTimeout(1_500);
+  const seen = await page.evaluate(() => (window as unknown as { overlaySeen: Record<string, string[]> }).overlaySeen);
+  expect((seen["data-flashes"] ?? []).filter((value) => value !== ""), "no flash").toEqual([]);
+  expect((seen["data-badges"] ?? []).filter((value) => /[>~]/u.test(value)), "no badge on its way").toEqual([]);
+});
+
+test("audit l6: an avatar that loads after the graph screen closed starts no drawing", async ({ page, request }) => {
+  expect((await request.post("/__fake/reset?play=0")).ok()).toBe(true);
+  const gate: { open?: () => void } = {};
+  const held = new Promise<void>((resolve) => {
+    gate.open = resolve;
+  });
+  let asked = false;
+  await page.route("**/files/Agents/avatars/scribe.png*", async (route) => {
+    asked = true;
+    await held; // the picture is slow: it arrives after the screen has closed
+    await route.continue();
+  });
+  await signIn(page, "/app/");
+  const graph = page.locator("section.graph");
+  await expect(graph).toHaveAttribute("data-layout", "settled", { timeout: 10_000 });
+  const read = { agent: "scribe", role: "notes", kind: "read", note: "Home.md" };
+  expect((await request.post("/__fake/event", { data: read })).ok()).toBe(true);
+  await expect.poll(() => asked, { timeout: 5_000 }).toBe(true); // the overlay asked for scribe's picture
+  // close the graph tab: dockview keeps a screen mounted while another tab shows, but closing it unmounts it
+  const tab = page.locator(".dv-tab", { hasText: "Live graph" });
+  await tab.hover();
+  await tab.locator(".dv-default-tab-action").click();
+  await expect(tab).toHaveCount(0);
+  await expect(graph).toHaveCount(0);
+  await page.waitForTimeout(300);
+  // count the frames asked for from now
+  await page.evaluate(() => {
+    const w = window as unknown as { frames: number };
+    w.frames = 0;
+    const ask = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = (callback) => {
+      w.frames += 1;
+      return ask(callback);
+    };
+  });
+  const loaded = page.waitForResponse("**/files/Agents/avatars/scribe.png*");
+  gate.open?.();
+  await loaded;
+  await page.waitForTimeout(800);
+  expect(await page.evaluate(() => (window as unknown as { frames: number }).frames)).toBe(0);
 });
 
 test("the live graph's side panel: agents at work, a picked note's lease and queue, the list, and Open note", async ({
@@ -1356,6 +1847,7 @@ test("the live graph keeps up with the vault: a new note joins after a write, pl
     title: "Linux",
     type: null,
     status: null,
+    active: true,
     tokens: 50,
     updated: null,
     tags: [],
@@ -1482,6 +1974,7 @@ test("audit M1: a note added without links, or an outer note removed, moves noth
     title: "Loose idea",
     type: null,
     status: null,
+    active: true,
     tokens: 9,
     updated: null,
     tags: [],

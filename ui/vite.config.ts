@@ -30,10 +30,10 @@ function packagesOf(roots: readonly string[]): Set<string> {
 }
 
 // What only the lazily loaded libraries need (Shiki's regex engine and hast-util-to-html; Mermaid and d3, cytoscape,
-// KaTeX …): kept out of the vendor chunk every page loads, so it comes with their own chunks (audit 3e L2; Mermaid,
-// owner decision 2026-12-13). Worked out from the installed packages, so it follows upgrades; a package the app
-// reaches another way stays in vendor.
-const LAZY = ["shiki", "mermaid"];
+// KaTeX …; d3-force, loaded on the live graph's first drag, Task 3h): kept out of the vendor chunk every page loads,
+// so it comes with their own chunks (audit 3e L2; Mermaid, owner decision 2026-12-13). Worked out from the installed
+// packages, so it follows upgrades; a package the app reaches another way stays in vendor.
+const LAZY = ["shiki", "mermaid", "d3-force"];
 const own = JSON.parse(readFileSync(new URL("package.json", import.meta.url), "utf8")) as {
   dependencies: Record<string, string>;
 };
