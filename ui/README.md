@@ -70,10 +70,11 @@ npm run tokens            # after changing a preset's seeds or the derivation (s
   of it (`COST_LIMIT`). Frames there aren't held to a budget, since a change to the graph redraws sigma: measure those
   by hand on a GPU (Chromium with `--use-angle=d3d11 --enable-gpu` on Windows). A drag of a hub note (Task 3h) is
   held to the same main-thread budget: starting it, and each frame of the physics while it is held and while it
-  floats to rest (`praetorium:drag-start`, `praetorium:drag-tick`; the first 40 steps of the float; on CI the median
-  step, since Windows' runner stalls at random). That times the physics, not sigma's redraw of the
-  moved notes, which in headless Chromium's software drawing takes far longer than on a GPU: the drag's frames are
-  measured by hand, like the others. On a GPU (an AMD RX 9070 XT, 2026-12-16, the Task 3h audit) a hub dragged in
+  floats to rest (`praetorium:drag-start`, `praetorium:drag-tick`; the first 40 steps of the float). That times the
+  physics, not sigma's redraw of the moved notes, which in headless Chromium's software drawing takes far longer than
+  on a GPU: the drag's frames are measured by hand, like the others. CI runs the browser tests on Linux only:
+  Windows' runner did the same work about 5 times slower and stalled at random (a drag step whose physics took under
+  1 ms took 130 ms; 2026-12-16), so its timings measured the runner. On a GPU (an AMD RX 9070 XT, 2026-12-16, the Task 3h audit) a hub dragged in
   the 5,000-note, 20,000-link vault held 60 fps, a median frame of 16.7 ms. The renders that restyle the notes are
   held to the budget too, at each step of a hover focus's fade and of the zoom labels follow (`praetorium:restyle`, timed from sigma's `beforeRender`
   to `afterRender`). Restyling is the costly part of a render (about 0.4 ms without it, 10 ms with it at 5,000
