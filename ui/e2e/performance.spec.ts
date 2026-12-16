@@ -16,6 +16,8 @@ export const FRAME_MS = 50;
 // work 2-3 times slower (64-96 ms to build the model, 2026-12-10), so there it is 150 ms. That only catches a step
 // gone badly wrong: src/graph/cost.test.ts holds each step to the same standard on any machine
 export const MAIN_THREAD_MS = process.env.CI ? 150 : 50;
+const ZOOM_STEPS_IN = 3; // wheel steps in, then out again: more would reach the camera's limit and not come back
+const FLOAT_SAMPLE = 40; // the steps of a drag's float after its release that are timed (of SETTLE_TICKS)
 const RATE = 50; // events a second
 const SECONDS = 6;
 
@@ -148,11 +150,55 @@ test("the living graph at 5,000 notes: hover focus, zoom, a drag's physics and t
   await page.mouse.move(box.x + x, box.y + y);
   await expect(canvas).toHaveAttribute("data-focus-level", "1");
   const hover = await restyles();
+  await page.mouse.move(box.x + 5, box.y + 5); // off the notes: the focus fades back
+  // then a zoom, which restyles the graph as labels fade in or out (focus.ts zoomStep) and places the regions' names
+  // again (audit M1); before the drag, so nothing else is moving
+  await expect(canvas).toHaveAttribute("data-focus-level", "0");
+  await page.evaluate(() => {
+    performance.clearMeasures("praetorium:restyle");
+  });
+  const zoomFrom = await canvas.getAttribute("data-zoom");
+  for (let i = 0; i < ZOOM_STEPS_IN; i++) {
+    await page.mouse.wheel(0, -150);
+    await page.waitForTimeout(120);
+  }
+  await expect.poll(() => canvas.getAttribute("data-zoom")).not.toBe(zoomFrom);
+  await page.waitForTimeout(500);
+  const zoom = await restyles();
+  const names = await page.evaluate(() => performance.getEntriesByName("praetorium:region-labels", "measure").map((entry) => entry.duration));
+  for (let i = 0; i < ZOOM_STEPS_IN; i++) {
+    await page.mouse.wheel(0, 150); // and back to where it was, so the hub is where it was
+    await page.waitForTimeout(120);
+  }
+  await expect.poll(() => canvas.getAttribute("data-zoom")).toBe(zoomFrom);
+  await page.waitForTimeout(500);
+  const restyled = `restyles at ${String(NOTES)} notes and ${String(LINKS)} links: hover ${hover.map((m) => m.toFixed(1)).join("/")} ms; zoom ${zoom.map((m) => m.toFixed(1)).join("/")} ms`;
+  test.info().annotations.push({ type: "performance", description: restyled });
+  console.log(restyled);
+  expect(hover.length, restyled).toBeGreaterThan(1); // a fade, over several frames
+  expect(zoom.length, restyled).toBeGreaterThan(0);
+  expect(Math.max(...hover, ...zoom), restyled).toBeLessThan(MAIN_THREAD_MS);
+
+  // last, a drag of the hub, found again after the zoom
+  await page.mouse.move(box.x + 5, box.y + 5);
+  const back = ((await overlay.getAttribute("data-points")) ?? "").split("|").find((e) => e.startsWith(`${hub}@`));
+  const [hx = 0, hy = 0] = (back?.split("@")[1] ?? "").split(",").map(Number);
+  await page.mouse.move(box.x + hx, box.y + hy);
+  await expect(canvas).toHaveAttribute("data-focus-level", "1");
   await page.mouse.down();
-  await page.mouse.move(box.x + x + 150, box.y + y + 80, { steps: 30 });
+  await page.mouse.move(box.x + hx + 150, box.y + hy + 80, { steps: 30 });
   await expect(canvas).toHaveAttribute("data-drag", "held");
+  const ticks = () => page.evaluate(() => performance.getEntriesByName("praetorium:drag-tick", "measure").length);
+  const held = await ticks();
   await page.mouse.up();
-  await expect(canvas).toHaveAttribute("data-drag", "idle", { timeout: 30_000 });
+  // the float after the release runs SETTLE_TICKS frames. Each one redraws sigma, which headless Chromium draws in
+  // software: on CI's runners 150 of them take longer than a test should wait. What is measured is each step's main-
+  // thread work, so the float's first FLOAT_SAMPLE steps are enough; it comes to rest here when the frames are quick
+  await expect
+    .poll(async () => (await canvas.getAttribute("data-drag")) === "idle" || (await ticks()) >= held + FLOAT_SAMPLE, {
+      timeout: 60_000,
+    })
+    .toBe(true);
   const steps = await page.evaluate(() =>
     ["praetorium:drag-start", "praetorium:drag-tick"].map((name) => ({
       name: name.slice("praetorium:".length),
@@ -169,27 +215,6 @@ test("the living graph at 5,000 notes: hover focus, zoom, a drag's physics and t
   expect(Math.max(...(start?.ms ?? [])), measured).toBeLessThan(MAIN_THREAD_MS);
   expect(sorted.at(-1) ?? 0, measured).toBeLessThan(MAIN_THREAD_MS);
 
-  // and a zoom, which restyles the graph as labels fade in or out (focus.ts zoomStep)
-  await page.mouse.move(box.x + 5, box.y + 5); // off the notes: the focus fades back
-  await expect(canvas).toHaveAttribute("data-focus-level", "0");
-  await page.evaluate(() => {
-    performance.clearMeasures("praetorium:restyle");
-  });
-  const zoomFrom = await canvas.getAttribute("data-zoom");
-  for (let i = 0; i < 8; i++) {
-    await page.mouse.wheel(0, -150);
-    await page.waitForTimeout(120);
-  }
-  await expect.poll(() => canvas.getAttribute("data-zoom")).not.toBe(zoomFrom);
-  await page.waitForTimeout(500);
-  const zoom = await restyles();
-  const restyled = `restyles at ${String(NOTES)} notes and ${String(LINKS)} links: hover ${hover.map((m) => m.toFixed(1)).join("/")} ms; zoom ${zoom.map((m) => m.toFixed(1)).join("/")} ms`;
-  test.info().annotations.push({ type: "performance", description: restyled });
-  console.log(restyled);
-  expect(hover.length, restyled).toBeGreaterThan(1); // a fade, over several frames
-  expect(zoom.length, restyled).toBeGreaterThan(0);
-  expect(Math.max(...hover, ...zoom), restyled).toBeLessThan(MAIN_THREAD_MS);
-
   // regions (regions.ts): made when the graph loads and again as the drag moved notes, never long on the main thread
   const regions = await page.evaluate(() => performance.getEntriesByName("praetorium:regions", "measure").map((entry) => entry.duration));
   const regioned = `regions at ${String(NOTES)} notes: ${String(regions.length)} builds, worst ${Math.max(...regions).toFixed(1)} ms`;
@@ -199,7 +224,6 @@ test("the living graph at 5,000 notes: hover focus, zoom, a drag's physics and t
   expect(regions.length, regioned).toBeGreaterThan(1);
   expect(Math.max(...regions), regioned).toBeLessThan(MAIN_THREAD_MS);
   // their names, placed again as the zoom above changed steps (audit M1)
-  const names = await page.evaluate(() => performance.getEntriesByName("praetorium:region-labels", "measure").map((entry) => entry.duration));
   const named = `region names at ${String(NOTES)} notes: placed again ${String(names.length)} times, worst ${Math.max(...names).toFixed(1)} ms`;
   test.info().annotations.push({ type: "performance", description: named });
   console.log(named);
