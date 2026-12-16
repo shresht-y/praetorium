@@ -23,7 +23,7 @@ One L5 item turned out to be redundant code, and was removed rather than tested.
   - **L2:** the click slop set to 0.
   - **L3:** a dot's reach set to 0.
   - **L4:** the three old rules put back.
-  - **L5:** the anchors left free; the inner cap removed; the late write's mark removed; the throw set to 0.
+  - **L5:** the anchors left free; the inner cap removed; the late write's mark removed.
   - **L6:** the hidden-tab check removed; the `killed` check in `animate` removed.
 - **The last full checks, on 2026-12-16, after increment 9:**
   - the Python gate (ruff, format, mypy, pytest): 1110 passed, 9 skipped, coverage 95.88%;
@@ -99,8 +99,8 @@ One L5 item turned out to be redundant code, and was removed rather than tested.
 - **The cap inside one ring:** `drag.test.ts` "audit l5: the cap holds inside one ring…". A hub with ten neighbours and a cap of 4 moves 4 notes and holds 7 still. It fails with the inner `break` removed.
 - **The browser drag test:**
   - It now checks that the note that moved most is `Knowledge/Git.md`.
-  - It checks that Git glided on past where the pointer let it go, in the pointer's direction: about 8 px with the throw, 3 px from the springs alone without it, against a threshold of 5. It fails with `THROW` set to 0, and passed 4 runs of 4.
-  - The glide is measured from the pointer, not from the overlay's points: those lag a frame, and with them the check passed even without the throw.
+  - It checks that Git floated on past where the pointer let it go, in the pointer's direction, measured from the pointer (the overlay's points lag a frame).
+  - **Corrected after CI, 2026-12-16:** this check first also tested the throw, with a 5 px threshold (about 8 px with the throw, 3 without, here). On a CI runner it glided 4.5 px with the throw. How much the throw adds in a browser turns on how the pointer's steps fall between frames. With the pointer's last steps now sent one a frame, Git floats about 11 px with the throw and 8 px without it, too close for a threshold. So the browser test checks the float (over 2 px), and the throw's size is left to `drag.test.ts` ("a note let go while moving keeps some of that motion…"), where the test drives the frames.
 - **The afterglow:**
   - **The late write:** `presence.test.ts` "audit l5: a write that arrives after a newer read still marks the note written…". It fails with that branch removed.
   - **The clock ahead:** `glows`' `Math.min(touch.at, now)` was redundant, since `afterglowAlpha` already caps at 1. That is why removing it passed every test. I removed it. The existing test "…an engine clock ahead doesn't brighten a glow" fails if `afterglowAlpha`'s cap is removed.

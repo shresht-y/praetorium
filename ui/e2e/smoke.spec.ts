@@ -562,6 +562,12 @@ test("the living graph under reduced motion: no badge travels and nothing flashe
   expect(await overlay.getAttribute("data-trails")).toContain("Knowledge/Windows.md~Knowledge/Docker.md");
 });
 
+const FLICK_STEPS = 4; // the pointer's last steps before a release, one a frame
+// how far past the release a note must float on, the way the pointer went: the float, not the throw's size. With the
+// flick it floats about 11 px, 8 of them from the springs; how much the throw adds turns on frame timing (4.5 px in
+// all on a CI runner without the flick), so its size is checked in drag.test.ts, where the frames are the test's
+const GLIDE_PX = 2;
+
 test("zero gravity: a dragged note pulls its neighbours along, floats to rest, and keeps its place across a reload", async ({
   page,
   request,
@@ -591,18 +597,32 @@ test("zero gravity: a dragged note pulls its neighbours along, floats to rest, a
   await page.mouse.down();
   await page.mouse.move(box.x + x + 120, box.y + y + 60, { steps: 24 });
   await expect(canvas).toHaveAttribute("data-drag", "held");
+  // then a flick, one step a frame, so the float is the same on a fast machine and a slow one (audit 3h L5)
+  const frame = () =>
+    page.evaluate(
+      () =>
+        new Promise((done) => {
+          requestAnimationFrame(() => {
+            done(null);
+          });
+        }),
+    );
+  for (let i = 1; i <= FLICK_STEPS; i++) {
+    await page.mouse.move(box.x + x + 120 + 16 * i, box.y + y + 60 + 8 * i);
+    await frame();
+  }
   const gitOnScreen = async () => {
     const at = ((await overlay.getAttribute("data-points")) ?? "").split("|").find((e) => e.startsWith("Knowledge/Git.md@"));
     const [gx = Number.NaN, gy = Number.NaN] = (at?.split("@")[1] ?? "").split(",").map(Number);
     return { x: gx, y: gy };
   };
-  const letGo = { x: x + 120, y: y + 60 }; // under the pointer: sigma keeps the held note there
+  const letGo = { x: x + 120 + 16 * FLICK_STEPS, y: y + 60 + 8 * FLICK_STEPS }; // under the pointer, where sigma keeps it
   await page.mouse.up();
   await expect(canvas).toHaveAttribute("data-drag", "idle", { timeout: 8_000 }); // floated, then still
   // it glided on past where it was let go, the way the pointer was going (audit 3h L5)
   const rest = await gitOnScreen();
-  const along = ((rest.x - letGo.x) * 120 + (rest.y - letGo.y) * 60) / Math.hypot(120, 60);
-  expect(along, `glided ${along.toFixed(1)} px`).toBeGreaterThan(5); // about 8 with the throw; 3 without it, from the springs alone
+  const along = ((rest.x - letGo.x) * 2 + (rest.y - letGo.y) * 1) / Math.hypot(2, 1);
+  expect(along, `floated on ${along.toFixed(1)} px`).toBeGreaterThan(GLIDE_PX);
   expect((await canvas.getAttribute("data-selected")) ?? "").toBe(""); // a drag isn't a click: nothing picked
 
   const after = await saved();
