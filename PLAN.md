@@ -261,7 +261,7 @@ bypass the locks, presence and schema checks and turn every concurrent edit into
 
 | Screen | Contents |
 |---|---|
-| **Live graph** | The vault graph with filters, color groups and local-graph mode. Live presence: a note's ring shows its state (reading, editing, waiting), with a legend, and edges pulse when an agent walks them. Side panel: each agent with its avatar, state and note; picking a note focuses the panel on it (the agents on it, its lease and queue, summary and links each way) until the pick is cleared |
+| **Live graph** | The vault graph with filters, color groups and local-graph mode. Live presence: a note's ring shows its state (reading, editing, waiting), with a legend; each agent's badge rides the links it walks and leaves a fading trail, touched notes glow and cool, and a save flashes (Task 3h). Side panel: each agent with its avatar, state and note; picking a note focuses the panel on it (the agents on it, its lease and queue, summary and links each way) until the pick is cleared |
 | **Search** | The query box with the grammar and filter menus that add grammar terms, results with breadcrumbs, token costs and why each matched, a preview (summary, links, full note), and the "what an agent would get" toggle. The recall inspector lives here |
 | **Notes** | A folder tree and the reading view (rendered markdown, backlinks, outline, hover preview, properties shown read-only with the agents who wrote the note); the editor in Phase 5 |
 | **Agents** | Profiles (avatar, color, role, what it does, who it reports to), the current activity and lease for each, its recent sessions and edits. Read-only in Phase 3; editing and the role graph with handoff edges, drawn from legion's graph definition, in Phase 4 |
@@ -425,13 +425,43 @@ run alongside Phases 3–5, once Phase 2 is done.
        2026-12-10): presets as six seed colors (ground, text, accent and the three presence colors) and a heading
        font, with every color token derived from them (`ui/src/theme/`) and 107 readability checks enforced in code;
        Synapse, Grey Matter and Brainbow, picked for a visit with `?theme=`; a neuron mark and favicon.
-     - **3e, notes: the folder tree, the reading view and the quick switcher** (issue #27).
-     - **3f, the search screen and the recall inspector** (issue #28).
-     - **3g, agents, the activity log and the command palette** (issue #29).
+     - **3e, notes: the folder tree, the reading view and the quick switcher** (issue #27, built 2026-12-13): the
+       folder tree, a reading view rendered as Obsidian renders it (callouts, embeds, footnotes, tags, highlights,
+       code in colour by Shiki, Mermaid diagrams drawn lazily and locked down), properties read-only, the outline,
+       backlinks and hover previews, kept live as agents write, rename and delete; the quick switcher (Ctrl+O) with
+       recent notes; the page budget split into two (owner decision 2026-12-13); `set-props` refuses values written
+       over several lines (#50).
+     - **3f, the search screen and the recall inspector** (issue #28, built 2026-12-14): search as an agent searches,
+       through the engine's own `GET /search` (the hub's answer is the agent's plus `match`, `printed` and the recall
+       explanation, never logged), with why each result matched, strongest field first; filter menus that write
+       grammar terms into the query; the unit, budget and superseded options; a preview; what an agent would get, as
+       `prae search` prints it. The recall inspector shows a message's search words, the vault's rule, what recall
+       attaches and its first 8 near misses, each with the engine's own checks and verdict (`over_budget` included);
+       the top bar shows the agents active now.
+     - **3g, agents, the activity log and the command palette** (issue #29, built 2026-12-14): the activity log, the
+       vault's events in words, filtered by agent, note, kind and time through the engine's own `GET /events`
+       (`until`, `before`, a list of kinds, ISO times in any offset, agent names in any letter case), a page at a
+       time and live, with each event's revision and links out to legion's run records and Grafana (`serve --link`);
+       agent pages (profile, what it is doing, its locks, sessions and edits, a lent profile shown as such) and the
+       agents list; the command palette (Ctrl+P) with a live edit-locks dialog; screens other than the graph loaded
+       when first opened (owner decision 2026-12-14). The engine's refused connections found in its re-check are #51,
+       to be fixed next.
      - **3h, the living graph: agent trails, afterglow, flash on save and zero gravity** (issue #44; added
-       2026-12-09, owner decision), with folder regions and memory strength.
-     - **3i, Sources** (issue #30) and **3j, `read --active` and the current-state toggle** (issue #31), from
-       "Sources, lint and current state".
+       2026-12-09, owner decision; built 2026-12-16): each agent's badge rides the links it walks, hop or jump, and
+       leaves a five-step trail that fades over five minutes; touched notes glow and cool; a save flashes once; zero
+       gravity drag after Obsidian (neighbours follow on springs, a release glides to rest, places saved; d3-force
+       loaded on the first drag); hover focus; folder regions as a soft density tint with names placed clear of
+       notes on screen; memory strength (brightness from links, `active` on `GET /graph` by one active-status rule
+       shared with search and `/agents`). Watched live through a real legion run on a copy of the real vault.
+     - **3i, Sources** (issue #30, built 2026-12-17), from "Sources, lint and current state": a `source` type in
+       `Sources/` whose body is fixed once created (only `status` may change, by `editable_props`), required
+       properties and value rules for `url`, `kind` and `retrieved`, cited from other notes' bullets as
+       `Source: [[<date> <title>]]` so its backlinks show what was learned from it; a card in the reading view (kind,
+       retrieved date, link). It also built the generic property-rules framework (`required`, `[types.<type>.props]`
+       with `format` and `one_of`; owner decision 2026-12-16) that 3k extends, and promotion out of the drafts folder
+       now requires a type's required properties (owner decision 2026-12-17). Skipping sources in vault recall is
+       to be benchmarked (#58).
+     - **3j, `read --active` and the current-state toggle** (issue #31), from "Sources, lint and current state".
      - **3k, property rules in the schema** (issue #40; added 2026-12-08, owner decision during 3b): writes check
        property values, agent profiles first.
      - **3l, Settings › Appearance: presets, a palette builder and motion settings** (issue #45; added 2026-12-09,
@@ -450,6 +480,9 @@ run alongside Phases 3–5, once Phase 2 is done.
 5. **Editor.**
    - CodeMirror 6 source mode, then Live Preview; wikilink autocomplete; the properties panel; code blocks; rename
      with link updates from the UI; owner leases.
+   - The properties panel takes Obsidian's look (owner, 2026-12-13): a "Properties" heading that folds, an icon per
+     property type, "Add property", tags as chips removed with ×, values edited in place. Ticking a task's checkbox
+     in the reading view comes with the editor too; until then both stay read-only and Obsidian edits them.
    - **Done when** you go a week without opening Obsidian.
 6. **Later.**
    - Hybrid search with embeddings, as the `semantic` extra: vectors in SQLite, a plain scan first and turbovec at

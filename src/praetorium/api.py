@@ -9,6 +9,7 @@ caller's identity is the acting identity (`identity.py`), so the engine wraps ea
 from __future__ import annotations
 
 import re
+from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -17,15 +18,15 @@ from praetorium import events, migrate
 from praetorium.errors import UsageError, WriteRefused
 from praetorium.files import servable, version
 from praetorium.frontmatter import Value
-from praetorium.history import History
+from praetorium.history import History, kinds_of
 from praetorium.identity import identity
 from praetorium.index import NoteMeta, VaultIndex, open_index
 from praetorium.leases import DEFAULT_TTL_S, MAX_HOLD_S, Lease, Leases, Scope, is_holder, scope_for
 from praetorium.links import Resolver
 from praetorium.parse import Note, Props, estimate_tokens
 from praetorium.query import parse_query
-from praetorium.schema import folder_matches, load_schema
-from praetorium.search import UNITS, Hit, fit, search
+from praetorium.schema import Schema, folder_matches, load_schema
+from praetorium.search import NEAR_MISSES, UNITS, Hit, by_rank, fit, message_words, recall_query, render, search, why
 from praetorium.search import recall as recall_bullets
 from praetorium.store import Store, WriteResult
 from praetorium.vault import split_ref
@@ -93,8 +94,9 @@ def _hit_json(h: Hit) -> dict:
     }
 
 
-def _summary(note: Note) -> dict:
-    outline = [
+def _outline(note: Note) -> list[dict]:
+    """The note's headings in order, each with its section's token cost (subsections included)."""
+    return [
         {
             "heading": s.heading,
             "level": s.level,
@@ -104,6 +106,10 @@ def _summary(note: Note) -> dict:
         for s in note.sections
         if s.level
     ]
+
+
+def _summary(note: Note) -> dict:
+    outline = _outline(note)
     return {
         "note": note.path,
         "hash": note.hash,
@@ -196,22 +202,39 @@ class Api:
         budget: int | None = None,
         include_all: bool = False,
         recall: bool = False,
+        explain: bool = False,
+        printed: bool = False,
     ) -> dict:
         """Ranked search (`limit` 8 by default), or with `recall` the bullets to attach to a message, if any: the
-        query is then plain words, and the vault's `[recall]` rule decides (its `limit` is the default)."""
+        query is then plain words, and the vault's `[recall]` rule decides (its `limit` is the default).
+
+        For the hub's search screen and recall inspector (Task 3f): `explain` adds `match` to each result, why it
+        matched (`search.why`); with `recall` also each result's `words`, and the answer's `words` (the message's
+        search words), `rule` (the vault's `[recall]` table) and `near_misses` (what recall looked at and didn't
+        attach, each with its `verdict`). `printed` adds the answer as `prae search` prints it. Agents' answers carry
+        none of these."""
         if unit not in UNITS:
             raise UsageError(f"unit must be one of {', '.join(UNITS)}.")
-        if recall:
-            if unit != "bullet" or include_all:
-                raise UsageError("--recall attaches bullets of active notes: it takes no --unit or --all.")
-            index = self.index
-            attached = recall_bullets(index, query, index.schema.recall, limit=limit)
-            hits = fit(attached, len(attached), budget)
-        else:
-            parsed = parse_query(query)
-            if parsed.is_empty:
-                raise UsageError("The query has no words or filters.")
-            hits = search(self.index, parsed, unit=unit, limit=limit or 8, budget=budget, include_all=include_all)
+        misses: list[tuple[Hit, str]] | None = [] if recall and explain else None
+        if recall and (unit != "bullet" or include_all):
+            raise UsageError("--recall attaches bullets of active notes: it takes no --unit or --all.")
+        parsed = recall_query(query, self.index.schema.recall) if recall else parse_query(query)
+        if not recall and parsed is not None and parsed.is_empty:
+            raise UsageError("The query has no words or filters.")
+        matches: list[list[dict]] | None = None
+        # one snapshot for the search and its explanation: a write between them would renumber the hits' rows
+        with self.index.snapshot():
+            if recall:
+                index = self.index
+                attached = recall_bullets(index, query, index.schema.recall, limit=limit, misses=misses)
+                hits = fit(attached, len(attached), budget)
+                if misses is not None and len(hits) < len(attached):  # attached by the rule, cut by the budget
+                    misses = by_rank(misses + [(h, "over_budget") for h in attached[len(hits) :]])[:NEAR_MISSES]
+            else:
+                assert parsed is not None
+                hits = search(self.index, parsed, unit=unit, limit=limit or 8, budget=budget, include_all=include_all)
+            if explain and parsed is not None:
+                matches = why(self.index, parsed, hits)
         events.record(
             self.vault,
             "search",
@@ -223,13 +246,34 @@ class Api:
             results=list(dict.fromkeys(h.note.path for h in hits)),
             hits=[[h.note.path, h.line, h.block_id] for h in hits],
         )
-        if not hits:
-            return {"results": []}
-        return {"results": [_hit_json(h) for h in hits], "tokens": sum(h.tokens for h in hits)}
+        answer: dict[str, Any] = {"results": [_hit_json(h) for h in hits]}
+        if hits:
+            answer["tokens"] = sum(h.tokens for h in hits)
+        if matches is not None:
+            for result, match in zip(answer["results"], matches, strict=True):
+                result["match"] = match
+        if misses is not None:
+            for result, h in zip(answer["results"], hits, strict=True):
+                result["words"] = h.words
+                result["checks"] = h.checks
+            rule = self.index.schema.recall
+            answer["words"] = message_words(query)
+            answer["rule"] = {**asdict(rule), "skip_types": list(rule.skip_types)}
+            answer["near_misses"] = [
+                {**_hit_json(h), "words": h.words, "checks": h.checks, "verdict": v} for h, v in misses
+            ]
+        if printed:
+            answer["printed"] = render(answer)
+        return answer
 
-    def read(self, ref: str, *, tier: str | None = None, wait: float = 0.0) -> dict:
+    def read(self, ref: str, *, tier: str | None = None, wait: float = 0.0, render: bool = False) -> dict:
         """`ref` is `Note`, `Note#Heading` or `Note#^block`. The payload's `tier` says which read it was (`summary`,
-        `section`, `full` or `block`), and `lease` is someone else's lease on what was read, if any."""
+        `section`, `full` or `block`), and `lease` is someone else's lease on what was read, if any.
+
+        `render` (the hub's reading view, Task 3e) adds what a browser needs to show the note as Obsidian does:
+        `properties` (the frontmatter, in file order), `outline` (as the summary tier gives it) and `resolved`, each
+        distinct target written in the note mapped to the vault path it resolves to, or None. A target resolves the
+        same way wherever it is written in one note, so the map is enough to resolve every link in the text."""
         if tier is not None and tier not in TIERS:
             raise UsageError(f"tier must be one of {', '.join(TIERS)}.")
         index = self.index
@@ -245,6 +289,12 @@ class Api:
             note = index.note(path)
         holders = leases.held(scope)
         payload = self._read_payload(note, tier, heading, block_id)
+        if render:
+            payload |= {
+                "properties": dict(note.fm),
+                "outline": _outline(note),
+                "resolved": {ln.target: ln.dest for ln in index.outlinks(path)},
+            }
         return {**payload, "tier": tier, "lease": holders[0].to_json() if holders else None}
 
     def _read_payload(self, note: Note, tier: str, heading: str | None, block_id: str | None) -> dict:
@@ -340,7 +390,7 @@ class Api:
         else:
             paths = set(index.meta)
             rows = index.all_links()
-        nodes = [_node(index.meta[p]) for p in sorted(paths)]
+        nodes = [_node(index.meta[p], index.schema) for p in sorted(paths)]
         edges: dict[tuple[str, str], dict] = {}
         unresolved: set[str] = set()
         for ln in rows:
@@ -403,7 +453,6 @@ class Api:
             return []
         resolver = Resolver(index.file_paths())
         names = {m.path: m.title for m in metas}
-        active = schema.active_statuses
         found = []
         for m in metas:
             color = _text(m, "color")
@@ -424,7 +473,7 @@ class Api:
                     "title": _text(m, "title"),
                     "summary": _text(m, "summary"),
                     "status": status,
-                    "active": status is None or status in active,
+                    "active": schema.is_active(status),
                     "color": color if color and COLOR.fullmatch(color) else None,
                     "avatar": avatar,
                     "avatar_version": avatar_version,
@@ -519,9 +568,11 @@ class Api:
                 "hash": v.hash,
                 "parent": v.parent,
                 "agent": v.agent,
+                "role": v.role,
                 "session": v.session,
                 "review": v.review,
                 "path": v.path,
+                "revision": v.revision,
             }
             for v in rows
         ]
@@ -543,10 +594,29 @@ class Api:
         kind: str | None = None,
         since: str | None = None,
         limit: int = 50,
+        until: str | None = None,
+        before: int | None = None,
     ) -> dict:
+        """The event log, newest first. `kind` is one kind or several, comma-separated (`append,supersede`); `since`
+        (included) and `until` (not) are ISO times; `before` is a `seq`, for the page older than one already shown.
+        Both numbers are held to the bounds HTTP and MCP hold them to, so the CLI's direct mode agrees (audit L7)."""
+        from praetorium.mcp import BOUNDS  # mcp.py's top level needs nothing of this module
+
+        for name, value in (("limit", limit), ("before", before)):
+            lo, hi = BOUNDS["events"][name]
+            if value is not None and not lo <= value <= hi:
+                raise UsageError(f"'{name}' must be {lo} to {hi}, not {value}.")
         path = self._path(note) if note else None
         with History(self.vault) as history:
-            rows = history.events(agent=agent, note=path, kind=kind, since=since, limit=limit)
+            rows = history.events(
+                agent=agent,
+                note=path,
+                kinds=kinds_of(kind),
+                since=since,
+                until=until,
+                before=before,
+                limit=limit,
+            )
         return {"events": rows}
 
 
@@ -554,16 +624,20 @@ def _lease_json(lease: Lease, me: dict[str, Any]) -> dict:
     return lease.to_json(token=is_holder(lease, me))
 
 
-def _node(m: NoteMeta) -> dict:
+def _node(m: NoteMeta, schema: Schema) -> dict:
     return {
         "path": m.path,
         "id": m.id,
         "title": m.title,
         "type": m.prop("type"),
         "status": m.prop("status"),
+        # false for a superseded or archived note (Schema.is_active, the rule search and /agents use too): the graph
+        # draws it dimmer (Task 3h)
+        "active": schema.is_active(m.prop("status")),
         "tokens": m.tokens,
         "updated": m.prop("updated"),  # for the graph's freshness tint; None when the note has no `updated`
         "tags": m.tags,  # frontmatter tags first, then inline, unique, without "#"
+        "aliases": m.prop_list("aliases"),  # for the quick switcher (Task 3e)
     }
 
 

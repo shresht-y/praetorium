@@ -14,7 +14,14 @@ import {
   MAX_HOPS,
 } from "../graph/view.ts";
 
-export const GROUP_NAMES = ["Blue", "Pink", "Cyan", "Coral", "Lime", "Sand"] as const;
+export const GROUP_NAMES = [
+  "Blue",
+  "Pink",
+  "Cyan",
+  "Coral",
+  "Lime",
+  "Sand",
+] as const;
 
 /** A group's color, as CSS: its palette token. */
 export function groupColor(color: number): string {
@@ -30,7 +37,9 @@ interface Props {
 }
 
 function toggled(list: readonly string[], value: string): string[] {
-  return list.includes(value) ? list.filter((v) => v !== value) : [...list, value];
+  return list.includes(value)
+    ? list.filter((v) => v !== value)
+    : [...list, value];
 }
 
 /** The values to offer: what the vault has, plus any the reader picked that it no longer has (so they can be unpicked). */
@@ -147,7 +156,10 @@ export function GraphDisplay({ id, view, facets, picked, onChange }: Props) {
             }}
           >
             <option value="">Any folder</option>
-            {offered(facets.folders, filters.folder === "" ? [] : [filters.folder]).map((folder) => (
+            {offered(
+              facets.folders,
+              filters.folder === "" ? [] : [filters.folder],
+            ).map((folder) => (
               <option key={folder} value={folder}>
                 {folder}
               </option>
@@ -163,11 +175,13 @@ export function GraphDisplay({ id, view, facets, picked, onChange }: Props) {
             }}
           >
             <option value="">Any tag</option>
-            {offered(facets.tags, filters.tag === "" ? [] : [filters.tag]).map((tag) => (
-              <option key={tag} value={tag}>
-                #{tag}
-              </option>
-            ))}
+            {offered(facets.tags, filters.tag === "" ? [] : [filters.tag]).map(
+              (tag) => (
+                <option key={tag} value={tag}>
+                  #{tag}
+                </option>
+              ),
+            )}
           </select>
         </label>
         <Check
@@ -189,15 +203,20 @@ export function GraphDisplay({ id, view, facets, picked, onChange }: Props) {
       <fieldset>
         <legend>Color groups</legend>
         <p id={help} className="graph-display-help">
-          <code>type:</code>, <code>status:</code>, <code>folder:</code>, <code>tag:</code>, <code>path:</code> or words
-          in the title; <code>-</code> leaves out. The first group that matches colors a note.
+          <code>type:</code>, <code>status:</code>, <code>folder:</code>,{" "}
+          <code>tag:</code>, <code>path:</code> or words in the title;{" "}
+          <code>-</code> leaves out. The first group that matches colors a note.
         </p>
         <ol className="graph-groups" aria-label="Color groups">
           {groups.map((group, at) => {
             const n = String(at + 1);
             return (
               <li key={at} className="graph-group">
-                <span className="graph-group-swatch" style={{ background: groupColor(group.color) }} aria-hidden />
+                <span
+                  className="graph-group-swatch"
+                  style={{ background: groupColor(group.color) }}
+                  aria-hidden
+                />
                 <select
                   aria-label={`Group ${n} color`}
                   value={group.color}
@@ -265,7 +284,10 @@ export function GraphDisplay({ id, view, facets, picked, onChange }: Props) {
           type="button"
           className="graph-display-add"
           onClick={() => {
-            setGroups([...groups, { query: "", color: groups.length % GROUP_COLORS }]);
+            setGroups([
+              ...groups,
+              { query: "", color: groups.length % GROUP_COLORS },
+            ]);
           }}
         >
           <Plus aria-hidden size={16} /> Add group
@@ -282,7 +304,11 @@ export function GraphDisplay({ id, view, facets, picked, onChange }: Props) {
           }}
         />
         {local.on && (
-          <p className="graph-display-help">{picked === null ? "Pick a note to centre it." : `Around ${picked}.`}</p>
+          <p className="graph-display-help">
+            {picked === null
+              ? "Pick a note to centre it."
+              : `Around ${picked}.`}
+          </p>
         )}
         <label className="graph-display-field">
           <span className="graph-display-label">Hops</span>

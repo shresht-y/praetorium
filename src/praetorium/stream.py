@@ -14,6 +14,7 @@ from __future__ import annotations
 import queue
 import sqlite3
 import threading
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -33,6 +34,7 @@ class StreamsFull(Exception):
 class Subscription:
     agent: str | None = None  # lower-cased
     note: str | None = None  # a vault path
+    kinds: frozenset[str] = frozenset()  # empty: every kind
     start: int = 0  # the last seq before this subscriber joined: events after it arrive through the queue
     events: queue.Queue = field(default_factory=lambda: queue.Queue(QUEUE_SIZE))
     overflowed: bool = False
@@ -40,6 +42,8 @@ class Subscription:
 
     def wants(self, event: dict) -> bool:
         if self.agent and (event["agent"] or "").lower() != self.agent:
+            return False
+        if self.kinds and event["kind"] not in self.kinds:
             return False
         return not self.note or event["note"] == self.note
 
@@ -73,11 +77,11 @@ class Broadcaster:
     def stopping(self) -> bool:
         return self._stop.is_set()
 
-    def subscribe(self, agent: str | None = None, note: str | None = None) -> Subscription:
+    def subscribe(self, agent: str | None = None, note: str | None = None, kinds: Iterable[str] = ()) -> Subscription:
         with self._lock:
             if self._stop.is_set() or len(self._subs) >= self.max_streams:
                 raise StreamsFull(f"The engine is serving its maximum of {self.max_streams} event streams.")
-            sub = Subscription(agent.lower() if agent else None, note, self.last)
+            sub = Subscription(agent.lower() if agent else None, note, frozenset(kinds), self.last)
             self._subs.append(sub)
             return sub
 

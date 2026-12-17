@@ -6,9 +6,11 @@
       "title": "Home",
       "type": "moc",
       "status": "active",
+      "active": true,
       "tokens": 151,
       "updated": null,
-      "tags": []
+      "tags": [],
+      "aliases": []
     },
     {
       "path": "Knowledge/Docker.md",
@@ -16,11 +18,16 @@
       "title": "Docker",
       "type": "knowledge",
       "status": "active",
+      "active": true,
       "tokens": 253,
       "updated": "2026-11-15",
       "tags": [
         "knowledge",
         "docker"
+      ],
+      "aliases": [
+        "containers",
+        "docker compose"
       ]
     },
     {
@@ -29,11 +36,16 @@
       "title": "Git",
       "type": "knowledge",
       "status": "active",
+      "active": true,
       "tokens": 344,
       "updated": "2026-11-18",
       "tags": [
         "knowledge",
         "git"
+      ],
+      "aliases": [
+        "version control",
+        "git history"
       ]
     },
     {
@@ -42,11 +54,17 @@
       "title": "GitHub Actions",
       "type": "knowledge",
       "status": "active",
+      "active": true,
       "tokens": 268,
       "updated": "2026-11-22",
       "tags": [
         "knowledge",
         "ci"
+      ],
+      "aliases": [
+        "CI",
+        "workflows",
+        "actions"
       ]
     },
     {
@@ -55,11 +73,13 @@
       "title": "Old tricks",
       "type": "knowledge",
       "status": "archived",
+      "active": false,
       "tokens": 93,
       "updated": "2026-09-01",
       "tags": [
         "knowledge"
-      ]
+      ],
+      "aliases": []
     },
     {
       "path": "Knowledge/Python packaging.md",
@@ -67,11 +87,18 @@
       "title": "Python packaging",
       "type": "knowledge",
       "status": "active",
+      "active": true,
       "tokens": 308,
       "updated": "2026-11-19",
       "tags": [
         "knowledge",
         "python"
+      ],
+      "aliases": [
+        "uv",
+        "pip",
+        "pyproject",
+        "venv"
       ]
     },
     {
@@ -80,10 +107,16 @@
       "title": "SQLite",
       "type": "knowledge",
       "status": "active",
+      "active": true,
       "tokens": 378,
       "updated": "2026-11-20",
       "tags": [
         "knowledge",
+        "database"
+      ],
+      "aliases": [
+        "sqlite3",
+        "FTS5",
         "database"
       ]
     },
@@ -93,11 +126,16 @@
       "title": "Windows",
       "type": "knowledge",
       "status": "active",
+      "active": true,
       "tokens": 318,
       "updated": "2026-11-21",
       "tags": [
         "knowledge",
         "windows"
+      ],
+      "aliases": [
+        "win11",
+        "PowerShell"
       ]
     },
     {
@@ -106,10 +144,14 @@
       "title": "invoice-cli",
       "type": "project",
       "status": "active",
+      "active": true,
       "tokens": 217,
       "updated": "2026-11-16",
       "tags": [
         "project"
+      ],
+      "aliases": [
+        "invoices"
       ]
     },
     {
@@ -118,10 +160,14 @@
       "title": "weather-app",
       "type": "project",
       "status": "active",
+      "active": true,
       "tokens": 283,
       "updated": "2026-11-23",
       "tags": [
         "project"
+      ],
+      "aliases": [
+        "forecast app"
       ]
     }
   ],

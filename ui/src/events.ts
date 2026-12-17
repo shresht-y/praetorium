@@ -16,6 +16,7 @@ export interface EventsSnapshot {
   events: readonly VaultEvent[]; // newest first, at most FEED_SIZE
   sightings: ReadonlyMap<string, Sighting>; // each agent's newest event
   profiles: readonly AgentProfile[]; // every agent profile in the vault, by name
+  backlog: number; // the newest event the page started from (0 before): it and older ones happened before it opened
 }
 
 export const BACKLOG = 100; // events asked for at the start
@@ -29,7 +30,7 @@ export const PROFILES_EVERY_MS = 60_000;
 type Source = Pick<EventSource, "onopen" | "onmessage" | "onerror" | "readyState" | "close">;
 
 export class EventClient {
-  private snapshot: EventsSnapshot = { connection: "connecting", events: [], sightings: new Map(), profiles: [] };
+  private snapshot: EventsSnapshot = { connection: "connecting", events: [], sightings: new Map(), profiles: [], backlog: 0 };
   private readonly listeners = new Set<() => void>();
   private source: Source | null = null;
   private timer: number | null = null;
@@ -89,7 +90,7 @@ export class EventClient {
       for (const agent of agents) sight(sightings, { ...agent, active: agent.state === "idle" ? "reading" : agent.state });
       for (const event of [...events].reverse()) sight(sightings, sightingOf(event));
       this.lastSeq = events.reduce((most, event) => Math.max(most, event.seq), 0);
-      this.update({ events: events.slice(0, FEED_SIZE), sightings, profiles });
+      this.update({ events: events.slice(0, FEED_SIZE), sightings, profiles, backlog: this.lastSeq });
       this.connect();
     } catch (error) {
       if (generation !== this.generation) return;

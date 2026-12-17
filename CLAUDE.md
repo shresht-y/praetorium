@@ -13,7 +13,9 @@ It is meant to be open-sourced: no personal paths, names or project details in c
   (such as `semantic`) may add dependencies; the core must keep working without them.
   Tests: `uv run --group dev pytest`.
   The UI (Phase 3) is the only part allowed a JavaScript toolchain, and it lives in `ui/`.
-- **Quality gate** (CI runs it on Linux and Windows, Python 3.11 and 3.13; run it before every commit):
+- **Quality gate** (run it all before every commit, Windows included: CI runs it all on Linux, Python 3.11 and 3.13, and
+  on Windows only what depends on the platform: mypy and pytest on 3.11 without coverage, and the UI's types, unit
+  tests and build):
   `uv run --group dev ruff check && uv run --group dev ruff format --check && uv run --group dev mypy && uv run --group dev pytest --cov`.
   - The UI (`ui/`, Node 22.18+): `npm ci` and `npx playwright install chromium` once, then `npm run check` in `ui/`
     (lint, types, Vitest, the build into `src/praetorium/ui_dist/`, licence and size checks, Playwright). Commit the rebuilt `ui_dist` with the source that

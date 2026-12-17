@@ -31,15 +31,19 @@ export function generatedVault(notes: number, links: number, seed = 7): VaultGra
     const path = `${folder}/Note ${String(i)}.md`;
     paths.push(path);
     const age = rnd() < 0.15 ? 200 + Math.floor(rnd() * 600) : Math.floor(rnd() * 170); // days; ~15% old
+    const type = pick(TYPES);
+    const status = pick(STATUSES);
     nodes.push({
       path,
       id: `n-${String(i)}`,
       title: `Note ${String(i)}`,
-      type: pick(TYPES),
-      status: pick(STATUSES),
+      type,
+      status,
+      active: status === "active", // the default schema's active statuses
       tokens: 50 + Math.floor(rnd() * 2000),
       updated: new Date(Date.UTC(2026, 11, 1) - age * 86_400_000).toISOString().slice(0, 10),
       tags: rnd() < 0.7 ? [pick(TAGS)] : [],
+      aliases: [],
     });
   }
   const unresolved = Math.round(notes * 0.02);

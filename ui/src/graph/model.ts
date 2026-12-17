@@ -11,6 +11,7 @@ export interface NodeAttributes {
   unresolved: boolean;
   type: string | null;
   status: string | null;
+  active: boolean; // false when its status isn't one of the vault's active statuses (superseded, archived): drawn dimmer
   tags: readonly string[];
   updated: string | null;
   degree: number; // links in and out, each pair of notes counted once
@@ -77,6 +78,19 @@ export function hubs(degrees: ReadonlyMap<string, number>): Set<string> {
 /** A node's size on screen, in pixels: grows with its links, slowly. */
 export function nodeSize(degree: number): number {
   return Math.min(14, 3 + 1.6 * Math.sqrt(degree));
+}
+
+// Memory strength (Task 3h): how brightly a note is drawn. Well-linked notes are the vault's strong memories and
+// draw brightest; a note with no links draws at STRENGTH_FLOOR; one gone stale (view.ts STALE_DAYS) or out of use
+// (a status that isn't active: superseded, archived) at FADED of that.
+export const STRENGTH_FLOOR = 0.55; // a note with no links
+export const STRENGTH_LINKS = 16; // full strength from this many links
+export const FADED = 0.7; // a stale or inactive note keeps this share of its strength
+
+/** A note's strength, the opacity it is drawn at: grows with its links, slowly, as its size does. */
+export function strength(degree: number, faded: boolean): number {
+  const linked = STRENGTH_FLOOR + (1 - STRENGTH_FLOOR) * Math.min(1, Math.sqrt(Math.max(0, degree) / STRENGTH_LINKS));
+  return faded ? linked * FADED : linked;
 }
 
 /** A number in [0, 1) from a string: the same string always lands in the same place. */
@@ -186,6 +200,7 @@ export function buildGraph(
             unresolved: true,
             type: null,
             status: null,
+            active: true,
             tags: [],
             updated: null,
           }
@@ -197,6 +212,7 @@ export function buildGraph(
             unresolved: false,
             type: node.type,
             status: node.status,
+            active: node.active,
             tags: node.tags,
             updated: node.updated,
           },

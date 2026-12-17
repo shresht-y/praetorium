@@ -77,6 +77,7 @@ def serve_arguments(
     git_sync: bool = False,
     pull_every: float | None = None,
     commit_every: float | None = None,
+    links: list[str] | None = None,
 ) -> list[str]:
     """The arguments after the interpreter: `-m praetorium.server --token-file … serve …`, every path absolute."""
     argv = ["-m", "praetorium.server", "--token-file", str(token_file.resolve()), "serve"]
@@ -91,6 +92,8 @@ def serve_arguments(
             argv += ["--pull-every", f"{pull_every:g}"]
         if commit_every is not None:
             argv += ["--commit-every", f"{commit_every:g}"]
+    for spec in links or []:
+        argv += ["--link", spec]
     return argv
 
 

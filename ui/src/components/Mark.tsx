@@ -3,8 +3,19 @@
 // same drawing, all in the accent (a tab bar may be light or dark).
 
 /** The mark, `size` pixels square. With a `label` it is an image of that name; without, screen readers skip it. */
-export function Mark({ size, className, label }: { size: number; className?: string; label?: string }) {
-  const a11y = label === undefined ? { "aria-hidden": true } : { role: "img", "aria-label": label };
+export function Mark({
+  size,
+  className,
+  label,
+}: {
+  size: number;
+  className?: string;
+  label?: string;
+}) {
+  const a11y =
+    label === undefined
+      ? { "aria-hidden": true }
+      : { role: "img", "aria-label": label };
   return (
     <svg
       className={className}

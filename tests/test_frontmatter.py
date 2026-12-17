@@ -68,3 +68,31 @@ def test_crlf_is_kept():
 def test_refusals(key, value, message):
     with pytest.raises(WriteRefused, match=message):
         apply(NOTE, {key: value})
+
+
+# Values written over several lines, which the parser reads only up to the first line's end (live check, Task 3e):
+# editing or removing one would rewrite its first line and leave the rest behind, so the frontmatter stops being YAML.
+MULTI = {
+    "a quoted string": 'summary: "Praetorium - an agent-first knowledge app\n  used by agents and people."\n',
+    "a flow list": "aliases: [one, two,\n  three]\n",
+    "a plain string": "summary: a plain value\n  that goes on\n",
+    "a folded block": "summary: >\n  folded text\n  over lines\n",
+    "a literal block": "summary: |\n  kept as written\n",
+}
+
+
+@pytest.mark.parametrize("form", MULTI)
+def test_live_check_a_value_over_several_lines_is_refused_not_corrupted(form):
+    text = f"---\ntype: knowledge\n{MULTI[form]}updated: 2026-01-01\n---\nbody\n"
+    key = MULTI[form].split(":")[0]
+    for value in ("One line now.", None):
+        with pytest.raises(WriteRefused, match=f"'{key}' is written over several lines"):
+            apply(text, {key: value})
+    edited, _ = apply(text, {"type": "project", "updated": "2026-02-02"})  # other keys are still edited in place
+    assert edited == text.replace("type: knowledge", "type: project").replace("2026-01-01", "2026-02-02")
+
+
+def test_live_check_lines_after_a_value_that_are_not_part_of_it_are_no_refusal():
+    text = "---\ntype: knowledge\nsummary: one line\n# a comment\n\nrelated:\n  - x\nupdated: 2026-01-01\n---\nbody\n"
+    edited, _ = apply(text, {"summary": "Another line.", "related": ["y"]})
+    assert edited == text.replace("summary: one line", "summary: Another line.").replace("  - x", "  - y")

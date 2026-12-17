@@ -21,14 +21,15 @@ Every CLI command is a tool of the same name, so `prae <command> --help` documen
   `write` takes its text in `body`, and `append` and `supersede` always take theirs in `bullet` and `now_true` (a
   tool's text is never shell syntax, so it needs no file). Unknown arguments, missing required ones and values of the wrong type fail the call
   with a message saying which. Numbers have the HTTP API's bounds, given in the tool's schema as `minimum` and
-  `maximum` (`search` `limit` 1–200, `neighbors` `hops` 1–5, `events` `limit` 1–5000, …); a value outside them
+  `maximum` (`search` `limit` 1–200, `neighbors` `hops` 1–5, `events` `limit` 1–5000 and `before` from 1, …); a value outside them
   fails the call (exit 1), as the route answers `400`.
 - **Results** are the text the command prints, or its JSON payload with `json: true` (the CLI's `--json`). A
   notice the command prints on stderr, such as "being edited by Finch" on a read during an edit, comes first.
 - **Failures** are tool results with `isError: true`. Their text is the line the CLI prints on stderr, then the
   command's exit code ([exit codes](cli.md#exit-codes)), for example
   `refused: A bullet must start with a date … (exit 2)`. An agent fixes the call and retries as it would with the
-  CLI. With `json: true`, a refusal that carries details (a shared name on `create`, `draft` or `rename`,
+  CLI. Writes to a source's fixed body, and property values a schema rule refuses, fail this way too
+  ([schema](schema.md#fixed-bodies)). With `json: true`, a refusal that carries details (a shared name on `create`, `draft` or `rename`,
   [CLI](cli.md#shared-names)) is its JSON line instead, then the exit code on a line of its own (`(exit 2)`). The
   `shared_name` argument (the CLI's `--shared-name`) goes ahead.
 - **Annotations:** the reading tools (`search`, `read`, `neighbors`, `backlinks`, `leases`, `versions`, `events`)

@@ -3,7 +3,8 @@
 - **Threads.** Each listener accepts connections and hands them to one shared pool of worker threads, at most
   `MAX_CONNECTIONS` at a time; a connection beyond that gets `503` at once (`Refuser`). Each worker thread keeps
   its own `Api` (one index connection), reused across requests. Writes are serialized by the vault's OS write
-  lock, as they are between processes, so threads need no lock of their own.
+  lock, as they are between processes, so threads need no lock of their own. Up to `LISTEN_BACKLOG` connections
+  wait to be accepted while a listener falls behind (#51).
 - **Identity.** Each request runs as the agent named by its `X-Praetorium-*` headers (`identity.acting_as`);
   without them it is a guest.
 - **Access.** Every request needs `Authorization: Bearer <token>`, checked against the token file (`tokens.py`)
@@ -60,11 +61,13 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from praetorium import __version__, autostart, files, mcp
 from praetorium.api import TIERS, Api
 from praetorium.errors import LeaseHeld, LockTimeout, SharedName, UsageError, WaitCancelled, WriteRefused
-from praetorium.history import History, now_iso
+from praetorium.history import History, kinds_of, now_iso, utc_time
 from praetorium.identity import HUB, MAX_ID_LEN, acting_as, checked, make, observed
 from praetorium.leases import DEFAULT_TTL_S, MAX_WAIT_S, cancellable, lease_ref
+from praetorium.linkouts import check_links
 from praetorium.logfile import RotatingLog
 from praetorium.private import open_warning
+from praetorium.query import QueryError
 from praetorium.running import STOP_POLL_S, STOP_WAIT_S, Claim, describe, engine_info, request_stop, running
 from praetorium.schema import schema_stamp
 from praetorium.search import UNITS
@@ -79,6 +82,11 @@ _T = TypeVar("_T")
 
 DEFAULT_PORT = 7341
 MAX_CONNECTIONS = 64  # worker threads, and so connections served at once; beyond it a connection gets 503
+# Connections a listener's OS queue holds until it accepts them. A listener falls behind while its thread waits for
+# the GIL behind busy workers or starts a pool thread; with socketserver's default of 5, Windows then refused a
+# burst outright (#51). 128 is honoured as-is everywhere (Windows caps at 200, macOS at 128, Linux at somaxconn).
+# Only connections not yet accepted wait here: every cap, deadline and token check applies once they are.
+LISTEN_BACKLOG = 128
 MAX_BODY = 1_000_000  # bytes in a request body
 DRAIN_LIMIT = 8 * MAX_BODY  # a larger body is not read at all: the connection is closed on it
 IDLE_TIMEOUT_S = 15.0  # a request's line and headers must have arrived this long after the worker began waiting
@@ -245,6 +253,8 @@ def error_for(exc: BaseException) -> HttpError:
         return HttpError(400, "ambiguous", str(exc), candidates=exc.candidates)
     if isinstance(exc, LookupError):
         return HttpError(404, "not_found", str(exc.args[0]) if exc.args else "Not found.")
+    if isinstance(exc, QueryError) and exc.position is not None:  # where a query box underlines it (Task 3f)
+        return HttpError(400, "usage", str(exc), position=exc.position, length=exc.length)
     if isinstance(exc, (UsageError, ValueError)):
         return HttpError(400, "usage", str(exc))
     if isinstance(exc, sqlite3.OperationalError):
@@ -345,6 +355,8 @@ def r_search(api: Api, r: Request) -> dict:
         budget=int(r.num("budget", 0, *mcp.BOUNDS["search"]["budget"])) if budget else None,
         include_all=r.flag("all"),
         recall=r.flag("recall"),
+        explain=r.flag("why"),
+        printed=r.flag("printed"),
     )
 
 
@@ -357,7 +369,7 @@ def r_note(api: Api, r: Request) -> dict:
         ref = f"{ref}#^{block.lstrip('^')}"
     elif section := r.q("section"):
         ref = f"{ref}#{section}"
-    return api.read(ref, tier=tier, wait=r.wait())
+    return api.read(ref, tier=tier, wait=r.wait(), render=r.flag("render"))
 
 
 def r_neighbors(api: Api, r: Request) -> dict:
@@ -394,6 +406,8 @@ def r_events(api: Api, r: Request) -> dict:
         note=r.q("note"),
         kind=r.q("kind"),
         since=r.q("since"),
+        until=r.q("until"),
+        before=None if r.q("before") is None else r.int("before", 0, *mcp.BOUNDS["events"]["before"]),
         limit=r.int("limit", 50, *mcp.BOUNDS["events"]["limit"]),
     )
 
@@ -542,8 +556,10 @@ class Engine:
         pull_every: float = PULL_EVERY_S,
         commit_every: float = COMMIT_EVERY_S,
         ui_dir: Path = UI_DIST,
+        links: list[dict[str, str]] | None = None,
     ):
         self.vault = vault
+        self.links = list(links or [])  # link-out URL templates for the hub, checked (linkouts.py)
         self.ui_dir = ui_dir
         self.tokens = tokens
         self.sessions = SessionStore(sessions_path(tokens.path), tokens)  # browser sign-ins, next to the tokens
@@ -579,6 +595,7 @@ class Engine:
             "started": self.started,
             **self.addresses(),
             "git_sync": self.sync is not None,
+            "links": self.links,
         }
 
     def api(self) -> Api:
@@ -811,6 +828,7 @@ class Listener(HTTPServer):
     """One listening socket. Connections go to the engine's shared worker pool, not a thread each."""
 
     allow_reuse_address = sys.platform != "win32"  # on Windows it would let a second engine bind the same port
+    request_queue_size = LISTEN_BACKLOG  # on every listen address, late-bound ones included
 
     def __init__(self, address: tuple[str, int], engine: Engine):
         self.address_family = AF_INET6 if ":" in address[0] else AF_INET
@@ -1345,10 +1363,15 @@ class Handler(BaseHTTPRequestHandler):
             after = int(resume) if resume else None
         except ValueError:
             raise UsageError("Last-Event-ID must be an event id (a whole number).") from None
-        since, agent = r.q("since"), r.q("agent")
+        agent, kinds = r.q("agent"), kinds_of(r.q("kind"))
+        for name in ("until", "before"):
+            if r.q(name) is not None:
+                raise UsageError(f"'{name}' is for the listing; a stream goes on from now, Last-Event-ID or since.")
+        # checked before the response starts: once the 200 is sent, an error can only end the stream (audit M1)
+        since = utc_time(s, "since") if (s := r.q("since")) else None
         note = engine.api().index.resolve(split_ref(n)[0]) if (n := r.q("note")) else None
         try:
-            sub = engine.events.subscribe(agent, note)
+            sub = engine.events.subscribe(agent, note, kinds)
         except StreamsFull as exc:
             raise HttpError(503, "busy", str(exc)) from None
         sent = 0
@@ -1362,7 +1385,7 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             self._emit(b"retry: 2000\n\n")
             if after is not None or since:
-                sent, cursor = self._replay(sub, agent, note, None if after is not None else since, after or 0)
+                sent, cursor = self._replay(sub, None if after is not None else since, after or 0)
             else:  # a fresh stream starts now, however far the broadcaster has got
                 with History(engine.vault) as history:
                     cursor = history.last_seq()
@@ -1373,15 +1396,13 @@ class Handler(BaseHTTPRequestHandler):
             engine.events.unsubscribe(sub)
         return sent
 
-    def _replay(
-        self, sub: Subscription, agent: str | None, note: str | None, since: str | None, cursor: int
-    ) -> tuple[int, int]:
+    def _replay(self, sub: Subscription, since: str | None, cursor: int) -> tuple[int, int]:
         """Send stored events after `cursor` up to where the subscription took over. Returns how many were sent and
         the last seq the client now has."""
         sent = 0
         with History(self.server.engine.vault) as history:
             while True:
-                page = history.events(agent=agent, note=note, since=since, after=cursor, limit=PAGE)
+                page = history.events(sub.agent, sub.note, sub.kinds, since, after=cursor, limit=PAGE)
                 page = [e for e in page if e["seq"] <= sub.start]  # later ones come through the subscription
                 for event in page:
                     self._event(event)
@@ -1583,6 +1604,7 @@ def _serve_checks(args: argparse.Namespace) -> tuple[Path, TokenStore, list[tupl
         if folder.is_dir() and (warning := open_warning(folder, what)):  # audit 2h M1, L5
             notice(warning)
     listen = [parse_listen(spec, args.port) for spec in (args.listen or ["127.0.0.1"])]
+    check_links(args.link)
     for name in ("pull_every", "commit_every"):
         if not MIN_EVERY_S <= getattr(args, name) <= MAX_EVERY_S:
             flag = "--" + name.replace("_", "-")
@@ -1614,6 +1636,7 @@ def _serve(args: argparse.Namespace) -> int:
             git_sync=args.git_sync,
             pull_every=args.pull_every,
             commit_every=args.commit_every,
+            links=check_links(args.link),
         )
     except SyncError as exc:
         raise UsageError(f"--git-sync: {exc}") from None
@@ -1748,6 +1771,7 @@ def _autostart(args: argparse.Namespace) -> int:
         git_sync=args.git_sync,
         pull_every=args.pull_every,
         commit_every=args.commit_every,
+        links=args.link or [],
     )
     user = args.user or autostart.default_user()
     xml = autostart.task_xml(
@@ -1862,6 +1886,13 @@ def _serve_options(p: argparse.ArgumentParser) -> None:
     )
     p.add_argument(
         "--commit-every", type=float, default=COMMIT_EVERY_S, metavar="SECONDS", help="with --git-sync (default 300)"
+    )
+    p.add_argument(
+        "--link",
+        action="append",
+        metavar="NAME=TEMPLATE",
+        help="a link-out URL template for the hub's activity log, e.g. run=https://hub:8080/runs/{session} "
+        "(repeatable; see docs/http-api.md)",
     )
 
 

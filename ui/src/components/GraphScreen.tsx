@@ -1,8 +1,33 @@
-import { Hourglass, List, Maximize2, Minimize2, Share2, SlidersHorizontal } from "lucide-react";
-import { type RefObject, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { pickedFromAddress, usePendingPick } from "../graph/address.ts";
+import {
+  Hourglass,
+  List,
+  Maximize2,
+  Minimize2,
+  Share2,
+  SlidersHorizontal,
+} from "lucide-react";
+import {
+  type RefObject,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { api, engineSkewMs, SignedOut, type VaultGraph } from "../api.ts";
-import { layoutBudgetMs, runLayout, TOP_UP_MS, topUpBudgetMs } from "../graph/layout.ts";
-import { buildGraph, positionsOf, type VaultGraphModel } from "../graph/model.ts";
+import {
+  layoutBudgetMs,
+  runLayout,
+  TOP_UP_MS,
+  topUpBudgetMs,
+} from "../graph/layout.ts";
+import {
+  buildGraph,
+  positionsOf,
+  type VaultGraphModel,
+} from "../graph/model.ts";
 import { loadPositions, savePositions } from "../graph/positions.ts";
 import { timed } from "../graph/timing.ts";
 import {
@@ -14,9 +39,24 @@ import {
   refetchDelay,
   retryDelay,
 } from "../graph/refresh.ts";
-import { arrived, atWork, rings as ringsAt, type Walk, walks as walksIn } from "../graph/presence.ts";
+import {
+  arrived,
+  atWork,
+  recordTouches,
+  revisions as revisionsIn,
+  rings as ringsAt,
+  schedule,
+  steps as stepsIn,
+  type Touch,
+} from "../graph/presence.ts";
 import { resolveColor } from "../graph/overlay.ts";
-import { createRenderer, type GraphRenderer, graphTheme } from "../graph/renderer.ts";
+import {
+  type AgentLook,
+  createRenderer,
+  type GraphRenderer,
+  graphTheme,
+} from "../graph/renderer.ts";
+import { useReducedMotion } from "../hooks.ts";
 import {
   applyView,
   facetsOf,
@@ -29,15 +69,24 @@ import {
   visibility,
 } from "../graph/view.ts";
 import { useEvents, useNow, useProfiles } from "../live.ts";
+import { openNote } from "../notes/current.ts";
 import { type ActiveState, PRESENCE_S, presenceOf } from "../presence.ts";
-import { badgeColor, safeColor } from "../profiles.ts";
+import {
+  badgeColor,
+  fileUrl,
+  initials,
+  isLight,
+  safeColor,
+} from "../profiles.ts";
 import { screen } from "../screens.ts";
 import { ActiveNotes } from "./ActiveNotes.tsx";
 import { GraphDisplay, groupColor } from "./GraphDisplay.tsx";
 import { GraphPanel, type PanelLink, type PanelNote } from "./GraphPanel.tsx";
-import { NoteDialog } from "./NoteDialog.tsx";
 
-type Loaded = { state: "loading" } | { state: "failed"; message: string } | { state: "ready"; graph: VaultGraph };
+type Loaded =
+  | { state: "loading" }
+  | { state: "failed"; message: string }
+  | { state: "ready"; graph: VaultGraph };
 type Layout = "loading" | "running" | "settled"; // "loading" until the engine answers
 
 const LEGEND: { state: ActiveState; label: string }[] = [
@@ -54,14 +103,27 @@ function plural(n: number, one: string, many: string): string {
   return `${n.toLocaleString()} ${n === 1 ? one : many}`;
 }
 
+/** Open note (a double click, or the panel's button): the note in the Notes screen's reading view (Task 3e), out of
+ * fullscreen first so the Notes screen can show. */
+function openInNotes(path: string): void {
+  if (document.fullscreenElement)
+    void document.exitFullscreen().catch(() => undefined);
+  openNote(path);
+}
+
 /** Fullscreen through the browser where it can (desktop browsers, Android); else (an iPhone) the screen fills the
  * window instead, until Escape or the button. */
-function useFullscreen(target: RefObject<HTMLElement | null>): [boolean, () => void] {
+function useFullscreen(
+  target: RefObject<HTMLElement | null>,
+): [boolean, () => void] {
   const [native, setNative] = useState(false);
   const [filled, setFilled] = useState(false);
   useEffect(() => {
     const change = () => {
-      setNative(document.fullscreenElement !== null && document.fullscreenElement === target.current);
+      setNative(
+        document.fullscreenElement !== null &&
+          document.fullscreenElement === target.current,
+      );
     };
     document.addEventListener("fullscreenchange", change);
     return () => {
@@ -96,7 +158,8 @@ function useFullscreen(target: RefObject<HTMLElement | null>): [boolean, () => v
 
 /** The live graph, as far as increment 5 of Task 3c goes: the vault's notes and links, laid out in a worker and
  * kept where they settled, and kept up to date as agents write (a debounced `/graph` merged in place); presence from
- * the event stream (a ring on each note an agent is on, in its state, and a pulse along each edge an agent walks),
+ * the event stream (a ring on each note an agent is on, in its state; since Task 3h, each agent's badge riding the
+ * links it walks with a fading trail, the afterglow of notes touched lately and the flash of a save),
  * with a legend counting the notes in each state; hubs and active notes labelled, the rest on hover or zoom; a side
  * panel with the agents at work and the picked note (a click picks, a double click opens it), a list of the active
  * notes, fullscreen. Filters follow. */
@@ -104,7 +167,6 @@ export function GraphScreen() {
   const [loaded, setLoaded] = useState<Loaded>({ state: "loading" });
   const [first, setFirst] = useState<VaultGraph | null>(null); // the first answer with notes: the model's start
   const [selected, setSelected] = useState<Pick | null>(null); // the note picked: the side panel shows it
-  const [opened, setOpened] = useState<string | null>(null); // the note open in the dialog
   const [view, setView] = useState<"graph" | "list">("graph"); // the graph, or the list of active notes
   const [display, setDisplay] = useState<GraphView>(loadView); // filters, color groups, local mode (view.ts)
   const [showDisplay, setShowDisplay] = useState(false); // the display panel is open
@@ -119,14 +181,15 @@ export function GraphScreen() {
   const renderer = useRef<GraphRenderer | null>(null);
   const [full, toggleFull] = useFullscreen(section);
   const { title } = screen("graph");
-  const { events, sightings, connection } = useEvents();
+  const { events, sightings, connection, backlog } = useEvents();
   // the stream coming back after a drop: what changed meanwhile may not be in the events it replays (an engine
   // restart, an edit made while it was down), so the graph is asked for again (audit L2). Counted during render.
   const [lastConnection, setLastConnection] = useState(connection);
   const [reconnects, setReconnects] = useState(0);
   if (connection !== lastConnection) {
     setLastConnection(connection);
-    if (connection === "live" && lastConnection === "reconnecting") setReconnects((n) => n + 1);
+    if (connection === "live" && lastConnection === "reconnecting")
+      setReconnects((n) => n + 1);
   }
 
   // fetching: each answer is applied only if no later request has been answered first
@@ -160,7 +223,10 @@ export function GraphScreen() {
     api.graph().then(
       (graph) => {
         fetchedThrough.current = Math.max(fetchedThrough.current, covers);
-        fetchedReconnects.current = Math.max(fetchedReconnects.current, coversReconnects);
+        fetchedReconnects.current = Math.max(
+          fetchedReconnects.current,
+          coversReconnects,
+        );
         failures.current = 0;
         failedAt.current = null;
         answered();
@@ -207,10 +273,14 @@ export function GraphScreen() {
   // the saved places, read from storage once (audit M3): later answers take the places notes have on screen
   const [saved] = useState(loadPositions);
   // the model on screen, built once from the first answer, each note where it was saved (or a first guess)
-  const base = useMemo(() => (first === null ? null : buildGraph(first, saved)), [first, saved]);
+  const base = useMemo(
+    () => (first === null ? null : buildGraph(first, saved)),
+    [first, saved],
+  );
   const [settled, setSettled] = useState<VaultGraphModel | null>(null); // the answer whose layout has finished
   // the first picture is laid out: its notes sit where the reader saw them, not at first guesses
-  const placedOnScreen = base !== null && (base.unplaced === 0 || settled !== null);
+  const placedOnScreen =
+    base !== null && (base.unplaced === 0 || settled !== null);
   // a later answer, built with each note where it is now on screen: merged into the model below (refresh.ts). One
   // that comes before the first layout has finished counts its notes as unplaced, so that layout carries on (from
   // where the notes are) instead of ending unsaved
@@ -220,7 +290,9 @@ export function GraphScreen() {
     // timed for the performance test: the main thread's share of a changed answer
     return timed("praetorium:graph-build", () => {
       const placed = new Map(saved);
-      if (placedOnScreen) for (const [key, point] of positionsOf(base.graph)) placed.set(key, point);
+      if (placedOnScreen)
+        for (const [key, point] of positionsOf(base.graph))
+          placed.set(key, point);
       return buildGraph(latest, placed);
     });
   }, [base, latest, first, placedOnScreen, saved]);
@@ -240,6 +312,12 @@ export function GraphScreen() {
       : incoming !== null && budget > 0 && settled !== incoming.graph
         ? "running"
         : "settled";
+  // a drag (drag.ts) waits for a layout, and a refresh waits for a drag to come to rest
+  const layoutNow = useRef(layout);
+  useEffect(() => {
+    layoutNow.current = layout;
+  }, [layout]);
+  const [dragging, setDragging] = useState(false);
 
   useEffect(() => {
     const container = canvas.current;
@@ -251,7 +329,13 @@ export function GraphScreen() {
       },
       onOpen: (key) => {
         setSelected(pickOf(graph, key));
-        if (graph.hasNode(key) && !graph.getNodeAttribute(key, "unresolved")) setOpened(key); // nothing to open
+        if (graph.hasNode(key) && !graph.getNodeAttribute(key, "unresolved"))
+          openInNotes(key); // nothing to open
+      },
+      canDrag: () => layoutNow.current !== "running", // a layout places notes itself
+      onDragging: setDragging,
+      onMoved: () => {
+        savePositions(positionsOf(graph)); // kept as the reader left them (zero gravity, drag.ts)
       },
     });
     renderer.current = drawing;
@@ -273,7 +357,8 @@ export function GraphScreen() {
     if (base === null || incoming === null) return;
     const { graph } = base;
     // sigma redraws what changed; the camera stays
-    if (incoming !== base) timed("praetorium:graph-merge", () => mergeGraph(graph, incoming.graph));
+    if (incoming !== base)
+      timed("praetorium:graph-merge", () => mergeGraph(graph, incoming.graph));
     // a top-up moves only the new notes: the rest of the picture stays still, and sigma redraws only them
     const moving = topUp ? new Set(incoming.unplacedKeys) : undefined;
     const run =
@@ -303,11 +388,17 @@ export function GraphScreen() {
   // a change to the vault asks for the graph again: once the writes pause, and never while a layout runs (the
   // fetch waits for it, so new notes are placed among settled ones)
   const change = useMemo(() => latestChange(events), [events]);
-  const pending = useRef<{ seq: number; first: number; last: number } | null>(null);
+  const pending = useRef<{ seq: number; first: number; last: number } | null>(
+    null,
+  );
   const ready = loaded.state === "ready";
   useEffect(() => {
     if (!ready) return;
-    if (change <= fetchedThrough.current && reconnects <= fetchedReconnects.current) return;
+    if (
+      change <= fetchedThrough.current &&
+      reconnects <= fetchedReconnects.current
+    )
+      return;
     const at = Date.now();
     const was = pending.current;
     pending.current = {
@@ -315,7 +406,7 @@ export function GraphScreen() {
       first: was?.first ?? at,
       last: was === null || was.seq !== change ? at : was.last,
     };
-    if (layout === "running" || inFlight.current) return;
+    if (layout === "running" || dragging || inFlight.current) return;
     const timer = window.setTimeout(
       () => {
         pending.current = null;
@@ -323,41 +414,99 @@ export function GraphScreen() {
       },
       Math.max(
         refetchDelay(pending.current.first, pending.current.last, at),
-        failedAt.current === null ? 0 : failedAt.current + retryDelay(failures.current) - at, // after a failure
+        failedAt.current === null
+          ? 0
+          : failedAt.current + retryDelay(failures.current) - at, // after a failure
       ),
     );
     return () => {
       window.clearTimeout(timer);
     };
-  }, [ready, change, reconnects, layout, load, answers]);
+  }, [ready, change, reconnects, layout, dragging, load, answers]);
 
-  // presence from the event stream: rings on the notes agents are on, pulses on the edges they walk
+  // presence from the event stream (presence.ts): rings on the notes agents are on; each agent's badge riding the
+  // links it walks, with its trail; the glow of notes touched lately; the flash of a save
   const now = useNow();
+  const reduced = useReducedMotion();
   const { profileOf } = useProfiles();
-  const rings = useMemo(() => ringsAt(sightings.values(), now, engineSkewMs()), [sightings, now]);
-  const seenWalks = useRef(new Map<number, number>()); // when each walk arrived (presence.ts, arrived)
-  const walks = useMemo(() => {
+  const rings = useMemo(
+    () => ringsAt(sightings.values(), now, engineSkewMs()),
+    [sightings, now],
+  );
+  const steps = useMemo(() => {
     if (incoming === null) return [];
     const { graph } = incoming; // the latest answer: the same notes and links as the model on screen
     const linked = (a: string, b: string) =>
-      graph.hasNode(a) && graph.hasNode(b) && (graph.hasEdge(a, b) || graph.hasEdge(b, a));
-    return walksIn(events, linked, engineSkewMs());
+      graph.hasNode(a) &&
+      graph.hasNode(b) &&
+      (graph.hasEdge(a, b) || graph.hasEdge(b, a));
+    return stepsIn(events, linked, engineSkewMs());
   }, [events, incoming]);
-  const colorOf = useCallback(
-    (walk: Walk) => {
-      const profile = profileOf(walk.agent, walk.role)?.profile ?? null;
-      return resolveColor(safeColor(profile?.color) ?? badgeColor(walk.agent), canvas.current);
+  const revisions = useMemo(
+    () => revisionsIn(events, engineSkewMs()),
+    [events],
+  );
+  // when each step and revision arrived (presence.ts, arrived): timed in the effect below, never during render
+  const seenSteps = useRef(new Map<number, number>());
+  const seenRevisions = useRef(new Map<number, number>());
+  // each note's newest touch, kept apart from the feed (which a busy run turns over in minutes)
+  const touches = useRef(new Map<string, Touch>());
+  const touched = useRef(0); // the newest event folded in (seq)
+  useEffect(() => {
+    touched.current = recordTouches(
+      touches.current,
+      events,
+      touched.current,
+      engineSkewMs(),
+    );
+  }, [events]);
+  const lastSeen = useCallback(
+    (agent: string) => {
+      const sighting = sightings.get(agent);
+      return sighting === undefined
+        ? undefined
+        : Date.parse(sighting.ts) + engineSkewMs();
+    },
+    [sightings],
+  );
+  const lookOf = useCallback(
+    (agent: string, role: string): AgentLook => {
+      const found = profileOf(agent, role);
+      const profile = found?.profile ?? null;
+      const own = found?.by !== "role"; // a profile lent by role isn't this agent's: its own initials, no picture
+      const color = safeColor(profile?.color);
+      const fill = resolveColor(color ?? badgeColor(agent), canvas.current);
+      const light = color === null || isLight(color); // the derived badge colors all take dark letters
+      return {
+        label: initials(agent),
+        fill,
+        text: resolveColor(
+          light ? "var(--color-on-accent)" : "var(--color-text)",
+          canvas.current,
+        ),
+        image:
+          own && profile?.avatar
+            ? fileUrl(profile.avatar, profile.avatar_version)
+            : null,
+      };
     },
     [profileOf],
   );
   useEffect(() => {
+    const at = Date.now();
     renderer.current?.setPresence({
       rings,
-      walks: arrived(walks, seenWalks.current, Date.now()),
-      colorOf,
+      hops: schedule(arrived(steps, seenSteps.current, at, backlog), reduced),
+      touches: touches.current,
+      revisions: arrived(revisions, seenRevisions.current, at, backlog), // the backlog never replays (audit L1)
+      lastSeen,
+      lookOf,
+      reduced,
     });
-  }, [rings, walks, colorOf, incoming]); // incoming: notes a merge added get their ring too
-  const liveRings = rings.filter((ring) => now - ring.since <= PRESENCE_S * 1000); // fading ones left out
+  }, [rings, steps, revisions, lastSeen, lookOf, reduced, incoming, backlog]); // incoming: notes a merge added get theirs too
+  const liveRings = rings.filter(
+    (ring) => now - ring.since <= PRESENCE_S * 1000,
+  ); // fading ones left out
 
   // the side panel: the agents at work, and the note picked (still in the vault: a deleted one is dropped)
   const agents = useMemo(
@@ -368,11 +517,17 @@ export function GraphScreen() {
     [sightings, now],
   );
   const titleOf = useCallback(
-    (path: string) => (incoming?.graph.hasNode(path) ? incoming.graph.getNodeAttribute(path, "label") : null),
+    (path: string) =>
+      incoming?.graph.hasNode(path)
+        ? incoming.graph.getNodeAttribute(path, "label")
+        : null,
     [incoming],
   );
   // the pick follows its note across a rename (audit L4)
-  const followed = useMemo(() => followPick(selected, incoming?.graph ?? null, events), [selected, incoming, events]);
+  const followed = useMemo(
+    () => followPick(selected, incoming?.graph ?? null, events),
+    [selected, incoming, events],
+  );
   const picked: PanelNote | null =
     followed !== null && incoming !== null
       ? {
@@ -384,14 +539,20 @@ export function GraphScreen() {
   // the picked note's links each way, by title: the focused panel lists them (live check F1). `incoming` changes
   // with every merged answer, so they follow the vault
   const links = useMemo(() => {
-    if (pickedKey === null || incoming === null || !incoming.graph.hasNode(pickedKey)) return NO_LINKS;
+    if (
+      pickedKey === null ||
+      incoming === null ||
+      !incoming.graph.hasNode(pickedKey)
+    )
+      return NO_LINKS;
     const { graph } = incoming;
     const linkOf = (key: string): PanelLink => ({
       key,
       label: graph.getNodeAttribute(key, "label"),
       unresolved: graph.getNodeAttribute(key, "unresolved"),
     });
-    const byLabel = (a: PanelLink, b: PanelLink) => a.label.localeCompare(b.label);
+    const byLabel = (a: PanelLink, b: PanelLink) =>
+      a.label.localeCompare(b.label);
     return {
       out: graph.outNeighbors(pickedKey).map(linkOf).sort(byLabel),
       in: graph.inNeighbors(pickedKey).map(linkOf).sort(byLabel),
@@ -410,6 +571,21 @@ export function GraphScreen() {
     },
     [base],
   );
+  // a note named from another screen (`/app/graph?note=…`, an agent page's "View in graph"): picked and centred
+  // once the graph is drawn (the side panel shows it at once); a note the graph doesn't have is let go
+  // (taken while rendering, as React advises for state that follows other state; the address is let go after)
+  const named = usePendingPick();
+  const [taken, setTaken] = useState<string | null>(null);
+  if (named === null && taken !== null) setTaken(null); // let go: the same note can be named again
+  if (named !== null && base !== null && named !== taken) {
+    setTaken(named);
+    if (base.graph.hasNode(named)) setSelected(pickOf(base.graph, named));
+  }
+  useEffect(() => {
+    if (taken === null) return;
+    centreOn.current = taken; // centred when the graph view shows, as a pick from the list
+    pickedFromAddress();
+  }, [taken]);
   useEffect(() => {
     const key = centreOn.current;
     if (view !== "graph" || key === null || key !== pickedKey) return;
@@ -422,37 +598,57 @@ export function GraphScreen() {
   const today = Math.floor(now / DAY_MS) * DAY_MS;
   useEffect(() => {
     if (base === null) return;
-    applyView(base.graph, visibility(base.graph, display, pickedKey), display.groups, today);
+    applyView(
+      base.graph,
+      visibility(base.graph, display, pickedKey),
+      display.groups,
+      today,
+    );
   }, [base, incoming, display, pickedKey, today]); // incoming: a merge added or changed notes
   const shown = useMemo(
-    () => (incoming === null ? null : visibility(incoming.graph, display, pickedKey)),
+    () =>
+      incoming === null ? null : visibility(incoming.graph, display, pickedKey),
     [incoming, display, pickedKey],
   );
   // local mode moves the camera to its centre, once each time the centre changes
   const localCentre = shown?.centre ?? null;
   useEffect(() => {
-    if (localCentre !== null && view === "graph") renderer.current?.centre(localCentre);
+    if (localCentre !== null && view === "graph")
+      renderer.current?.centre(localCentre);
   }, [localCentre, view]);
-  const facets = useMemo(() => (incoming === null ? NO_FACETS : facetsOf(incoming.graph)), [incoming]);
+  const facets = useMemo(
+    () => (incoming === null ? NO_FACETS : facetsOf(incoming.graph)),
+    [incoming],
+  );
   const staleShown = useMemo(() => {
     if (incoming === null || shown === null) return 0;
     let count = 0;
     incoming.graph.forEachNode((key, a) => {
-      if (!a.unresolved && !shown.hiddenNodes.has(key) && isStale(a.updated, today)) count += 1;
+      if (
+        !a.unresolved &&
+        !shown.hiddenNodes.has(key) &&
+        isStale(a.updated, today)
+      )
+        count += 1;
     });
     return count;
   }, [incoming, shown, today]);
   // the legend counts the rings drawn: a note the view hides has none (the agents list still names it)
   const onNotes = (state: ActiveState) =>
-    liveRings.filter((ring) => ring.state === state && !(shown?.hiddenNodes.has(ring.note) ?? false)).length;
-  const groupsShown = display.groups.filter((g) => parseQuery(g.query).length > 0);
+    liveRings.filter(
+      (ring) =>
+        ring.state === state && !(shown?.hiddenNodes.has(ring.note) ?? false),
+    ).length;
+  const groupsShown = display.groups.filter(
+    (g) => parseQuery(g.query).length > 0,
+  );
   const version = useMemo(
-    () => (pickedKey === null ? 0 : (events.find((event) => event.note === pickedKey)?.seq ?? 0)),
+    () =>
+      pickedKey === null
+        ? 0
+        : (events.find((event) => event.note === pickedKey)?.seq ?? 0),
     [events, pickedKey],
   );
-  const closeNote = useCallback(() => {
-    setOpened(null);
-  }, []);
 
   const notes = latest?.nodes.filter((node) => node.path !== null).length ?? 0;
   return (
@@ -517,17 +713,25 @@ export function GraphScreen() {
                 title={full ? "Leave fullscreen" : "Fullscreen"}
                 onClick={toggleFull}
               >
-                {full ? <Minimize2 aria-hidden size={20} /> : <Maximize2 aria-hidden size={20} />}
+                {full ? (
+                  <Minimize2 aria-hidden size={20} />
+                ) : (
+                  <Maximize2 aria-hidden size={20} />
+                )}
               </button>
             </div>
           </header>
-          {loaded.state === "loading" && <p className="screen-note">Loading the graph…</p>}
+          {loaded.state === "loading" && (
+            <p className="screen-note">Loading the graph…</p>
+          )}
           {loaded.state === "failed" && (
             <p className="screen-note graph-error" role="alert">
               The graph didn't load: {loaded.message} Trying again…
             </p>
           )}
-          {latest !== null && latest.nodes.length === 0 && <p className="screen-note">No notes in the vault yet.</p>}
+          {latest !== null && latest.nodes.length === 0 && (
+            <p className="screen-note">No notes in the vault yet.</p>
+          )}
           {latest !== null && latest.nodes.length > 0 && (
             <p className="graph-summary" aria-live="polite">
               {shown !== null && shown.shownNotes < shown.notes
@@ -537,12 +741,19 @@ export function GraphScreen() {
               {shown !== null && shown.hiddenEdges.size > 0
                 ? `${(shown.links - shown.hiddenEdges.size).toLocaleString()} of ${plural(shown.links, "link", "links")}`
                 : plural(latest.edges.length, "link", "links")}
-              {shown?.centre != null ? ` · around ${titleOf(shown.centre) ?? shown.centre}` : ""}
+              {shown?.centre != null
+                ? ` · around ${titleOf(shown.centre) ?? shown.centre}`
+                : ""}
               {layout === "running" ? " · laying out…" : ""}
             </p>
           )}
           {view === "list" && (
-            <ActiveNotes rings={liveRings} titleOf={titleOf} selected={pickedKey} onPick={pickAndCentre} />
+            <ActiveNotes
+              rings={liveRings}
+              titleOf={titleOf}
+              selected={pickedKey}
+              onPick={pickAndCentre}
+            />
           )}
           <div className="graph-stage" hidden={view === "list"}>
             <div
@@ -556,7 +767,9 @@ export function GraphScreen() {
                 id={displayId}
                 view={display}
                 facets={facets}
-                picked={pickedKey === null ? null : (titleOf(pickedKey) ?? pickedKey)}
+                picked={
+                  pickedKey === null ? null : (titleOf(pickedKey) ?? pickedKey)
+                }
                 onChange={changeDisplay}
               />
             )}
@@ -575,7 +788,10 @@ export function GraphScreen() {
                     )}
                     <span>{label}</span>
                     {count > 0 && (
-                      <span className="graph-legend-count" aria-label={plural(count, "note", "notes")}>
+                      <span
+                        className="graph-legend-count"
+                        aria-label={plural(count, "note", "notes")}
+                      >
                         {count}
                       </span>
                     )}
@@ -584,16 +800,26 @@ export function GraphScreen() {
               })}
               {staleShown > 0 && (
                 <li data-state="stale" data-count={staleShown}>
-                  <span className="graph-legend-dot graph-legend-stale" aria-hidden />
+                  <span
+                    className="graph-legend-dot graph-legend-stale"
+                    aria-hidden
+                  />
                   <span>Not updated in {STALE_DAYS} days</span>
-                  <span className="graph-legend-count" aria-label={plural(staleShown, "note", "notes")}>
+                  <span
+                    className="graph-legend-count"
+                    aria-label={plural(staleShown, "note", "notes")}
+                  >
                     {staleShown}
                   </span>
                 </li>
               )}
               {groupsShown.map((group, at) => (
                 <li key={at} data-group={group.color}>
-                  <span className="graph-legend-dot" style={{ background: groupColor(group.color) }} aria-hidden />
+                  <span
+                    className="graph-legend-dot"
+                    style={{ background: groupColor(group.color) }}
+                    aria-hidden
+                  />
                   <span>{group.query}</span>
                 </li>
               ))}
@@ -608,11 +834,10 @@ export function GraphScreen() {
           links={links}
           version={version}
           onPick={pickAndCentre}
-          onOpen={setOpened}
+          onOpen={openInNotes}
           onClear={clearPick}
         />
       </div>
-      {opened !== null && <NoteDialog path={opened} title={titleOf(opened) ?? opened} onClose={closeNote} />}
     </section>
   );
 }

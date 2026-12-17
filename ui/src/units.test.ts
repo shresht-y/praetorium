@@ -90,7 +90,7 @@ describe("design tokens", () => {
       })),
     );
     const named = checkReadability(deriveTokens(DEFAULT_PRESET.seeds)).filter((c) => c.rules);
-    expect(named.length).toBe(9);
+    expect(named.length).toBe(16); // 9, and the code colours of Task 3e
     for (const check of named) {
       const bodies = (check.rules ?? []).map((selector) => {
         const found = rules.filter((rule) => rule.selectors.includes(selector));

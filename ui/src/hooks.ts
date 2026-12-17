@@ -17,6 +17,38 @@ export function useIsPhone(): boolean {
   );
 }
 
+/** A mouse or trackpad that can hover: hover previews are for it, never for touch (owner decision, Task 3e). */
+export const HOVER_QUERY = "(hover: hover) and (pointer: fine)";
+
+export function useCanHover(): boolean {
+  return useSyncExternalStore(
+    (notify) => {
+      const query = window.matchMedia(HOVER_QUERY);
+      query.addEventListener("change", notify);
+      return () => {
+        query.removeEventListener("change", notify);
+      };
+    },
+    () => window.matchMedia(HOVER_QUERY).matches,
+  );
+}
+
+/** The reader asked the system for less motion: the graph's agents, flashes and drags then move nothing (Task 3h). */
+export const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
+
+export function useReducedMotion(): boolean {
+  return useSyncExternalStore(
+    (notify) => {
+      const query = window.matchMedia(REDUCED_MOTION_QUERY);
+      query.addEventListener("change", notify);
+      return () => {
+        query.removeEventListener("change", notify);
+      };
+    },
+    () => window.matchMedia(REDUCED_MOTION_QUERY).matches,
+  );
+}
+
 export const STATUS_EVERY_MS = 15_000;
 
 export interface EngineStatus {

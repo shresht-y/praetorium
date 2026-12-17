@@ -15,7 +15,7 @@ from praetorium.schema import Schema, folder_matches
 
 @dataclass(frozen=True)
 class Violation:
-    code: str  # unknown-type, folder, summary-length, heading-order, bullet-start, bullet-length
+    code: str  # unknown-type, folder, missing-prop, prop-value, summary-length, heading-order, bullet-start, ...
     key: str  # what identifies this instance across edits (a bullet's text, a heading's name, ...)
     message: str  # how to fix it
 
@@ -52,8 +52,42 @@ def check_note(note: Note, schema: Schema, *, drafts_ok: bool = False) -> list[V
                 f"The summary has {len(summary)} characters; the limit is {schema.summary_max_chars}.",
             )
         )
+    found += _props(note, schema, in_drafts)
     found += _heading_order(note, schema)
     found += _bullets(note, schema)
+    return found
+
+
+def _blank(value: object) -> bool:
+    if isinstance(value, list):
+        return not any(str(v).strip() for v in value)
+    return not str(value or "").strip()
+
+
+def _props(note: Note, schema: Schema, in_drafts: bool) -> list[Violation]:
+    """The type's required properties (a draft of a type whose body isn't fixed may leave them out), then its rules
+    for the values present."""
+    note_type = note.prop("type")
+    # a draft may be created without them, unless its type fixes its body: it could never get them (audit 3i M3)
+    exempt = in_drafts and not schema.fixed_body(note_type)
+    missing = [] if exempt else [k for k in schema.required_props(note_type) if _blank(note.fm.get(k))]
+    found = [
+        Violation("missing-prop", key, f"A '{note_type}' note needs a '{key}' property (--prop {key}=...).")
+        for key in missing
+    ]
+    for key, rule in schema.prop_rules(note_type).items():
+        value = note.fm.get(key)
+        if _blank(value):
+            continue
+        accepted = rule.problem(value)
+        if accepted is not None:
+            found.append(
+                Violation(
+                    "prop-value",
+                    f"{key}={value}",  # a different bad value is a new violation
+                    f"Property '{key}' of a '{note_type}' note must be {accepted}, not {value!r}.",
+                )
+            )
     return found
 
 

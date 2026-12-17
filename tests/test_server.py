@@ -384,6 +384,45 @@ def test_the_refuser_keeps_going_after_an_error(monkeypatch):
                 s.close()
 
 
+# --- a burst of connections (#51) ---------------------------------------------------------------------------------
+def test_51_a_burst_waits_while_the_accept_loop_is_held(vault, tokens, monkeypatch):
+    """Connections arriving while the accept loop is behind (its thread waiting for the GIL behind busy workers, or
+    starting a pool thread) wait in the listen queue. With the old queue of 5, Windows refused the next connection
+    outright (or reset one it had already completed), and Linux dropped its SYN, so a burst of agents saw errors.
+    Holding the loop here makes "behind" last as long as the test needs."""
+    import threading
+
+    from praetorium import server
+
+    token, _ = tokens.new("c")
+    burst = 40  # far over the old queue of 5, well within the new one
+    assert burst < server.LISTEN_BACKLOG
+    request = f"GET /health HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n".encode()
+    with Daemon(vault, tokens, [("127.0.0.1", 0)], quiet=True) as d:
+        release = threading.Event()
+        take_peer = d.engine.take_peer
+
+        def held(host: str) -> bool:  # the listener thread stops here, inside the first connection it accepted
+            release.wait(30)
+            return take_peer(host)
+
+        monkeypatch.setattr(d.engine, "take_peer", held)
+        address = d.listeners[0].server_address[:2]
+        socks: list[socket.socket] = []
+        try:
+            for _ in range(burst):
+                # with a full queue: refused after ~2 s on Windows; on Linux the connect times out
+                socks.append(socket.create_connection(address, timeout=3))
+                socks[-1].sendall(request)
+            release.set()
+            for s in socks:
+                assert answer(s).startswith(b"HTTP/1.1 200 ")
+        finally:
+            release.set()
+            for s in socks:
+                s.close()
+
+
 # --- holding workers (audit 2d M4, L1, L6) ------------------------------------------------------------------------
 def answer(sock: socket.socket, timeout: float = 5.0) -> bytes:
     """Everything the engine sends on `sock` until it closes the connection."""
@@ -735,26 +774,43 @@ def _late_listener(monkeypatch, ports: set[int], state: dict):
     monkeypatch.setattr(server, "LATE_BIND_S", 0.02)
 
 
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return int(s.getsockname()[1])
+def _late_state() -> dict:
+    """A late address's state: `present` once the machine has it, and the sockets that hold its ports meanwhile."""
+    return {"present": False, "held": []}
+
+
+def _held_port(state: dict) -> int:
+    """A free port kept bound until `_arrive`: released at once, another connection could take it while the test
+    waits, and the late bind would then fail on "address in use" until the wait ran out (seen on CI, 2026-12-15)."""
+    held = socket.socket()
+    held.bind(("127.0.0.1", 0))
+    state["held"].append(held)
+    return int(held.getsockname()[1])
+
+
+def _arrive(state: dict) -> None:
+    """The machine now has the late addresses: free their ports, and let the late binder bind them."""
+    for held in state["held"]:
+        held.close()  # closing twice is harmless, so `finally` can call this again
+    state["present"] = True
 
 
 def test_l3_engine_json_keeps_the_start_time_after_a_late_bind(vault, tokens, monkeypatch):
     token, _ = tokens.new("t")
-    late, state = _free_port(), {"present": False}
+    state = _late_state()
+    late = _held_port(state)
     _late_listener(monkeypatch, {late}, state)
     d = Daemon(vault, tokens, [("127.0.0.1", 0), ("127.0.0.1", late)], quiet=True)
     d.start()
     try:
         time.sleep(1.1)  # past a second, so a new time would differ
-        state["present"] = True
+        _arrive(state)
         _until(lambda: not d.addresses()["waiting"])
         _until(lambda: len(_engine_info(vault)["urls"]) == 2)
         info = _engine_info(vault)
         assert info["started"] == Client(d.urls[0], token).get("/health")[1]["started"] == d.engine.started
     finally:
+        _arrive(state)
         d.stop()
 
 
@@ -765,7 +821,8 @@ def test_l4_a_failed_engine_json_write_is_said_and_the_engine_carries_on(vault, 
     from praetorium.running import Claim
 
     tokens.new("t")
-    first, second, state = _free_port(), _free_port(), {"present": False}
+    state = _late_state()
+    first, second = _held_port(state), _held_port(state)
     _late_listener(monkeypatch, {first, second}, state)
     real, failures = Claim.announce, {"left": 2}
 
@@ -779,11 +836,12 @@ def test_l4_a_failed_engine_json_write_is_said_and_the_engine_carries_on(vault, 
     d = Daemon(vault, tokens, [("127.0.0.1", 0), ("127.0.0.1", first), ("127.0.0.1", second)], quiet=True)
     d.start()  # the first announce fails: the engine starts anyway
     try:
-        state["present"] = True  # both bind; the next announce fails too, and the binder carries on
+        _arrive(state)  # both bind; the next announce fails too, and the binder carries on
         _until(lambda: not d.addresses()["waiting"])
         assert len(d.addresses()["listening"]) == 3
         _until((vault / ".praetorium" / "engine.json").exists)
     finally:
+        _arrive(state)
         d.stop()
     assert capsys.readouterr().err.count("can't update ") == 2
 
@@ -793,7 +851,8 @@ def test_l10_a_listener_bound_as_the_engine_stops_is_closed_not_kept(vault, toke
     from praetorium import server
 
     tokens.new("t")
-    late, state = _free_port(), {"present": False}
+    state = _late_state()
+    late = _held_port(state)
     _late_listener(monkeypatch, {late}, state)
     closed: list[object] = []
     d = Daemon(vault, tokens, [("127.0.0.1", 0), ("127.0.0.1", late)], quiet=True)
@@ -810,12 +869,13 @@ def test_l10_a_listener_bound_as_the_engine_stops_is_closed_not_kept(vault, toke
     monkeypatch.setattr(d, "_bind", bind_as_stop_begins)
     d.start()
     try:
-        state["present"] = True
+        _arrive(state)
         _until(lambda: bool(closed))
         assert d.addresses()["listening"] == [d.urls[0]] and len(d.listeners) == 1
         with socket.socket() as probe:  # the port is free again: nothing kept it
             probe.bind(("127.0.0.1", late))
     finally:
+        _arrive(state)
         d.stop()
     assert server.LATE_BIND_S == 0.02
 
@@ -908,3 +968,17 @@ def test_audit_m3_the_graph_revalidates_with_an_etag(daemon, token, client):
     # other answers carry no tag
     _, headers, _ = ask(daemon, "/health", headers=bearer(token))
     assert "ETag" not in headers
+
+
+def test_render_read_over_http(client):
+    """`render=1` (Task 3e) adds properties, the outline and the resolved links; graph nodes carry aliases."""
+    status, body = client.get("/notes?path=" + quote("Knowledge/SQLite.md") + "&tier=full&render=1")
+    assert status == 200 and body["tier"] == "full" and body["text"].startswith("---")
+    assert body["properties"]["aliases"] == ["sqlite3", "FTS5"]
+    assert body["resolved"]["demo-app"] == "Projects/demo-app.md"
+    _, summary = client.get("/notes/SQLite?tier=summary")
+    assert body["outline"] == summary["outline"]
+    _, plain = client.get("/notes/SQLite?tier=full&render=0")
+    assert "resolved" not in plain and "properties" not in plain
+    _, graph = client.get("/graph")
+    assert next(n for n in graph["nodes"] if n["path"] == "Knowledge/SQLite.md")["aliases"] == ["sqlite3", "FTS5"]

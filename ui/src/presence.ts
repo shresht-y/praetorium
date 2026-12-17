@@ -19,6 +19,13 @@ export const EDITING: ReadonlySet<string> = new Set([
 export type PresenceState = "reading" | "editing" | "waiting" | "idle";
 export type ActiveState = Exclude<PresenceState, "idle">;
 
+/** Each active state in words. */
+export const STATE_TEXT: Record<ActiveState, string> = {
+  reading: "Reading",
+  editing: "Editing",
+  waiting: "Waiting for access",
+};
+
 export function presence(kind: string, detail: Record<string, unknown>, ageSeconds: number): PresenceState {
   if (ageSeconds > PRESENCE_S) return "idle";
   if (kind === "wait" && !("outcome" in detail)) return "waiting"; // a wait that has ended logs its outcome

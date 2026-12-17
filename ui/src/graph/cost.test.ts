@@ -38,7 +38,7 @@ describe("a changed answer's cost (audit 3c M3)", () => {
     const added = {
       nodes: [
         ...vault.nodes,
-        { path: "Inbox/New.md", id: null, title: "New", type: null, status: null, tokens: 20, updated: null, tags: [] },
+        { path: "Inbox/New.md", id: null, title: "New", type: null, status: null, active: true, tokens: 20, updated: null, tags: [], aliases: [] },
       ],
       edges: [...vault.edges, { src: "Inbox/New.md", dest: hub, target: hub, links: 1 }],
     };

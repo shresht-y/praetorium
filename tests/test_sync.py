@@ -178,9 +178,11 @@ def hook(repo: Path, name: str, body: str) -> None:
 def test_m1_a_hook_that_outlives_the_timeout_is_killed_and_writers_never_wait(repo, api, monkeypatch):
     """A real git child (the hook's sleep) holding git's pipes: the timeout must still stop it, and since the commit
     runs outside the vault lock, an agent's write meanwhile goes straight through."""
-    monkeypatch.setattr(sync_module, "LOCAL_TIMEOUT_S", 3.0)
+    # a wide gap between the two outcomes, so a slow CI runner can't blur them: a write that waited for the lock
+    # would take about 4 s (until the kill at 5 s), one that doesn't well under 2.5 s (it took 1.25 s on CI once)
+    monkeypatch.setattr(sync_module, "LOCAL_TIMEOUT_S", 5.0)
     marker = repo.parent / "hook-finished"
-    hook(repo, "pre-commit", f"sleep 6\necho done > '{marker.as_posix()}'\n")
+    hook(repo, "pre-commit", f"sleep 8\necho done > '{marker.as_posix()}'\n")
     with acting_as(FINCH):
         api.append("SQLite", "Gotchas", "2026-12-01: committed while a hook hangs.")
     s, result = Sync(repo), {}
@@ -199,10 +201,10 @@ def test_m1_a_hook_that_outlives_the_timeout_is_killed_and_writers_never_wait(re
     start = time.monotonic()
     with acting_as(ROOK):
         api.append("demo-app", "Gotchas", "2026-12-01: written while the hook runs.")
-    assert time.monotonic() - start < 1.0  # under the lock, it would wait for the hook's kill, 2 s later
+    assert time.monotonic() - start < 2.5  # under the lock, it would wait for the hook's kill, 4 s later
     thread.join(20)
-    assert "took more than 3 s" in result["error"] and result["took"] < 5.5
-    time.sleep(3.5)  # past the moment the hook would have finished
+    assert "took more than 5 s" in result["error"] and result["took"] < 7.5
+    time.sleep(4.0)  # past the moment the hook would have finished
     assert not marker.exists()  # the hook died with git
     assert not (repo / ".git" / "index.lock").exists()
 

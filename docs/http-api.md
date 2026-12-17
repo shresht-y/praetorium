@@ -10,7 +10,7 @@ praetoriumd token new --label "legion hub"     # prints a token once; store it a
 praetoriumd token list                         # id, created, label (never the token)
 praetoriumd token revoke <id-or-label>         # refused at once, no restart
 praetoriumd serve --vault PATH [--listen HOST[:PORT]]... [--port 7341] [--quiet] [--log-file PATH]
-                  [--git-sync [--pull-every 60] [--commit-every 300]]
+                  [--git-sync [--pull-every 60] [--commit-every 300]] [--link NAME=TEMPLATE]...
 praetoriumd stop --vault PATH [--wait 90]     # stop the engine serving PATH cleanly, and wait for it
 praetoriumd autostart install|remove|status [--name Praetorium] [--user ACCOUNT] [--logon password|interactive]
                   [--watchdog 5] [--no-start] [serve's options]   # Windows: start the engine at boot
@@ -68,6 +68,20 @@ praetoriumd sync resume --vault PATH          # lift a halt after a conflict (se
   timers, pulling every `--pull-every` seconds (default 60) and committing every `--commit-every` (default 300;
   both 5 to 86400). It checks the repository first and refuses to start if it isn't fit for sync, saying why.
   See [git sync](sync.md).
+- **Link-outs** (`--link NAME=TEMPLATE`, repeatable; Task 3g, `src/praetorium/linkouts.py`): URL templates the hub's
+  activity log links each event out to, such as legion's run record for its session or a Grafana dashboard around
+  its time: `--link run=https://hub:8080/runs/{session} --link "grafana=http://127.0.0.1:3000/d/legion?from={from}&to={to}"`.
+  `GET /health` serves them as `links`, in the order given; `autostart install` passes them on.
+  - **Placeholders**, filled in by the hub for each event, every value URL-encoded: `{agent}`, `{role}`,
+    `{session}`, `{note}` (the vault path, empty for a vault-wide event), `{seq}`, `{ts}` (its ISO time), and `{from}`
+    and `{to}`, Unix milliseconds five minutes before and after it. `{{` and `}}` are literal braces. A value of `.`
+    or `..` that would stand alone as a path segment leaves that link out for the event: the browser would resolve
+    it to another path on the host, and no encoding stops that.
+  - **Checked at start**, else the engine refuses to start (exit 1) saying why: a name is lower-case letters, digits
+    and hyphens, starting with a letter, at most 32, given once; a template is an `http://` or `https://` URL with a
+    host, at most 2000 characters, without spaces or control characters; only the placeholders above, bare (no
+    format or conversion), and never in the scheme or host, so an event's fields can't change which site a link
+    goes to. At most 8 links.
 - **Listening:** loopback (`127.0.0.1`, `::1`, `localhost`) and the address ranges Tailscale uses
   (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`; this machine's are in `tailscale ip`) only. Anything else, wildcards
   included, is refused at start. `--listen` repeats; the default is `127.0.0.1:7341`. The check is by range only:
@@ -93,6 +107,9 @@ praetoriumd sync resume --vault PATH          # lift a halt after a conflict (se
 - **Limits** (in code):
   - 64 connections served at once, `503 busy` beyond that (sent at once; the engine then reads out the request for
     up to 2 s before closing, so the client always receives the answer);
+  - up to 128 connections per listen address wait to be accepted while the engine is busy accepting others, so a
+    burst (many agents' hooks firing at once) waits briefly rather than being refused. Beyond that the operating
+    system turns new connections away (Windows refuses them; Linux drops them, so the client retries) (#51);
   - at most 16 of them from one tailnet address (`503 busy` beyond). Loopback isn't capped this way: a local fleet
     shares one address, and a local process could stop the engine anyway;
   - a request's line and headers must arrive within 15 s of the engine starting to wait for them (idle keep-alive
@@ -140,11 +157,72 @@ praetoriumd sync resume --vault PATH          # lift a halt after a conflict (se
     `Cache-Control: public, max-age=31536000, immutable`; everything else, the page included, is `no-cache`.
   - **The page** carries `X-Frame-Options: DENY` and a `Content-Security-Policy` that lets it load only what the
     engine serves: `default-src 'self'`, scripts from the engine only, inline styles allowed, images from the
-    engine, `data:` and `blob:`, workers from the engine and `blob:`, no framing, no plugins.
+    engine, `data:` and `blob:`, workers from the engine and `blob:`, no framing, no plugins. So the reading view
+    (Task 3e) shows a note's image on the web (`![alt](https://…)`) as a link to it, `Image: alt ↗`, opened in a
+    new tab: loading it would tell the image's host who reads the note, and when.
   - Without a build (no `index.html`), `/app/` is `404` saying so.
   - **`?theme=<id>`** on a page address (Task 3d) shows that color preset for the visit: `synapse` (the default),
     `grey-matter` or `brainbow`, any letter case; anything else is the default. The page reads it; the engine
     ignores it, and nothing is saved (Settings › Appearance, Task 3l, will save a choice).
+  - **Notes** (Task 3e): `/app/notes/<path>` opens a note in the reading view, each path segment percent-encoded
+    (`/app/notes/Knowledge/SQLite%20engine.md`). The hash names a place in it, percent-encoded as a whole: a heading
+    (`#Gotchas`), a heading path through its sections as in a wikilink (`Git#Gotchas`, written `#Git%23Gotchas`), or a
+    block (`#%5Eblock-id`, or `#^block-id` as typed). The note's file name is shown as its title; a first `#` heading
+    that only repeats it (named exactly the same) is hidden, and a jump to it goes to the title (owner decision
+    2026-12-13). A ```` ```mermaid ```` block is drawn as a diagram, its code kept for Copy and shown with a line
+    saying why when it can't be drawn (owner decision 2026-12-13). It is loaded only when a note on screen has a
+    diagram. Mermaid runs in its strict mode (no scripts, links that run code or click handlers), and more is shut
+    than that, so this holds without the policy above too: labels are text (no HTML, no form, no image), nothing in
+    a diagram names a file outside it, its only links are to the web (opened in a new tab without a referrer; any
+    other link is its text), and a diagram's own settings (front matter, `%%{init}%%`) can't change any of it, nor
+    the theme, its CSS or fonts. So diagrams draw in the hub's colours. They are laid out by dagre: the ELK layout
+    (`layout: elk`) isn't included, for its licence.
+    `/app/notes` alone shows the note opened last in this browser
+    (local storage, `praetorium.note.v1`). **Ctrl+O** (⌘O on a Mac), or the top bar's button, opens the quick switcher. It
+    finds a note by title, alias or path; with nothing typed, it lists the notes opened lately (the last 100, kept
+    in this browser's local storage under `praetorium.recent.v1`, never sent to the engine), then the rest, last
+    updated first.
+  - **Search** (Task 3f): `/app/search?q=<query>` opens the search screen on that query, with `unit=section` or
+    `unit=note`, `budget=<tokens>` and `all=1` as `GET /search` takes them (defaults left out:
+    `/app/search?q=wal&unit=section&budget=500&all=1`). `/app/search?recall=1&q=<message>` opens the recall
+    inspector on a message. The address follows the screen as you type (replacing it, not adding a step to
+    history), so a reload or a shared link shows the same search. `/app/search` alone, or the rail, shows the search
+    made last in this tab. The screen always asks `GET /search` with `why=1&printed=1`; the hub's own searches are
+    never logged.
+  - **Activity log** (Task 3g): `/app/activity?agent=<name>&note=<path>&kind=<kinds>&range=<range>` opens the log
+    with those filters (each left out when it is the default: all agents, all notes, all kinds, today). `kind` is
+    comma-separated, as `GET /events` takes it; `range` is `15m`, `1h`, `today` (since local midnight), `7d` or
+    `30d`. The screen asks `GET /events` with the filters and `since` worked out when they are set, 200 events at a
+    time (`before` for older ones), and adds events from the stream that pass the same filters at the top. It keeps
+    those rows itself, up to 500 (then the oldest go, for "Load older" to bring back), and if the stream brought
+    more than the hub's feed kept between two looks, it asks `GET /events` again rather than leave a hole. The
+    address follows the filters (replacing it), and the rail goes back to the log as it was left in this tab. The
+    detail panel links out through the engine's `--link` templates (see "Link-outs").
+  - **Agent pages** (Task 3g): `/app/agents/<name>` (the name percent-encoded as one segment; a name of only `.` or `..`, which the
+    browser would resolve as a path, is `/app/agents?name=..` instead) shows an agent's page:
+    its profile when it has one of its own (found by name, any letter case), what it is doing now and the edit locks
+    it holds or waits for (`GET /leases` without a note), and its latest 10 sessions and 20 edits of the last 30 days (one
+    `GET /events?agent=<name>&since=…&limit=1000`, then the stream, kept as the log keeps its rows). When all 1,000
+    come back, or new events push the oldest out, the page says its counts start at the oldest event it has, since
+    older ones of the 30 days are left out. An agent without a profile
+    gets a page too, and one whose profile was found by its role is shown so. `/app/agents` is the list; the rail goes back to the page
+    left open in this tab.
+  - **A note to pick in the graph** (Task 3g): `/app/graph?note=<path>` opens the live graph with that note picked
+    (and centred once the graph view shows); the graph then takes `note` out of the address. A path the graph
+    doesn't have is ignored.
+  - **Loading:** the live graph, the screen the hub opens on, comes with the page; the other screens are fetched the
+    first time they open (owner decision 2026-12-14). A screen that can't be fetched (the engine updated under an open
+    tab, or the connection dropped) says so in its place with **Reload**, and the rest of the hub stays.
+  - **Command palette** (Task 3g): **Ctrl+P** (⌘P on a Mac; the browser's "print" is taken over), or the top bar's
+    button, lists the commands that apply now: going to another screen, things to do with what is open (show the
+    open note in the graph, its activity; an agent's activity; clear the log's filters), **Show edit locks** (a dialog
+    of every lock held and every wait, from `GET /leases` without a note, asked again whenever a lock changes and when
+    the soonest one runs out, each with its time left on the engine's clock), and
+    one command per note in the vault (`GET /graph`, asked for each time it opens) and per agent known. Typing finds
+    them by name, fuzzily (a note by its aliases and path too). The last 100 used are listed first, and win a close
+    match (local storage, `praetorium.commands.v1`). One box at a time: the quick switcher, the palette and the
+    edit-locks dialog each close the one open, and keep Tab inside themselves; the focus goes back where it was before
+    the first of them opened once the last one closes.
 - **Signing in from a browser** (Task 3a; `src/praetorium/sessions.py`):
 
   | Method and path | Body | Returns |
@@ -203,7 +281,7 @@ praetoriumd sync resume --vault PATH          # lift a halt after a conflict (se
 
   | Status | `error` | When |
   |---|---|---|
-  | 400 | `usage` | a bad parameter, body or query (including JSON nested too deep to parse); a missing section or block |
+  | 400 | `usage` | a bad parameter, body or query (including JSON nested too deep to parse); a missing section or block. A search query's bad syntax also gives `position` (1-based, as the message counts) and `length`: the characters to underline |
   | 400 | `ambiguous` | the note reference matches several notes (`candidates` lists them) |
   | 401 | `unauthorized` | no token, or one not in the token file; the sign-in cookie on a write, a lease or `/mcp`; a sign-in with a token that isn't valid |
   | 403 | `forbidden` | `/mcp`: an `Origin` header naming a page that isn't on this machine or the tailnet ([MCP](mcp.md)); a request the sign-in cookie opens, or `POST`/`DELETE /session`, with an `Origin` that isn't the request's `Host` |
@@ -229,18 +307,18 @@ praetoriumd sync resume --vault PATH          # lift a halt after a conflict (se
 ## Reading
 | Method and path | Query | Returns |
 |---|---|---|
-| `GET /search` | `q`, `unit` (`bullet`, `section`, `note`), `limit` (1–200, default 8; with `recall`, the vault's), `budget`, `all`, `recall` (P2: `q` is a message; the bullets to attach, or none, as `prae search --recall`) | `{results: [{unit, note, section, line, block, score, tokens, text}], tokens}`; with `recall`, each result also has `strength` |
-| `GET /notes/{note}` | `tier` (`summary`, `section`, `full`), `section`, `block`, `wait` (seconds) | the note slice as `prae read --json` gives it: `tier` (which read it was), `hash` (and `section_hash` for a section) and `lease`, someone else's lease on what was read, else `null` |
+| `GET /search` | `q`, `unit` (`bullet`, `section`, `note`), `limit` (1–200, default 8; with `recall`, the vault's), `budget`, `all`, `recall` (P2: `q` is a message; the bullets to attach, or none, as `prae search --recall`), `why` and `printed` (the hub's search screen and recall inspector, Task 3f) | `{results: [{unit, note, section, line, block, score, tokens, text}], tokens}`; with `recall`, each result also has `strength`. With `why`, each also has `match`, why it matched: the fields it matched in, strongest first, each with what matched there, `[{field, words}]`. `field` is `exact_alias` (an alias equal to one of the query's words or phrases, or to all its plain words together, stop words aside as the query drops them; its `words` are the aliases as written), `alias` (query words found in the aliases; when one alias is exact, those it doesn't hold found in the others), `title`, `heading` (the section a bullet or section is in), `summary` (a note's, at `unit=note`), `code` (a word found only in fenced or inline code), `body`, `regex` (`/…/`) and `scope` (`line:`, `block:`, `section:`), each named only for the results it holds for (one side of an `OR` may not), or `filter` (a note listed by its filters alone; `words` are the filters, written plainly: the key lower-case, quotes dropped, as `type:pattern` or `[status:active]`). Other words are the query's own, those not under a `-`, matched by the index's rules (stemming included); with `recall`, the message's search words. With `recall` and `why`, each result also has `words` (the message's words its own text holds) and `checks` (each check of the rule as recall decided it, unrounded: `{words, strength, score}`, each `true`, `false` or `null` when not weighed, as for a paragraph, or `score` before anything was attached), and the answer has `words` (the message's search words, chat words dropped), `rule` (the vault's `[recall]` table: `limit`, `min_words`, `min_strength`, `relative`, `skip_types`) and `near_misses`: the first 8 candidates recall looked at and didn't attach, in BM25 order, each a result with `strength`, `words` and `checks` (`strength` absent and `words` `null` for a paragraph) and a `verdict`: `paragraph` (only list items count), `few_words` (fewer than `min_words`), `weak` (under `min_strength`), `below_best` (under `relative` of the best one's score) `over_limit` (enough were attached) or `over_budget` (the rule attached it, but `budget` cut it from the answer). A paragraph is always `paragraph`; otherwise the verdict is the first reason recall had, in the order it checks: `over_limit`, `below_best`, `few_words`, `weak`. So `checks` may show an `over_limit` or `below_best` candidate failing a later check too. Recall reads on past where it stops to find them; what it attaches is the same. `printed` adds `printed`, the answer as `prae search` prints it (what an agent reading the text gets). Agents' answers (the CLI, MCP) never carry `match`, the recall explanation or `printed` |
+| `GET /notes/{note}` | `tier` (`summary`, `section`, `full`), `section`, `block`, `wait` (seconds), `render` | the note slice as `prae read --json` gives it: `tier` (which read it was), `hash` (and `section_hash` for a section) and `lease`, someone else's lease on what was read, else `null`. With `render` (the hub's reading view, Task 3e; any tier), also `properties` (the frontmatter, in file order: strings and string lists, as written), `outline` (as the summary tier gives it, with the same token costs) and `resolved`: each distinct target written anywhere in the note (`[[target#heading\|alias]]`'s `target`; a markdown link's path, URL-decoded; `""` for a link to the note itself) mapped to the vault path it resolves to (a note or an attachment), else `null`. A target resolves the same way wherever it is written in one note, so the map resolves every link in the text, frontmatter included |
 | `GET /notes/{note}/neighbors` | `hops` (1–5), `in`, `out`, `limit` | `{note, neighbors: [...]}` |
 | `GET /notes/{note}/backlinks` | `unlinked` | `{note, linked: [...], unlinked: [...]}` |
-| `GET /graph` | `local` (a note), `hops` | `{nodes: [{path, id, title, type, status, tokens, updated, tags}], edges: [{src, dest, target, links}]}`; `updated` is the note's `updated` property (`null` if it has none) and `tags` its tags without `#` (frontmatter first, then inline); unresolved targets are nodes with `path: null` and `target`, and their edges have `dest: null`; `links` counts the links one edge stands for. The answer carries an `ETag` (a hash of its body); a request whose `If-None-Match` names it gets `304` with no body. It stays `Cache-Control: no-store`, so the browser keeps nothing on disk: the hub keeps its last answer in memory and revalidates it itself |
+| `GET /graph` | `local` (a note), `hops` | `{nodes: [{path, id, title, type, status, active, tokens, updated, tags, aliases}], edges: [{src, dest, target, links}]}`; `active` is false when the note's status isn't one of the schema's `active_statuses` (a superseded or archived note, which the graph draws dimmer, Task 3h), true otherwise; a note with no status (missing, blank or not text) counts as status `active`, by the rule search uses; `updated` is the note's `updated` property (`null` if it has none), `tags` its tags without `#` (frontmatter first, then inline) and `aliases` its `aliases` property as a list (empty without one; the quick switcher's, Task 3e); unresolved targets are nodes with `path: null` and `target`, and their edges have `dest: null`; `links` counts the links one edge stands for. The answer carries an `ETag` (a hash of its body); a request whose `If-None-Match` names it gets `304` with no body. It stays `Cache-Control: no-store`, so the browser keeps nothing on disk: the hub keeps its last answer in memory and revalidates it itself |
 | `GET /agents` | | `{agents: [{agent, role, session, state, kind, note, section, ts, profile, profile_by}], profiles: [{name, path, role, title, summary, status, active, color, avatar, avatar_version, reports_to}]}`: `agents` are the agents seen in the last hour, newest first, and `state` follows the presence rule in [events](events.md); `profiles` are every agent profile in the vault, seen lately or not (see "Agent profiles") |
-| `GET /versions/{note}` | `limit` | `{note, versions: [{seq, ts, op, hash, parent, agent, session, review, path}]}` |
+| `GET /versions/{note}` | `limit` | `{note, versions: [{seq, ts, op, hash, parent, agent, role, session, review, path, revision}]}`: newest first; `role` is the writer's, so the hub finds its profile as `/agents` does (Task 3e); `revision` is the version's place in the note's whole history, 1 for the first one stored, counted over every version (outside edits and versions from before a rename included), not just the page returned (Task 3g) |
 | `GET /versions/{note}/{hash}` | | `{note, hash, text}`: the note's text at that version |
-| `GET /leases` | `note` | `{leases: [...], waiting: [...]}`; a lease's `token` appears only for its holder |
-| `GET /health` | | `{version, vault, pid, started, listening, waiting, git_sync}`: the engine itself; `vault` is the vault folder's name (the UI's breadcrumb starts with it). `listening` and `waiting` are URLs; `waiting` holds the listen addresses this machine doesn't have yet (see "Listening") |
+| `GET /leases` | `note` (optional: without it, every note) | `{leases: [...], waiting: [...]}`; a lease's `token` appears only for its holder |
+| `GET /health` | | `{version, vault, pid, started, listening, waiting, git_sync, links}`: the engine itself; `vault` is the vault folder's name (the UI's breadcrumb starts with it). `listening` and `waiting` are URLs; `waiting` holds the listen addresses this machine doesn't have yet (see "Listening"). `links` is `[{name, template}]`, the link-out templates given with `--link`, in order (see "Link-outs"; empty without them) |
 | `GET /sync` | | `{enabled: false}` without `--git-sync`; else `{enabled: true, branch, remote, upstream, pull_every, commit_every, halted, last_commit, last_push, last}`: `halted` is `null` or the conflict sync is halted on (`files`, `remote`, `local`, `since`), and `last` holds the latest `outcome` and `ts` of each of `pull`, `commit` and `push` ([git sync](sync.md)) |
-| `GET /events` | `agent`, `note`, `kind`, `since` (ISO time), `limit` | `{events: [...]}`, newest first, each with its `seq`. With `Accept: text/event-stream`, a live stream instead, filtered by `agent` and `note`, resumable with `Last-Event-ID` (or `last_id=<seq>` in the query, for clients that can't set headers) or `since` (see [events](events.md), "Streaming") |
+| `GET /events` | `agent`, `note`, `kind`, `since`, `until`, `before`, `limit` | `{events: [...]}`, newest first, each with its `seq`. `agent` matches in any letter case (folded as Python's `lower()`, so `łukasz` finds `Łukasz`); `kind` is one kind or several, comma-separated (`append,supersede`); `since` (included) and `until` (not included) are ISO times, a time with an offset converted to UTC, one without taken as UTC and a date alone its midnight, anything else `400 usage`; `before` is a `seq` (from 1): only older events, the next page back after the oldest one shown (Task 3g). With `Accept: text/event-stream`, a live stream instead, filtered by `agent`, `note` and `kind` (`until` and `before` are `400 usage` there), resumable with `Last-Event-ID` (or `last_id=<seq>` in the query, for clients that can't set headers) or `since` (see [events](events.md), "Streaming") |
 
 ### Agent profiles
 A profile is a note with `type: agent`, in any folder (usually `Agents/`; properties in
@@ -248,8 +326,9 @@ A profile is a note with `type: agent`, in any folder (usually `Agents/`; proper
 `GET /agents` gives each one checked, never as written:
 - `name` is the note's file name, and `path` its vault path;
 - `role`, `title`, `summary` and `status` are the text properties, or `null`;
-- `active` is `false` when `status` is set and isn't one of the schema's `active_statuses` (a retired profile kept
-  in an archive): it is still found by its name, but doesn't count for a role;
+- `active` is `false` when the profile's status isn't one of the schema's `active_statuses` (a retired profile kept
+  in an archive): it is still found by its name, but doesn't count for a role. A profile with no status counts as
+  status `active`, as search does (so it is active unless the schema leaves `active` out);
 - `color` is `#rgb` or `#rrggbb`, else `null`;
 - `avatar` is the vault path of the image the `avatar` property points at (a path or a `[[wikilink]]`, resolved as
   Obsidian resolves links), and only one the engine serves (see "Vault files"); else `null`, and the UI shows an
@@ -300,7 +379,7 @@ Writes that take `if_match` refuse with `409` when the note's hash differs, and 
 | `POST /ops/supersede` | `note`, `match`, `text`, `if_match`, `wait` | same; `block` instead of `match` is not supported yet (`400`) |
 | `POST /ops/set-props` | `note`, `props` (`{key: string, [strings] or null}`), `if_match`, `wait` | edits only the changed frontmatter lines; `null` removes a key |
 | `POST /ops/replace-section` | `note`, `section`, `body`, `lease`, `if_match` | needs a lease covering the section and `if_match`: the `section_hash` (or the note's hash); flagged for review |
-| `POST /ops/create` | `type`, `title`, `props`, `body`, `folder`, `shared_name` | `201`; schema-checked; adds an `id`. A name another note has is refused (`409`) unless `shared_name` is `true`; then the response adds `shared_with`, `rewritten` and `links`, and `own_links` when links in the new note's own text were qualified ([shared names](cli.md#shared-names)) |
+| `POST /ops/create` | `type`, `title`, `props`, `body`, `folder`, `shared_name` | `201`; schema-checked, property rules included; adds an `id`. A type whose body is fixed (`source`) needs `body` (`409` otherwise), and later `append`, `supersede`, `replace-section` and a `set-props` outside its `editable_props` are refused with `409` ([schema](schema.md#fixed-bodies)). A name another note has is refused (`409`) unless `shared_name` is `true`; then the response adds `shared_with`, `rewritten` and `links`, and `own_links` when links in the new note's own text were qualified ([shared names](cli.md#shared-names)) |
 | `POST /ops/rename` | `note`, `path`, `wait`, `shared_name` | rewrites every link; leases all affected notes; returns `{old, new, hash, rewritten, links}`, plus `shared_with` when `shared_name` let it take a name other notes have |
 | `POST /ops/draft` | `type`, `title`, `props`, `body`, `shared_name` | `201`; written under `Inbox/drafts/`; a shared name as for `create` |
 | `POST /leases` | `note`, `section` or `block`, `ttl`, `wait` (seconds) | `201` `{token, lease, scope, expires, …}`; `423` if held (its body names the holders, never their tokens), `504` if `wait` ran out |

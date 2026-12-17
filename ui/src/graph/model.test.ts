@@ -9,9 +9,11 @@ function note(path: string, fields: Partial<GraphNote> = {}): GraphNote {
     title: path.replace(/^.*\//, "").replace(/\.md$/, ""),
     type: null,
     status: null,
+    active: true,
     tokens: 10,
     updated: null,
     tags: [],
+    aliases: [],
     ...fields,
   };
 }
@@ -153,7 +155,7 @@ describe("hubs and sizes", () => {
 
 test("audit M1: a new note with no placed neighbour starts just inside the placed notes' extent, at their scale", () => {
   const data: VaultGraph = {
-    nodes: [1, 2, 3, 4].map((n) => ({ path: `P${String(n)}.md`, id: null, title: `P${String(n)}`, type: null, status: null, tokens: 1, updated: null, tags: [] })),
+    nodes: [1, 2, 3, 4].map((n) => ({ path: `P${String(n)}.md`, id: null, title: `P${String(n)}`, type: null, status: null, active: true, tokens: 1, updated: null, tags: [], aliases: [] })),
     edges: [],
   };
   // three placed notes spanning 2,000 by 1,000 units around (1000, 500); P4 is new and has no links

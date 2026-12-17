@@ -1,0 +1,35 @@
+{
+  "about": "The activity log's filters (Task 3g): which events `GET /events` returns for a query, newest first. Run by the engine's tests (tests/test_event_filters.py, against the listing) and the UI's (ui/src/activity/filters.test.ts, against the live tail's `matches`), so the log shows the same events either way. `n` numbers the events in the order they are logged; `before` names one by its `n`.",
+  "events": [
+    { "n": 1, "ts": "2026-11-24T09:00:00.000Z", "agent": "Finch", "kind": "read", "note": "Knowledge/SQLite.md" },
+    { "n": 2, "ts": "2026-11-24T09:30:00.000Z", "agent": "Łukasz", "kind": "append", "note": "Knowledge/SQLite.md" },
+    { "n": 3, "ts": "2026-11-24T10:00:00.000Z", "agent": "finch", "kind": "supersede", "note": "Home.md" },
+    { "n": 4, "ts": "2026-11-24T10:00:00.500Z", "agent": "Iris", "kind": "lease", "note": "Home.md" },
+    { "n": 5, "ts": "2026-11-24T11:00:00.000Z", "agent": "Iris", "kind": "wait", "note": "Home.md" },
+    { "n": 6, "ts": "2026-11-24T11:00:00.000Z", "agent": "Finch", "kind": "append", "note": "Home.md" },
+    { "n": 7, "ts": "2026-11-24T12:00:00.000Z", "agent": "external", "kind": "external_change", "note": "Knowledge/SQLite.md" },
+    { "n": 8, "ts": "2026-11-24T12:30:00.000Z", "agent": "praetorium", "kind": "sync", "note": null },
+    { "n": 9, "ts": "2026-11-24T13:00:00.000Z", "agent": "Iris", "kind": "release", "note": "Home.md" },
+    { "n": 10, "ts": "2026-11-24T13:59:59.999Z", "agent": "ŁUKASZ", "kind": "search", "note": null }
+  ],
+  "cases": [
+    { "query": {}, "found": [10, 9, 8, 7, 6, 5, 4, 3, 2, 1] },
+    { "query": { "agent": "finch" }, "found": [6, 3, 1] },
+    { "query": { "agent": "łukasz" }, "found": [10, 2] },
+    { "query": { "agent": "EXTERNAL" }, "found": [7] },
+    { "query": { "note": "Home.md" }, "found": [9, 6, 5, 4, 3] },
+    { "query": { "kind": "append,supersede" }, "found": [6, 3, 2] },
+    { "query": { "kind": "lease, wait,release,expire" }, "found": [9, 5, 4] },
+    { "query": { "kind": "external_change,conflict,sync" }, "found": [8, 7] },
+    { "query": { "kind": "nothing-of-the-kind" }, "found": [] },
+    { "query": { "since": "2026-11-24T10:00:00.000Z" }, "found": [10, 9, 8, 7, 6, 5, 4, 3] },
+    { "query": { "since": "2026-11-24T13:59:59.999Z" }, "found": [10] },
+    { "query": { "until": "2026-11-24T10:00:00.500Z" }, "found": [3, 2, 1] },
+    { "query": { "until": "2026-11-24T11:00:00.000Z" }, "found": [4, 3, 2, 1] },
+    { "query": { "since": "2026-11-24T11:00:00.000Z", "until": "2026-11-24T13:59:59.999Z" }, "found": [9, 8, 7, 6, 5] },
+    { "query": { "before": 6 }, "found": [5, 4, 3, 2, 1] },
+    { "query": { "before": 6, "kind": "append" }, "found": [2] },
+    { "query": { "agent": "iris", "note": "Home.md", "kind": "release,lease", "since": "2026-11-24T12:00:00.000Z" }, "found": [9] },
+    { "query": { "agent": "ŁUKASZ", "note": "Knowledge/SQLite.md", "kind": "append" }, "found": [2] }
+  ]
+}

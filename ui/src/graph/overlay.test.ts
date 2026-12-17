@@ -1,6 +1,16 @@
 import { describe, expect, test } from "vitest";
 import { badgeColor } from "../profiles.ts";
-import { mixColors, resolveColor, ringStrokes } from "./overlay.ts";
+import {
+  along,
+  BADGE_GAP,
+  BADGE_R,
+  badgeRest,
+  JUMP_BOW,
+  mixColors,
+  resolveColor,
+  ringStrokes,
+  withAlpha,
+} from "./overlay.ts";
 
 describe("the presence overlay's colors", () => {
   test("a badge color, a var(--token), is read from the tokens: a canvas can't use var()", () => {
@@ -36,5 +46,36 @@ describe("an old note's tint", () => {
     expect(mixColors("#fff", "#000", 0.25)).toBe("#bfbfbf");
     expect(mixColors("rgb(1, 2, 3)", "#000000", 0.5)).toBe("rgb(1, 2, 3)");
     expect(mixColors("#123456", "", 0.5)).toBe("#123456");
+  });
+});
+
+describe("the living graph's geometry (Task 3h)", () => {
+  const a = { x: 0, y: 0 };
+  const b = { x: 100, y: 0 };
+
+  test("a hop runs straight along its link; a jump bows to the left of its way, and back draws a second arc", () => {
+    expect(along(a, b, true, 0.25)).toEqual({ x: 25, y: 0 });
+    const there = along(a, b, false, 0.5);
+    expect(there.x).toBeCloseTo(50);
+    expect(there.y).toBeCloseTo((-100 * JUMP_BOW) / 2); // halfway, the arc peaks: half the control point's offset
+    const back = along(b, a, false, 0.5);
+    expect(back.y).toBeCloseTo((100 * JUMP_BOW) / 2); // the other side: going back doesn't retrace the arc
+    expect(along(a, b, false, 0)).toEqual(a);
+    expect(along(a, b, false, 1)).toEqual(b);
+  });
+
+  test("a badge rests above its note, clear of the ring; several sit side by side, centred", () => {
+    const at = { x: 50, y: 50, r: 10 };
+    expect(badgeRest(at)).toEqual({ x: 50, y: 50 - 10 - BADGE_R - BADGE_GAP });
+    const xs = [0, 1, 2].map((slot) => badgeRest(at, slot, 3).x);
+    expect(xs[1]).toBe(50);
+    expect((xs[2] ?? 0) - (xs[1] ?? 0)).toBeGreaterThanOrEqual(2 * BADGE_R); // they don't overlap
+    expect((xs[0] ?? 0) + (xs[2] ?? 0)).toBe(100);
+  });
+
+  test("withAlpha turns a hex color into rgba, and leaves anything else alone", () => {
+    expect(withAlpha("#3ee0c3", 0.5)).toBe("rgba(62, 224, 195, 0.5)");
+    expect(withAlpha("#abc", 0)).toBe("rgba(170, 187, 204, 0)");
+    expect(withAlpha("red", 0.5)).toBe("red");
   });
 });

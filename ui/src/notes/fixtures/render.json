@@ -1,0 +1,357 @@
+{
+  "Blocks.md": {
+    "note": "Blocks.md",
+    "hash": "5aeeb910fced",
+    "tokens": 283,
+    "text": "---\ntype: reference\nstatus: active\nsummary: Block IDs, tags, highlights, comments, task lists, footnotes, tables and code.\ntags: [fixture]\n---\n# Blocks\n\n## Tags\nInline tags: #alpha, #nested/tag and #with-dash. Not tags: #123, issue#4, a [[Links#Wikilinks]] heading.\n\n## Highlights and comments\nThis is ==highlighted==, ~~struck~~ and %%hidden%% visible.\n\n%%\nA comment on lines of its own,\n\nacross a blank line.\n%%\n\nAfter the comment.\n\nAn HTML comment <!-- hidden as well --> in a line, and markers of a generated list:\n\n<!-- generated:start -->\n- Generated item\n<!-- generated:end -->\n\n<!-- An HTML comment\nover two lines -->\nAfter the HTML comments.\n\n## Block IDs\nA paragraph named by an ID on its own line.\n^own-line\n\n| Name | Link |\n| ---- | ---- |\n| one  | [[Target\\|aliased in a table]] |\n| two  | plain |\n\n^the-table\n\n## Tasks\n- [ ] To do\n- [x] Done\n- [-] Cancelled\n- Not a task\n\n## Footnotes\nA claim with a footnote.[^1]\n\n[^1]: The footnote's text.\n\n## Code\n```python\ndef hello():\n    return \"[[not a link]] #not-a-tag\"\n```\n\n```mermaid\ngraph LR; A --> B\n```\n\n    indented code\n\nLine one\nline two, after a single line break.\n",
+    "properties": {
+      "type": "reference",
+      "status": "active",
+      "summary": "Block IDs, tags, highlights, comments, task lists, footnotes, tables and code.",
+      "tags": [
+        "fixture"
+      ]
+    },
+    "outline": [
+      {
+        "heading": "Blocks",
+        "level": 1,
+        "line": 7,
+        "tokens": 248
+      },
+      {
+        "heading": "Tags",
+        "level": 2,
+        "line": 9,
+        "tokens": 29
+      },
+      {
+        "heading": "Highlights and comments",
+        "level": 2,
+        "line": 12,
+        "tokens": 97
+      },
+      {
+        "heading": "Block IDs",
+        "level": 2,
+        "line": 33,
+        "tokens": 44
+      },
+      {
+        "heading": "Tasks",
+        "level": 2,
+        "line": 44,
+        "tokens": 16
+      },
+      {
+        "heading": "Footnotes",
+        "level": 2,
+        "line": 50,
+        "tokens": 18
+      },
+      {
+        "heading": "Code",
+        "level": 2,
+        "line": 55,
+        "tokens": 44
+      }
+    ],
+    "resolved": {
+      "Links": "Links.md",
+      "Target": "Folder/Target.md"
+    },
+    "tier": "full",
+    "lease": null
+  },
+  "Callouts.md": {
+    "note": "Callouts.md",
+    "hash": "9922ce26f5a8",
+    "tokens": 153,
+    "text": "---\ntype: reference\nstatus: active\nsummary: Callouts of every kind the reading view draws.\n---\n# Callouts\n\n> [!note]\n> A note with no title: its title is its type.\n\n> [!tip] A title of its own, with [[Target]] in it\n> A body with **bold** and a [[Target#Second heading|link]].\n\n> [!warning]+ Open, and can be folded\n> Shown at first.\n\n> [!danger]- Folded at first\n> Hidden at first.\n\n> [!faq] An alias of question\n> Drawn as a question.\n\n> [!my-own-type] A type Obsidian doesn't know\n> Drawn as a note.\n\n> [!info] Nested\n> The outer one.\n> > [!example] Inner\n> > The inner one.\n\n> A plain quote stays a quote.\n",
+    "properties": {
+      "type": "reference",
+      "status": "active",
+      "summary": "Callouts of every kind the reading view draws."
+    },
+    "outline": [
+      {
+        "heading": "Callouts",
+        "level": 1,
+        "line": 6,
+        "tokens": 129
+      }
+    ],
+    "resolved": {
+      "Target": "Folder/Target.md"
+    },
+    "tier": "full",
+    "lease": null
+  },
+  "Embeds.md": {
+    "note": "Embeds.md",
+    "hash": "bebdf604f4f4",
+    "tokens": 132,
+    "text": "---\ntype: reference\nstatus: active\nsummary: Embeds of notes, sections, blocks and images.\n---\n# Embeds\n\n## A whole note\n![[Same name]]\n\n## A section\n![[Target#Second heading]]\n\n## A block\n![[Target#^the-block]]\n\n## A list item\n![[Target#^item-id]]\n\n## Itself\n![[Embeds]]\n\n## A loop\nPing embeds Pong, and Pong embeds Ping:\n\n![[Ping]]\n\n## Not written yet\n![[Someday embed]]\n\n## Images\n![[Diagram.svg]]\n\n![[Diagram.svg|120]]\n\n![[Diagram.svg|A diagram|120x60]]\n\n![A diagram|80](Diagram.svg)\n\nA link to the image: [[Diagram.svg]].\n",
+    "properties": {
+      "type": "reference",
+      "status": "active",
+      "summary": "Embeds of notes, sections, blocks and images."
+    },
+    "outline": [
+      {
+        "heading": "Embeds",
+        "level": 1,
+        "line": 6,
+        "tokens": 109
+      },
+      {
+        "heading": "A whole note",
+        "level": 2,
+        "line": 8,
+        "tokens": 9
+      },
+      {
+        "heading": "A section",
+        "level": 2,
+        "line": 11,
+        "tokens": 11
+      },
+      {
+        "heading": "A block",
+        "level": 2,
+        "line": 14,
+        "tokens": 9
+      },
+      {
+        "heading": "A list item",
+        "level": 2,
+        "line": 17,
+        "tokens": 10
+      },
+      {
+        "heading": "Itself",
+        "level": 2,
+        "line": 20,
+        "tokens": 6
+      },
+      {
+        "heading": "A loop",
+        "level": 2,
+        "line": 23,
+        "tokens": 16
+      },
+      {
+        "heading": "Not written yet",
+        "level": 2,
+        "line": 28,
+        "tokens": 10
+      },
+      {
+        "heading": "Images",
+        "level": 2,
+        "line": 31,
+        "tokens": 39
+      }
+    ],
+    "resolved": {
+      "Same name": "Same name.md",
+      "Target": "Folder/Target.md",
+      "Embeds": "Embeds.md",
+      "Ping": "Loop/Ping.md",
+      "Someday embed": null,
+      "Diagram.svg": "Diagram.svg"
+    },
+    "tier": "full",
+    "lease": null
+  },
+  "Folder/Target.md": {
+    "note": "Folder/Target.md",
+    "hash": "6c41ba85097b",
+    "tokens": 67,
+    "text": "---\ntype: reference\nstatus: active\nsummary: Where the links in Links lead.\n---\n# Target\n\nThe first paragraph.\n\n## Second heading\nText under the second heading.\n\n### Deeper\nA paragraph with a block ID. ^the-block\n\n- A list item with its own ID ^item-id\n- Another item\n",
+    "properties": {
+      "type": "reference",
+      "status": "active",
+      "summary": "Where the links in Links lead."
+    },
+    "outline": [
+      {
+        "heading": "Target",
+        "level": 1,
+        "line": 6,
+        "tokens": 48
+      },
+      {
+        "heading": "Second heading",
+        "level": 2,
+        "line": 10,
+        "tokens": 40
+      },
+      {
+        "heading": "Deeper",
+        "level": 3,
+        "line": 13,
+        "tokens": 27
+      }
+    ],
+    "resolved": {},
+    "tier": "full",
+    "lease": null
+  },
+  "Links.md": {
+    "note": "Links.md",
+    "hash": "d3d18007254e",
+    "tokens": 262,
+    "text": "---\ntype: reference\nstatus: active\nsummary: Every kind of link the reading view resolves.\naliases: [link cases]\nrelated: \"[[Target]]\"\n---\n# Links\n\n## Wikilinks\n- A note: [[Target]]\n- With an alias: [[Target|the target]]\n- A heading: [[Target#Second heading]]\n- A heading path: [[Target#Second heading#Deeper]]\n- A block: [[Target#^the-block]]\n- A heading here: [[#Markdown links]]\n- By path: [[Folder/Target]]\n- A shared name, found next to this note first: [[Same name]]\n- The other one, by its folder: [[Other/Same name]]\n- Not written yet: [[Someday note]]\n- Case doesn't matter: [[target]]\n\n## Markdown links\n- Relative: [the target](Folder/Target.md)\n- With a heading: [second](Folder/Target.md#Second%20heading)\n- Spaces encoded: [same](Same%20name.md)\n- A heading here: [wikilinks](#Wikilinks)\n- To the web: [example](https://example.com/page)\n- A bare address: https://example.com/bare\n- Nowhere: [missing](Missing.md)\n\n## Not links\n- In code: `[[Target]]` and `#not-a-tag`\n- Escaped: \\[[Target]]\n\n```text\n[[Target]] in a code block\n```\n",
+    "properties": {
+      "type": "reference",
+      "status": "active",
+      "summary": "Every kind of link the reading view resolves.",
+      "aliases": [
+        "link cases"
+      ],
+      "related": "[[Target]]"
+    },
+    "outline": [
+      {
+        "heading": "Links",
+        "level": 1,
+        "line": 8,
+        "tokens": 227
+      },
+      {
+        "heading": "Wikilinks",
+        "level": 2,
+        "line": 10,
+        "tokens": 113
+      },
+      {
+        "heading": "Markdown links",
+        "level": 2,
+        "line": 23,
+        "tokens": 84
+      },
+      {
+        "heading": "Not links",
+        "level": 2,
+        "line": 32,
+        "tokens": 30
+      }
+    ],
+    "resolved": {
+      "Target": "Folder/Target.md",
+      "": "Links.md",
+      "Folder/Target": "Folder/Target.md",
+      "Same name": "Same name.md",
+      "Other/Same name": "Other/Same name.md",
+      "Someday note": null,
+      "target": "Folder/Target.md",
+      "Folder/Target.md": "Folder/Target.md",
+      "Same name.md": "Same name.md",
+      "Missing.md": null
+    },
+    "tier": "full",
+    "lease": null
+  },
+  "Loop/Ping.md": {
+    "note": "Loop/Ping.md",
+    "hash": "470274a97e2b",
+    "tokens": 31,
+    "text": "---\ntype: reference\nstatus: active\nsummary: Embeds Pong, which embeds Ping again: a loop.\n---\nPing's own text.\n\n![[Pong]]\n",
+    "properties": {
+      "type": "reference",
+      "status": "active",
+      "summary": "Embeds Pong, which embeds Ping again: a loop."
+    },
+    "outline": [],
+    "resolved": {
+      "Pong": "Loop/Pong.md"
+    },
+    "tier": "full",
+    "lease": null
+  },
+  "Loop/Pong.md": {
+    "note": "Loop/Pong.md",
+    "hash": "b353cc5e350a",
+    "tokens": 31,
+    "text": "---\ntype: reference\nstatus: active\nsummary: Embeds Ping, which embeds Pong again: a loop.\n---\nPong's own text.\n\n![[Ping]]\n",
+    "properties": {
+      "type": "reference",
+      "status": "active",
+      "summary": "Embeds Ping, which embeds Pong again: a loop."
+    },
+    "outline": [],
+    "resolved": {
+      "Ping": "Loop/Ping.md"
+    },
+    "tier": "full",
+    "lease": null
+  },
+  "Other/Same name.md": {
+    "note": "Other/Same name.md",
+    "hash": "d80430f7eedd",
+    "tokens": 8,
+    "text": "# Same name\n\nThe one in Other.\n",
+    "properties": {},
+    "outline": [
+      {
+        "heading": "Same name",
+        "level": 1,
+        "line": 1,
+        "tokens": 8
+      }
+    ],
+    "resolved": {},
+    "tier": "full",
+    "lease": null
+  },
+  "README.md": {
+    "note": "README.md",
+    "hash": "447c263a2716",
+    "tokens": 193,
+    "text": "---\ntype: reference\nstatus: active\nsummary: What this fixture vault is for: the hub's reading view renders it as Obsidian does.\n---\n# Render fixtures\n\nThe hub's reading view (Task 3e) renders these notes, and the UI's tests pin what it renders\n(`ui/src/notes/markdown.test.ts`). Open this folder as a vault in Obsidian to compare, note by note:\n\n- [[Links]]: wikilinks, aliases, headings, blocks, markdown links, links to the web, links to nothing yet.\n- [[Callouts]]: types, titles, folding, nesting.\n- [[Blocks]]: block IDs, tags, highlights, comments, task lists, footnotes, tables and code.\n- [[Embeds]]: notes, sections and blocks shown in place, a note embedding itself, two that embed each other\n  ([[Ping]] and [[Pong]], in `Loop/`), and images (`Diagram.svg`).\n",
+    "properties": {
+      "type": "reference",
+      "status": "active",
+      "summary": "What this fixture vault is for: the hub's reading view renders it as Obsidian does."
+    },
+    "outline": [
+      {
+        "heading": "Render fixtures",
+        "level": 1,
+        "line": 6,
+        "tokens": 160
+      }
+    ],
+    "resolved": {
+      "Links": "Links.md",
+      "Callouts": "Callouts.md",
+      "Blocks": "Blocks.md",
+      "Embeds": "Embeds.md",
+      "Ping": "Loop/Ping.md",
+      "Pong": "Loop/Pong.md"
+    },
+    "tier": "full",
+    "lease": null
+  },
+  "Same name.md": {
+    "note": "Same name.md",
+    "hash": "1d8c0ef60c31",
+    "tokens": 16,
+    "text": "# Same name\n\nThe one at the vault's root, next to [[Links]].\n",
+    "properties": {},
+    "outline": [
+      {
+        "heading": "Same name",
+        "level": 1,
+        "line": 1,
+        "tokens": 16
+      }
+    ],
+    "resolved": {
+      "Links": "Links.md"
+    },
+    "tier": "full",
+    "lease": null
+  }
+}

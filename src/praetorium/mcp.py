@@ -34,7 +34,7 @@ BOUNDS: dict[str, dict[str, tuple[int, int]]] = {  # the API's bounds, for its r
     "search": {"limit": (1, 200), "budget": (1, 1_000_000)},
     "neighbors": {"hops": (1, 5), "limit": (1, 5000)},
     "versions": {"limit": (1, 1000)},
-    "events": {"limit": (1, 5000)},
+    "events": {"limit": (1, 5000), "before": (1, 2**63 - 1)},
 }
 
 # JSON-RPC and MCP error codes

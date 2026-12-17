@@ -7,11 +7,16 @@ on:
 
 jobs:
   check:
+    # Linux runs everything on both Pythons. Windows, which is tested locally before a push, runs what depends on the
+    # platform: the types and the tests, on the oldest Python, without coverage (a Windows job took 4 times as long)
+    name: check (${{ matrix.os }}, ${{ matrix.python }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
-        python: ["3.11", "3.13"]
+        include:
+          - { os: ubuntu-latest, python: "3.11", full: true }
+          - { os: ubuntu-latest, python: "3.13", full: true }
+          - { os: windows-latest, python: "3.11", full: false }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -19,20 +24,31 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: Lint
+        if: matrix.full
         run: uv run --group dev ruff check
       - name: Format
+        if: matrix.full
         run: uv run --group dev ruff format --check
       - name: Types
         run: uv run --group dev mypy
       - name: Tests
+        if: matrix.full
         run: uv run --group dev pytest --cov --cov-report=term
+      - name: Tests, without coverage
+        if: ${{ !matrix.full }}
+        run: uv run --group dev pytest
 
   ui:
-    # the hub UI (ui/): checks, a fresh build that must match the committed ui_dist, and the browser tests
+    # the hub UI (ui/): checks, a fresh build that must match the committed ui_dist, and the browser tests. Windows runs
+    # the types, the unit tests and the build; the browser tests, which took 9 of its 12 minutes and whose timings
+    # measured the runner's stalls, run on Linux and locally
+    name: ui (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        include:
+          - { os: ubuntu-latest, full: true }
+          - { os: windows-latest, full: false }
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -48,6 +64,7 @@ jobs:
       - name: Install
         run: npm ci
       - name: Lint
+        if: matrix.full
         run: npm run lint
       - name: Types
         run: npm run typecheck
@@ -63,15 +80,19 @@ jobs:
             exit 1
           fi
       - name: Licences
+        if: matrix.full
         run: npm run check:licences
       - name: Size
+        if: matrix.full
         run: npm run check:size
       - name: Browser
+        if: matrix.full
         run: npx playwright install --with-deps chromium
       - name: Browser tests
+        if: matrix.full
         run: npm run e2e
       - name: Keep the browser test report
-        if: failure()
+        if: matrix.full && failure()
         uses: actions/upload-artifact@v4
         with:
           name: playwright-${{ matrix.os }}

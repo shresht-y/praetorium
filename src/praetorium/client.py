@@ -221,8 +221,12 @@ class Client:
         kind: str | None = None,
         since: str | None = None,
         limit: int = 50,
+        until: str | None = None,
+        before: int | None = None,
     ) -> dict:
-        return self._get("/events", agent=agent, note=note, kind=kind, since=since, limit=limit)
+        return self._get(
+            "/events", agent=agent, note=note, kind=kind, since=since, until=until, before=before, limit=limit
+        )
 
 
 def _error(status: int, payload: dict) -> Exception:

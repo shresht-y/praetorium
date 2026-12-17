@@ -48,3 +48,18 @@ dated_bullets = false  # a profile describes standing duties; date a history bul
 [types.report]
 folders = ["Inbox"]
 headings = ["Report", "Reply"]
+
+# An outside source (or the fleet's own report): a faithful summary in the vault's own words plus its link, never the
+# full text (owner, 2026-11-30). Bullets elsewhere cite it with `Source: [[<note>]]`. Named `<date> <title>`.
+[types.source]
+folders = ["Sources"]
+headings = []
+dated_bullets = false         # its bullets summarise the source; they aren't dated events
+fixed_body = true             # the body is fixed once created (Task 3i)
+editable_props = ["status"]   # all set-props may change
+required = ["url", "kind", "retrieved", "summary"]
+
+[types.source.props]
+kind = { one_of = ["article", "paper", "gist", "report", "conversation"] }
+retrieved = { format = "date" }
+url = { format = "text" }

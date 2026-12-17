@@ -13,7 +13,9 @@ export function Rail({
 }) {
   return (
     <nav className={variant} aria-label="Screens">
-      {variant === "rail" && <Mark className="rail-logo" size={28} label="Praetorium" />}
+      {variant === "rail" && (
+        <Mark className="rail-logo" size={28} label="Praetorium" />
+      )}
       <ul>
         {SCREENS.map(({ id, title, short, icon: Icon, builtIn, available }) => {
           const label = available ? title : `${title} (${builtIn})`;
@@ -31,7 +33,9 @@ export function Rail({
                 }}
               >
                 <Icon size={22} aria-hidden="true" />
-                {variant === "tabbar" && <span className="tabbar-label">{short}</span>}
+                {variant === "tabbar" && (
+                  <span className="tabbar-label">{short}</span>
+                )}
               </button>
             </li>
           );

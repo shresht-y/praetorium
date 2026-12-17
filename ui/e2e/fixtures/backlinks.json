@@ -1,0 +1,204 @@
+{
+  "Home.md": {
+    "note": "Home.md",
+    "linked": [],
+    "unlinked": []
+  },
+  "Knowledge/Docker.md": {
+    "note": "Knowledge/Docker.md",
+    "linked": [
+      {
+        "note": "Home.md",
+        "line": 12,
+        "kind": "wiki",
+        "embed": false,
+        "heading": null,
+        "block": null,
+        "text": "- [[Docker]]: images, volumes, networking and build cache."
+      }
+    ],
+    "unlinked": [
+      {
+        "note": "Knowledge/Old tricks.md",
+        "line": 13,
+        "text": "2026-09-02: Docker builds slow: prune the build cache every week with a cron job."
+      }
+    ]
+  },
+  "Knowledge/Git.md": {
+    "note": "Knowledge/Git.md",
+    "linked": [
+      {
+        "note": "Home.md",
+        "line": 9,
+        "kind": "wiki",
+        "embed": false,
+        "heading": null,
+        "block": null,
+        "text": "- [[Git]]: merges, line endings, large files and history rewrites."
+      }
+    ],
+    "unlinked": [
+      {
+        "note": "Knowledge/Windows.md",
+        "line": 14,
+        "text": "2026-10-08: paths longer than 260 characters fail with \"file not found\" in older tools. Enable long paths (`LongPathsEnabled` in the registry) and `git config core.longpaths true`."
+      }
+    ]
+  },
+  "Knowledge/GitHub Actions.md": {
+    "note": "Knowledge/GitHub Actions.md",
+    "linked": [
+      {
+        "note": "Home.md",
+        "line": 13,
+        "kind": "wiki",
+        "embed": false,
+        "heading": null,
+        "block": null,
+        "text": "- [[GitHub Actions]]: workflow triggers, caching, matrices and secrets."
+      }
+    ],
+    "unlinked": [
+      {
+        "note": "Knowledge/Python packaging.md",
+        "line": 19,
+        "text": "2026-10-24: publish to PyPI from CI with trusted publishing: no API token, just an OIDC permission (`id-token: write`) in the workflow."
+      }
+    ]
+  },
+  "Knowledge/Old tricks.md": {
+    "note": "Knowledge/Old tricks.md",
+    "linked": [],
+    "unlinked": []
+  },
+  "Knowledge/Python packaging.md": {
+    "note": "Knowledge/Python packaging.md",
+    "linked": [
+      {
+        "note": "Home.md",
+        "line": 11,
+        "kind": "wiki",
+        "embed": false,
+        "heading": null,
+        "block": null,
+        "text": "- [[Python packaging]]: uv, wheels, entry points and virtual environments."
+      }
+    ],
+    "unlinked": [
+      {
+        "note": "Home.md",
+        "line": 11,
+        "text": "[[Python packaging]]: uv, wheels, entry points and virtual environments."
+      }
+    ]
+  },
+  "Knowledge/SQLite.md": {
+    "note": "Knowledge/SQLite.md",
+    "linked": [
+      {
+        "note": "Home.md",
+        "line": 8,
+        "kind": "wiki",
+        "embed": false,
+        "heading": null,
+        "block": null,
+        "text": "- [[SQLite]]: WAL, busy timeouts, FTS5 and copying databases."
+      }
+    ],
+    "unlinked": [
+      {
+        "note": "Home.md",
+        "line": 8,
+        "text": "[[SQLite]]: WAL, busy timeouts, FTS5 and copying databases."
+      },
+      {
+        "note": "Knowledge/Old tricks.md",
+        "line": 12,
+        "text": "2026-09-01: SQLite database locked errors: retry the write in a loop with a sleep. Replaced by setting a busy timeout."
+      },
+      {
+        "note": "Projects/weather-app.md",
+        "line": 16,
+        "text": "2026-10-01: Flask, the requests library, SQLite for the cache, plain HTML and CSS."
+      },
+      {
+        "note": "Projects/weather-app.md",
+        "line": 19,
+        "text": "2026-10-12: cache forecast responses for 30 minutes in SQLite, because the weather API allows 1,000 calls a day on the free plan. **Superseded 2026-11-23:** the cache lasts 10 minutes since the paid plan."
+      }
+    ]
+  },
+  "Knowledge/Windows.md": {
+    "note": "Knowledge/Windows.md",
+    "linked": [
+      {
+        "note": "Home.md",
+        "line": 10,
+        "kind": "wiki",
+        "embed": false,
+        "heading": null,
+        "block": null,
+        "text": "- [[Windows]]: sleep, paths, consoles and file locking."
+      }
+    ],
+    "unlinked": [
+      {
+        "note": "Knowledge/Git.md",
+        "line": 13,
+        "text": "2026-10-02: every line shows as changed after cloning on Windows: `core.autocrlf` turned LF into CRLF. Add a `.gitattributes` with `* text=auto eol=lf` and renormalize once with `git add --renormalize .`."
+      },
+      {
+        "note": "Knowledge/GitHub Actions.md",
+        "line": 16,
+        "text": "2026-11-22: tests pass on Linux and fail on Windows runners only because of line endings in fixture files; set `eol=lf` for fixtures in `.gitattributes`."
+      },
+      {
+        "note": "Knowledge/SQLite.md",
+        "line": 16,
+        "text": "2026-10-15: on Windows a database file stays locked after the script ends if a connection was never closed; tests then fail to delete their temp folder. Close connections with `with` blocks."
+      },
+      {
+        "note": "Projects/invoice-cli.md",
+        "line": 20,
+        "text": "2026-10-14: WeasyPrint on Windows needs the GTK runtime; without it the import fails with a missing DLL (`libgobject`)."
+      }
+    ]
+  },
+  "Projects/invoice-cli.md": {
+    "note": "Projects/invoice-cli.md",
+    "linked": [
+      {
+        "note": "Home.md",
+        "line": 15,
+        "kind": "wiki",
+        "embed": false,
+        "heading": null,
+        "block": null,
+        "text": "- [[invoice-cli]]: a command-line tool that renders invoices to PDF."
+      }
+    ],
+    "unlinked": [
+      {
+        "note": "Home.md",
+        "line": 15,
+        "text": "[[invoice-cli]]: a command-line tool that renders invoices to PDF."
+      }
+    ]
+  },
+  "Projects/weather-app.md": {
+    "note": "Projects/weather-app.md",
+    "linked": [
+      {
+        "note": "Home.md",
+        "line": 14,
+        "kind": "wiki",
+        "embed": false,
+        "heading": null,
+        "block": null,
+        "text": "- [[weather-app]]: a small forecast web app."
+      }
+    ],
+    "unlinked": []
+  }
+}

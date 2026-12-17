@@ -69,6 +69,17 @@ def _key_span(note: Note, key: str) -> tuple[int, int, str | None]:
     return start, end, indent
 
 
+def _goes_on(note: Note, end: int) -> bool:
+    """Whether a value goes on past `end`, the lines the parser reads: the next line that is neither blank nor a
+    comment isn't a key, so it continues the value (a string or flow list written over lines, a block scalar, a
+    nested mapping). The parser reads only the first line of these, so editing one would leave the rest behind."""
+    for line in note.lines[end : note.fm_close]:
+        text = line.rstrip("\r\n")
+        if text.strip() and not text.lstrip().startswith("#"):
+            return not FM_KEY.match(text)
+    return False
+
+
 def _render(key: str, value: Value, nl: str, block_indent: str | None) -> list[str]:
     if isinstance(value, list) and block_indent is not None and value:
         items = [f"{block_indent}- {_quote(v) if _needs_quotes(v, False) else v}{nl}" for v in value]
@@ -99,6 +110,11 @@ def edit(note: Note, changes: Mapping[str, Value | None]) -> tuple[list[str], in
     for key, value in changes.items():
         if key in note.fm_keys:
             start, end, indent = _key_span(note, key)
+            if _goes_on(note, end):  # until the parser reads these (live check, Task 3e): refused, never corrupted
+                raise FrontmatterError(
+                    f"Property '{key}' is written over several lines, which the engine can't edit yet without breaking "
+                    "the note: change it in an editor."
+                )
             edits.append((start, end, [] if value is None else _render(key, value, nl, indent)))
         elif value is not None:
             appended += _render(key, value, nl, None)

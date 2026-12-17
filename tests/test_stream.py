@@ -172,6 +172,9 @@ def test_stream_cap_and_shutdown(vault, tokens):
         assert second.status == 503 and json.loads(second.resp.read())["error"] == "busy"
         second.close()
         assert Client(d.urls[0], token).get("/search?q=wal")[0] == 200  # plain requests are unaffected
+        # the search records a `search` event (Task 3g): take it first, or a slow runner can deliver it after the stop
+        # and before the stream ends, where the end is checked (CI, 2026-12-16)
+        assert first.next_kind("search")["data"]["agent"] == "guest"
         started = time.monotonic()
         d.stop()  # ends the open stream rather than waiting for its client
         assert time.monotonic() - started < 5
@@ -244,4 +247,4 @@ def test_a_cancelled_reservation_leaves_no_ticket(vault):
     _, waiting = leases.current()
     assert waiting == []
     with History(vault) as history:
-        assert history.events(kind="wait", limit=1)[0]["detail"]["outcome"] == "left"
+        assert history.events(kinds=["wait"], limit=1)[0]["detail"]["outcome"] == "left"

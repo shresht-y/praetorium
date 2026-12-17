@@ -61,6 +61,14 @@ def test_threads_write_under_their_own_identity(vault):
     assert {v.agent for v in versions if v.op == "append"} == {"Wren", "Finch"}
 
 
+def test_versions_name_the_writers_role(vault):
+    """The reading view (Task 3e) shows who wrote a note by profile, found by name or role as /agents finds it."""
+    with acting_as({"agent": "Wren", "role": "scribe", "session": "s1"}), Api(vault) as api:
+        api.append("Knowledge/SQLite.md", "Gotchas", "- 2026-12-11: a new gotcha.")
+        latest = api.versions("Knowledge/SQLite.md")["versions"][0]
+    assert (latest["agent"], latest["role"], latest["op"]) == ("Wren", "scribe", "append")
+
+
 def test_lease_holder_is_the_request_identity(vault):
     with Api(vault) as api:
         with acting_as({"agent": "Wren", "session": "s1"}):
@@ -137,3 +145,113 @@ def test_graph_nodes_carry_updated_and_tags(vault):
     assert nodes["Knowledge/SQLite.md"]["tags"][:2] == ["knowledge", "database"]
     assert nodes["Loose.md"]["updated"] is None and nodes["Loose.md"]["tags"] == ["inline-tag"]
     assert nodes["Nowhere yet"] == {"path": None, "target": "Nowhere yet"}
+
+
+def test_render_read_gives_properties_outline_and_resolved_links(vault):
+    """The hub's reading view (Task 3e) reads a note with `render`: its frontmatter in file order, the summary
+    tier's outline and every target written in it mapped to the path it resolves to, so the browser can draw the
+    links as Obsidian does without a copy of the resolver."""
+    (vault / "Attachments").mkdir()
+    (vault / "Attachments" / "diagram.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    note = vault / "Knowledge" / "Render.md"
+    note.write_text(
+        '---\ntags: [a, b]\nowner: "[[demo-app]]"\nzeta: last\n---\n# Render\n\n## Links\n'
+        "See [[SQLite#Gotchas]], [[Home|the catalog]], [[Nowhere yet]], [[#Embeds]] and "
+        "[demo](../Projects/demo-app.md).\n\n## Embeds\n![[diagram.png]]\n![[SQLite#^b-bm25]]\n",
+        encoding="utf-8",
+    )
+    with Api(vault) as api:
+        summary = api.read("Render", tier="summary")
+        full = api.read("Render", tier="full")
+        rendered = api.read("Render", tier="full", render=True)
+        section = api.read("Render#Embeds", render=True)
+    assert set(full) == {"note", "hash", "tokens", "text", "tier", "lease"}  # without render, unchanged
+    assert rendered["text"] == full["text"] and rendered["tier"] == "full"
+    assert list(rendered["properties"]) == ["tags", "owner", "zeta"]
+    assert rendered["properties"]["tags"] == ["a", "b"] and rendered["properties"]["owner"] == "[[demo-app]]"
+    assert rendered["outline"] == summary["outline"]  # the same token costs as `read --tier summary`
+    assert rendered["resolved"] == {
+        "demo-app": "Projects/demo-app.md",  # a wikilink in a property
+        "SQLite": "Knowledge/SQLite.md",
+        "Home": "Home.md",
+        "Nowhere yet": None,
+        "": "Knowledge/Render.md",  # [[#Embeds]]: the note itself
+        "../Projects/demo-app.md": "Projects/demo-app.md",  # a markdown link, relative to the note's folder
+        "diagram.png": "Attachments/diagram.png",  # an attachment
+    }
+    # a section read with render resolves the whole note's links, for a section embedded elsewhere
+    assert section["tier"] == "section" and section["resolved"] == rendered["resolved"]
+
+
+def test_graph_nodes_carry_aliases(vault):
+    """The quick switcher (Task 3e) finds notes by alias from `/graph`; a note without aliases has an empty list."""
+    with Api(vault) as api:
+        nodes = {n["path"]: n for n in api.graph()["nodes"] if n["path"]}
+    assert nodes["Knowledge/SQLite.md"]["aliases"] == ["sqlite3", "FTS5"]
+    assert nodes["Projects/demo-app.md"]["aliases"] == ["demo"] and nodes["Home.md"]["aliases"] == []
+
+
+def test_3h_graph_nodes_say_whether_their_status_is_active(vault):
+    """The live graph draws a note whose status isn't one of the schema's active statuses (superseded, archived)
+    dimmer (Task 3h): `/graph` says so with `active`, by the rule `/agents` uses for profiles. A note with no status,
+    or a blank one, is active; unresolved targets stay bare."""
+    (vault / "Old.md").write_text("---\nstatus: superseded\n---\nReplaced by [[Home]].\n", encoding="utf-8")
+    (vault / "Blank.md").write_text("---\nstatus: ' '\n---\nNo status to speak of. [[Nowhere yet]]\n", encoding="utf-8")
+    with Api(vault) as api:
+        nodes = {n["path"] or n["target"]: n for n in api.graph()["nodes"]}
+    assert nodes["Old.md"]["active"] is False and nodes["Old.md"]["status"] == "superseded"
+    assert nodes["Blank.md"]["active"] is True
+    assert nodes["Home.md"]["active"] is True
+    assert "active" not in nodes["Nowhere yet"]
+
+
+def test_3h_graph_active_follows_the_schemas_active_statuses(vault):
+    """A vault that counts `draft` as active too: a draft note is drawn at full strength."""
+    schema = vault / ".praetorium" / "schema.toml"  # a vault table replaces the default one whole
+    schema.parent.mkdir(exist_ok=True)
+    schema.write_text(
+        '[vault]\nskip_dirs = ["Templates", ".obsidian", ".praetorium", ".git", ".trash"]\n'
+        'active_statuses = ["active", "draft"]\ndrafts_folder = "Inbox/drafts"\n',
+        encoding="utf-8",
+    )
+    (vault / "Draft.md").write_text("---\nstatus: draft\n---\nStill being written.\n", encoding="utf-8")
+    with Api(vault) as api:
+        nodes = {n["path"]: n for n in api.graph()["nodes"] if n["path"]}
+    assert nodes["Draft.md"]["active"] is True
+
+
+def test_l4_search_graph_and_agents_agree_on_a_note_with_no_status(vault):
+    """In a vault whose `active_statuses` leave `active` out, a note with no status isn't active anywhere: search
+    leaves it out by default, `/graph` draws it dimmer, and `/agents` counts such a profile retired. A blank status is
+    no status (audit 3h L4)."""
+    schema = vault / ".praetorium" / "schema.toml"
+    schema.parent.mkdir(exist_ok=True)
+    schema.write_text(
+        '[vault]\nskip_dirs = ["Templates", ".obsidian", ".praetorium", ".git", ".trash"]\n'
+        'active_statuses = ["current"]\ndrafts_folder = "Inbox/drafts"\n',
+        encoding="utf-8",
+    )
+    (vault / "Bare.md").write_text("Quokka notes with no status.\n", encoding="utf-8")
+    (vault / "Blank.md").write_text("---\nstatus: ' '\n---\nQuokka notes with a blank status.\n", encoding="utf-8")
+    (vault / "Now.md").write_text("---\nstatus: current\n---\nQuokka notes in use.\n", encoding="utf-8")
+    (vault / "Agents").mkdir(exist_ok=True)
+    (vault / "Agents" / "Wren.md").write_text("---\ntype: agent\nrole: research\n---\n## Summary\n", encoding="utf-8")
+    with Api(vault) as api:
+        nodes = {n["path"]: n for n in api.graph()["nodes"] if n["path"]}
+        found = {r["note"] for r in api.search("quokka", unit="note")["results"]}
+        every = {r["note"] for r in api.search("quokka", unit="note", include_all=True)["results"]}
+        profiles = {p["name"]: p["active"] for p in api.agents()["profiles"]}
+    assert (nodes["Bare.md"]["active"], nodes["Blank.md"]["active"], nodes["Now.md"]["active"]) == (False, False, True)
+    assert found == {"Now.md"}
+    assert every == {"Bare.md", "Blank.md", "Now.md"}
+    assert profiles["Wren"] is False
+
+
+def test_l4_a_note_with_no_status_is_active_by_default(vault):
+    """The default schema lists `active`: a note with no status, or a blank one, is found and drawn in full."""
+    (vault / "Blank.md").write_text("---\nstatus: ' '\n---\nQuokka notes with a blank status.\n", encoding="utf-8")
+    with Api(vault) as api:
+        nodes = {n["path"]: n for n in api.graph()["nodes"] if n["path"]}
+        found = {r["note"] for r in api.search("quokka", unit="note")["results"]}
+    assert nodes["Blank.md"]["active"] is True
+    assert found == {"Blank.md"}

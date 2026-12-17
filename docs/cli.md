@@ -86,7 +86,7 @@ around the next, in that order, but needn't be its direct parent.
 
   A query with only note filters lists the matching notes, newest first. A query with regexes or scopes but no
   words checks every unit of the matching notes, newest note first. Bad syntax exits with code 1 and says what to
-  fix.
+  fix. Over HTTP, the error also says where (`position`, `length`; [HTTP API](http-api.md)).
 
 **P1** `read <note>[#heading] [--tier summary|section|full] [--json]`
 - `summary` is the default without a heading: type, status, updated, token cost, summary, aliases, outgoing links,
@@ -109,6 +109,8 @@ around the next, in that order, but needn't be its direct parent.
 
 **P2** `backlinks <note> [--unlinked] [--json]`
 - Every link to the note from another note (frontmatter links included), with the block around it.
+- On a [source](schema.md#sources), these are the bullets that cite it (`Source: [[<date> <title>]]`, by name or
+  path, with or without an alias), each with its whole bullet, a superseded one included: what was learned from it.
 - `--unlinked` adds blocks that name the note's title or an alias outside a link, as Obsidian's unlinked mentions.
 
 Phase 2, later:
@@ -184,8 +186,15 @@ event; Phase 4's review queue reads it.
 **P2** `set-props <note> key=value… [--unset KEY]… [--if-match HASH]`
 - Changes frontmatter keys, editing only their lines; every other byte, comments included, stays as it was.
 - `key=[a, b]` is a list; a key written as a block list stays a block list. New keys go at the end.
-- `id` and `updated` are the engine's and can't be set. Schema checks apply: a `summary` over the limit, or a
-  `type` whose folders don't include the note's, is refused.
+- A key whose value is written over several lines (a string or `[ … ]` list continued on the next lines, a `>` or `|`
+  block, a nested mapping) is refused, code 2, nothing written: the engine reads only its first line, so rewriting it
+  would leave the rest behind and break the frontmatter. Change it in an editor (Task 3e; reading those forms is
+  issue #50). The note's other keys can still be set.
+- `id` and `updated` are the engine's and can't be set. Schema checks apply: a `summary` over the limit, a
+  `type` whose folders don't include the note's, or a value a [property rule](schema.md#property-rules) refuses is
+  refused.
+- A type with `editable_props` limits the keys it may change (code 2 otherwise): on a source, only `status`
+  ([schema](schema.md#fixed-bodies)).
 
 **P2** `create --type T --title "…" [--folder F] [--prop key=value]… [--body TEXT | --stdin] [--shared-name]`
 - Writes `<folder>/<title>.md`. The folder is the type's only folder, or `--folder` when the type allows several
@@ -197,13 +206,20 @@ event; Phase 4's review queue reads it.
   body instead.
 - **P2** Each bullet in the body gets a block ID, as `append` gives one. A bullet that has one keeps it; a nested
   item gets none, as with `migrate block-ids`.
-- Sets a new `id` (`n-` and 8 hex digits), `type`, `status: active`, `created` and `updated`. Needs a `summary`.
-- Refused if the note exists, the title holds `\ / : * ? " < > | # ^ [ ]` or starts with `.`, or the schema fails.
+- Sets a new `id` (`n-` and 8 hex digits), `type`, `status: active`, `created` and `updated`. Needs a `summary`,
+  and the type's `required` properties, with values its [property rules](schema.md#property-rules) accept.
+- A type whose body is fixed once created (`source`) needs the body now, `--body` or `--stdin` (code 2 otherwise);
+  after that, `append`, `supersede` and `write` to it are refused with code 2 ([schema](schema.md#fixed-bodies)).
+- Refused if `type` is given with `--prop` (use `--type`), if the note exists, the title holds
+  `\ / : * ? " < > | # ^ [ ]` or starts with `.`, or the schema fails.
 - **P2** Refused (code 2) if another note already has the title as its name; see [Shared names](#shared-names).
 
 **P2** `draft --type T --title "…" [--prop key=value]… [--body TEXT | --stdin] [--shared-name]`
-- Like `create`, but in the drafts folder (`Inbox/drafts` by default), with `status: draft`, no summary needed, and
-  no folder rule. A person promotes it. A name another note has is refused as for `create`.
+- Like `create`, but in the drafts folder (`Inbox/drafts` by default), with `status: draft`, no summary or other
+  required property needed (values given are still checked; a type whose body is fixed, `source`, needs its required
+  properties anyway), and no folder rule. A person promotes it with `rename`, which is refused (code 2) while a
+  required property is missing ([schema](schema.md#drafts-and-required-properties)). A name another note has is
+  refused as for `create`.
 
 **P2** `write <note>#<heading> --if-match HASH (--body TEXT | --stdin)`
 - Replaces everything under the heading, subsections included; the heading line stays.
@@ -328,12 +344,20 @@ A lease says "I am editing this; wait for me" (PLAN.md, "Leases"; the code is `s
 
 ## History
 **P2** `versions <note> [--limit 20] [--show HASH]`
-- The note's versions, newest first: time, operation, hash, agent, session and the review flag. A `baseline`
-  version records the text the engine found before its first write, or after an edit made outside it.
+- The note's versions, newest first: revision, time, operation, hash, agent, session and the review flag. A
+  `baseline` version records the text the engine found before its first write, or after an edit made outside it.
+- The revision (`r12` in the text, `revision` with `--json`) is the version's place in the note's whole history,
+  1 for the first version stored, counted across renames and over every version, not only those listed. (Task 3g)
 - `--show HASH` prints the note's text at that version.
 
-**P2** `events [--agent A] [--note N] [--kind K] [--since ISO-TIME] [--limit 50]`
+**P2** `events [--agent A] [--note N] [--kind K[,K…]] [--since ISO-TIME] [--until ISO-TIME] [--before SEQ] [--limit 50]`
 - Recent events, newest first ([events](events.md)). With `--json`, each carries its `seq`.
+- `--agent` matches in any letter case (`łukasz` finds `Łukasz`). `--kind` takes one kind or several,
+  comma-separated (`append,supersede`).
+- `--since` (included) and `--until` (not included) are ISO times: a time with an offset is converted to UTC, one
+  without is taken as UTC, and a date alone is its midnight. Anything else is a usage error (exit 1). (Task 3g)
+- `--before SEQ` lists only events older than that one: the next page back, after the oldest `seq` shown.
+- `--limit` is 1 to 5000 and `--before` at least 1, with or without an engine; anything else is a usage error.
 
 ## Eval
 **P2** `eval <cases.toml> [--vault PATH] [--json]`

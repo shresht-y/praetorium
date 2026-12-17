@@ -56,6 +56,20 @@ def test_set_props_refuses_engine_keys_and_schema_breaks(vault, store):
     assert events(vault)[-1]["kind"] == "refused"
 
 
+def test_live_check_set_props_refuses_a_value_over_several_lines_and_writes_nothing(vault, store):
+    # the live check found real summaries quoted over several lines: rewriting only the first line corrupted the note
+    path = vault / "Knowledge" / "SQLite.md"
+    one_line = "summary: SQLite lessons: WAL mode, busy timeouts, FTS5 ranking and Windows file locking.\n"
+    two_lines = 'summary: "SQLite lessons: WAL mode, busy timeouts,\n  FTS5 ranking and Windows file locking."\n'
+    path.write_bytes(read(path).replace(one_line, two_lines).encode())
+    before = path.read_bytes()
+    with pytest.raises(WriteRefused, match="'summary' is written over several lines"):
+        store.set_props("SQLite", {"summary": "SQLite lessons."}, today=TODAY)
+    assert path.read_bytes() == before and events(vault)[-1]["kind"] == "refused"
+    store.set_props("SQLite", {"status": "archived"}, today=TODAY)  # the note's other keys can still be set
+    assert two_lines in read(path) and "status: archived" in read(path)
+
+
 def test_existing_violations_do_not_block_other_writes(vault, store):
     path = vault / "Knowledge" / "Legacy.md"
     path.write_text(

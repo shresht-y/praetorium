@@ -135,3 +135,32 @@ def test_l2_a_leading_slash_without_a_closing_one_is_a_word():
 def test_l3_note_filters_inside_scopes_fail_at_parse_time():
     with pytest.raises(QueryError, match="can't go inside"):
         parse_query("line:(path:x)")
+
+
+# --- where a query error is (Task 3f: the search screen underlines it) -----------------------------------------
+@pytest.mark.parametrize(
+    ("query", "underlined"),
+    [
+        ("wal )", ")"),
+        ("wal OR", "OR"),
+        ("OR wal", "OR"),
+        ("the OR wal", "OR"),  # only a stopword on one side
+        ("wal OR the", "OR"),
+        ("wal ()", "()"),
+        ("wal ( )", "( )"),
+        ("wal (busy", "("),
+        ('wal "busy timeout', '"busy timeout'),
+        ("wal [aliases", "[aliases"),
+        ("wal line: x", "line:"),
+        ("wal type:", "type:"),
+        ("line:(busy type:x)", "type:x"),
+        ("line:(busy [p:v])", "[p:v]"),
+        ("wal /a(/", "/a(/"),
+    ],
+)
+def test_every_query_error_says_where_it_is(query, underlined):
+    with pytest.raises(QueryError) as caught:
+        parse_query(query)
+    err = caught.value
+    assert err.position is not None
+    assert query[err.position - 1 : err.position - 1 + err.length] == underlined

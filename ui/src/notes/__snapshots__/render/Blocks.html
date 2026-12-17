@@ -1,0 +1,54 @@
+<h1 data-heading="Blocks" data-line="7">Blocks</h1>
+<h2 data-heading="Tags" data-line="9">Tags</h2>
+<p>Inline tags: <span class="tag" data-tag="alpha">#alpha</span>, <span class="tag" data-tag="nested/tag">#nested/tag</span> and <span class="tag" data-tag="with-dash">#with-dash</span>. Not tags: #123, issue#4, a <a class="internal-link" href="/app/notes/Links.md#Wikilinks" data-note="Links.md" data-anchor="Wikilinks">Links &gt; Wikilinks</a> heading.</p>
+<h2 data-heading="Highlights and comments" data-line="12">Highlights and comments</h2>
+<p>This is <mark>highlighted</mark>, <s>struck</s> and  visible.</p>
+<p>After the comment.</p>
+<p>An HTML comment  in a line, and markers of a generated list:</p>
+<ul>
+<li>Generated item</li>
+</ul>
+<p>After the HTML comments.</p>
+<h2 data-heading="Block IDs" data-line="33">Block IDs</h2>
+<p data-block="own-line">A paragraph named by an ID on its own line.</p>
+<table data-block="the-table">
+<thead>
+<tr>
+<th>Name</th>
+<th>Link</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>one</td>
+<td><a class="internal-link" href="/app/notes/Folder/Target.md" data-note="Folder/Target.md">aliased in a table</a></td>
+</tr>
+<tr>
+<td>two</td>
+<td>plain</td>
+</tr>
+</tbody>
+</table>
+<h2 data-heading="Tasks" data-line="44">Tasks</h2>
+<ul>
+<li class="task-list-item" data-task=" "><input type="checkbox" class="task-checkbox" disabled="" data-task=" " aria-label="To do"> To do</li>
+<li class="task-list-item" data-task="x"><input type="checkbox" class="task-checkbox" disabled="" checked="" data-task="x" aria-label="Done"> Done</li>
+<li class="task-list-item" data-task="-"><input type="checkbox" class="task-checkbox" disabled="" checked="" data-task="-" aria-label="Done"> Cancelled</li>
+<li>Not a task</li>
+</ul>
+<h2 data-heading="Footnotes" data-line="50">Footnotes</h2>
+<p>A claim with a footnote.<sup class="footnote-ref"><a href="#fn-n18gy6pq-1" id="fnref-n18gy6pq-1">[1]</a></sup></p>
+<h2 data-heading="Code" data-line="55">Code</h2>
+<div class="code-block" data-lang="python"><div class="code-toolbar"><span class="code-lang">python</span><button type="button" class="code-action" data-action="wrap" aria-pressed="false">Wrap</button><button type="button" class="code-action" data-action="copy">Copy</button></div><pre><code class="language-python"><span class="line">def hello():</span>
+<span class="line">    return "[[not a link]] #not-a-tag"</span></code></pre></div>
+<div class="code-block" data-lang="mermaid"><div class="code-toolbar"><span class="code-lang">mermaid</span><button type="button" class="code-action" data-action="wrap" aria-pressed="false">Wrap</button><button type="button" class="code-action" data-action="copy">Copy</button></div><pre><code class="language-mermaid"><span class="line">graph LR; A --&gt; B</span></code></pre></div>
+<div class="code-block" data-lang=""><pre><code><span class="line">indented code</span></code></pre></div>
+<p>Line one<br>
+line two, after a single line break.</p>
+<hr class="footnotes-sep">
+<section class="footnotes">
+<ol class="footnotes-list">
+<li id="fn-n18gy6pq-1" class="footnote-item"><p>The footnote's text. <a href="#fnref-n18gy6pq-1" class="footnote-backref">↩︎</a></p>
+</li>
+</ol>
+</section>
