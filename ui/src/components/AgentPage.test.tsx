@@ -110,7 +110,11 @@ describe("an agent's page", () => {
     expect(
       within(edits)
         .getAllByRole("listitem")
-        .map((li) => li.textContent.replace(/^[^A-Z]+/u, "")),
+        // the text after the time: an edit from before midnight shows its date, "Dec 16 …", which a pattern for a
+        // bare clock time missed (failed from 00:00 to 01:07 each day)
+        .map((li) =>
+          li.textContent.slice(li.querySelector("time")?.textContent.length),
+        ),
     ).toEqual(["Bullet addedSQLite › Gotchas", "Revision savedHub"]);
     events.push(vaultEvent(9, "finch", "create", { note: "Knowledge/New.md" }));
     expect(within(edits).getAllByRole("listitem")[0]?.textContent).toContain(
@@ -257,12 +261,18 @@ describe("an agent's page", () => {
     const engine = fakeEngine(true);
     engine.events = [vaultEvent(1, "Finch", "read", { ageS: 10 })];
     const { events } = open("/app/agents/Finch");
-    const sessions = await screen.findByRole("region", { name: "Recent sessions" });
+    const sessions = await screen.findByRole("region", {
+      name: "Recent sessions",
+    });
     expect(sessions.textContent).toContain("1 events");
     events.push(vaultEvent(2, "Finch", "read", { note: "Home.md" }));
     expect(sessions.textContent).toContain("2 events");
     for (let batch = 0; batch < FEED_SIZE / 100; batch += 1)
-      events.push(...Array.from({ length: 100 }, (_, i) => vaultEvent(3 + batch * 100 + i, "Iris", "read")));
+      events.push(
+        ...Array.from({ length: 100 }, (_, i) =>
+          vaultEvent(3 + batch * 100 + i, "Iris", "read"),
+        ),
+      );
     expect(sessions.textContent).toContain("2 events");
   });
 

@@ -453,8 +453,15 @@ run alongside Phases 3–5, once Phase 2 is done.
        loaded on the first drag); hover focus; folder regions as a soft density tint with names placed clear of
        notes on screen; memory strength (brightness from links, `active` on `GET /graph` by one active-status rule
        shared with search and `/agents`). Watched live through a real legion run on a copy of the real vault.
-     - **3i, Sources** (issue #30) and **3j, `read --active` and the current-state toggle** (issue #31), from
-       "Sources, lint and current state".
+     - **3i, Sources** (issue #30, built 2026-12-17), from "Sources, lint and current state": a `source` type in
+       `Sources/` whose body is fixed once created (only `status` may change, by `editable_props`), required
+       properties and value rules for `url`, `kind` and `retrieved`, cited from other notes' bullets as
+       `Source: [[<date> <title>]]` so its backlinks show what was learned from it; a card in the reading view (kind,
+       retrieved date, link). It also built the generic property-rules framework (`required`, `[types.<type>.props]`
+       with `format` and `one_of`; owner decision 2026-12-16) that 3k extends, and promotion out of the drafts folder
+       now requires a type's required properties (owner decision 2026-12-17). Skipping sources in vault recall is
+       to be benchmarked (#58).
+     - **3j, `read --active` and the current-state toggle** (issue #31), from "Sources, lint and current state".
      - **3k, property rules in the schema** (issue #40; added 2026-12-08, owner decision during 3b): writes check
        property values, agent profiles first.
      - **3l, Settings › Appearance: presets, a palette builder and motion settings** (issue #45; added 2026-12-09,

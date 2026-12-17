@@ -141,6 +141,7 @@ def new_note_id() -> str:
 
 
 Scopes = Callable[[Note], list[Scope]]
+Guard = Callable[[Note], None]  # a type's own rule for one write: raises WriteRefused, or returns
 
 
 class Store:
@@ -163,13 +164,19 @@ class Store:
         if_match: str | None,
         scopes: Scopes | None = None,
         ticket: int | None = None,
+        *,
+        guard: Guard | None = None,
     ) -> Note:
         """Re-read the note under the vault lock; refuse it if it changed since the caller's read, or if someone
-        else holds a lease on `scopes(note)` or queued for one before the caller's `ticket`."""
+        else holds a lease on `scopes(note)` or queued for one before the caller's `ticket`. `guard` holds the
+        note's type's own rules for this write (a fixed body, `editable_props`): checked first, since no new read and
+        no wait for a lease can make the write allowed (audit 3i M2)."""
         self.index.sync()  # cheap: _op refreshed before taking the lock; this picks up commits since then
         path = self.index.resolve(ref)
         fresh = parse_note(path, read_text(self.vault / path))
         self._report_outside(path, fresh.hash)
+        if guard is not None:
+            guard(fresh)
         if if_match and fresh.hash != if_match:
             raise WriteRefused(
                 f"{path} changed since you read it (hash {fresh.hash}, you had {if_match}). Read it again, then retry."
@@ -253,6 +260,8 @@ class Store:
         """Check, write, version, reindex and log one note. Runs under the vault lock."""
         path = path or (before.path if before else "")
         after = parse_note(path, new_text)
+        if before is not None and self.schema.fixed_body(before.prop("type")) and _body(before) != _body(after):
+            raise WriteRefused(self._fixed_body_message(before, op))  # whatever the operation (Task 3i)
         self._check(before, after, drafts_ok)
         target = self.vault / path
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -276,6 +285,48 @@ class Store:
                 review=review,
                 **detail,
             )
+
+    def _body_guard(self, op: str) -> Guard:
+        """Refuses `op`, a write that changes the body, on a note whose type fixes it."""
+
+        def guard(note: Note) -> None:
+            if self.schema.fixed_body(note.prop("type")):
+                raise WriteRefused(self._fixed_body_message(note, op))
+
+        return guard
+
+    def _props_guard(self, changes: dict[str, Value | None]) -> Guard:
+        """Refuses a set-props that changes a property its note's type doesn't let it change (`editable_props`)."""
+
+        def guard(note: Note) -> None:
+            note_type = note.prop("type")
+            editable = self.schema.editable_props(note_type)
+            fixed = sorted(k for k in changes if editable is not None and k not in editable)
+            if not fixed:
+                return
+            may = f"may change only its {', '.join(editable)}" if editable else "can't change any of its properties"
+            raise WriteRefused(
+                f"{note.path} is a '{note_type}' note: set-props {may}, not {', '.join(fixed)}. "
+                f"Create a new {note_type} if this one is wrong."
+            )
+
+        return guard
+
+    def _guard_now(self, ref: str, guard: Guard) -> None:
+        """At the start of an operation, under the lock: the type's rules on the note as indexed, so they answer
+        before the operation's other checks. `_locked_note` checks again on the note as it is on disk."""
+        with suppress(LookupError):  # the operation reports a note it can't find itself
+            guard(self.index.note(self.index.resolve(ref)))
+
+    def _fixed_body_message(self, note: Note, op: str) -> str:
+        note_type = note.prop("type")
+        editable = self.schema.editable_props(note_type)
+        props = f" Only its properties change, with set-props: {', '.join(editable)}." if editable else ""
+        return (
+            f"{note.path} is a '{note_type}' note, and its body is fixed once created, so {op} can't change it. "
+            f"Cite it from another note's bullet instead (Source: [[{note.title}]]), or create a new {note_type}."
+            f"{props}"
+        )
 
     def _refuse(self, op: str, ref: str, exc: Exception, cause: str = "check") -> None:
         extra = {"rewritten": exc.rewritten} if isinstance(exc, StoppedPartway) else {}
@@ -338,13 +389,17 @@ class Store:
         has to be created)."""
         today = today or date.today().isoformat()
 
+        guard = self._body_guard("append")
+
         def scopes(note: Note) -> list[Scope]:
+            guard(note)  # refused before any wait in the queue (audit 3i M2)
             sec = note.section(section)
             return [scope_of(note, sec) if sec else scope_for(note)]
 
         with self._op("append", ref, scopes, wait) as ticket:
+            self._guard_now(ref, guard)
             text = check_bullet(bullet, self.schema, dated=False)
-            note = self._locked_note(ref, if_match, scopes, ticket)
+            note = self._locked_note(ref, if_match, scopes, ticket, guard=guard)
             if self.schema.dated_bullets(note.prop("type")):  # not a profile's duties, or a catalog's links
                 check_bullet(text, self.schema)
             taken = {b.block_id.lower() for b in note.blocks if b.block_id}
@@ -412,16 +467,20 @@ class Store:
         today = today or date.today().isoformat()
         marker = self.schema.superseded_marker
 
+        guard = self._body_guard("supersede")
+
         def scopes(note: Note) -> list[Scope]:
+            guard(note)  # refused before any wait in the queue (audit 3i M2)
             return [scope_of(note, note.section_at(_one_bullet(note, match).start))]
 
         with self._op("supersede", ref, scopes, wait) as ticket:
+            self._guard_now(ref, guard)
             now_true = now_true.strip()
             if not now_true or "\n" in now_true:
                 raise WriteRefused("Say in one line what is true now.")
             if not match.strip():
                 raise WriteRefused("--match needs some text from the bullet to supersede.")
-            note = self._locked_note(ref, if_match, scopes, ticket)
+            note = self._locked_note(ref, if_match, scopes, ticket, guard=guard)
             block = _one_bullet(note, match)
             if marker in block.text.split("\n")[0]:
                 raise WriteRefused(f"That bullet (line {block.start + 1}) is already superseded.")
@@ -455,16 +514,20 @@ class Store:
         Its lease scope is the frontmatter, which only a lease on the whole note contains."""
         today = today or date.today().isoformat()
 
+        guard = self._props_guard(changes)
+
         def scopes(note: Note) -> list[Scope]:
+            guard(note)  # refused before any wait in the queue (audit 3i M2)
             return [frontmatter_scope(note)]
 
         with self._op("set-props", ref, scopes, wait) as ticket:
+            self._guard_now(ref, guard)
             if not changes:
                 raise WriteRefused("Give at least one key=value to set.")
             protected = [k for k in changes if k in PROTECTED_PROPS]
             if protected:
                 raise WriteRefused(f"{', '.join(protected)} can't be set by hand; the engine manages them.")
-            note = self._locked_note(ref, if_match, scopes, ticket)
+            note = self._locked_note(ref, if_match, scopes, ticket, guard=guard)
             lines, first = frontmatter.edit(note, {**changes, "updated": today})
             return self._finish(note, "".join(lines), "set-props", "", first + 1, props=dict(changes))
 
@@ -540,8 +603,15 @@ class Store:
             protected = [k for k in props if k in PROTECTED_PROPS]
             if protected:
                 raise WriteRefused(f"{', '.join(protected)} can't be set by hand; the engine manages them.")
+            if "type" in props:  # it would override --type, and the checks made for it (audit 3i L1)
+                raise WriteRefused("Give the note's type with --type, not as a property.")
             if not draft and not str(props.get("summary", "")).strip():
                 raise WriteRefused("A new note needs a summary (--prop summary=...); drafts may leave it out.")
+            if self.schema.fixed_body(note_type) and not (body or "").strip():
+                raise WriteRefused(
+                    f"A '{note_type}' note's body is fixed once created, so give it now: --body TEXT or --stdin "
+                    "(`body` over HTTP and MCP)."
+                )
             where = self.schema.drafts_folder if draft else self._folder_for(note_type, folder)
             path = f"{where}/{clean}.md" if where else f"{clean}.md"
             self.index.refresh()
@@ -668,10 +738,12 @@ class Store:
         the note leave alone (H2), or the whole note's. `heading` may be a heading path, `Parent#Child`.
         """
         today = today or date.today().isoformat()
+        guard = self._body_guard("write")
         with self._op("write", ref):
+            self._guard_now(ref, guard)
             if not if_match:
                 raise WriteRefused("write needs --if-match HASH from your last read of the section.")
-            note = self._locked_note(ref, None)
+            note = self._locked_note(ref, None, guard=guard)
             sec = note.section(heading)
             if sec is None:
                 have = ", ".join(s.heading for s in note.sections if s.level) or "none"
@@ -788,7 +860,9 @@ class Store:
             # the move, then the moved note's own links (adjusted to its new place, or qualified): every note is
             # checked before anything moves (audit 2g, L1)
             unchanged = parse_note(plan.new, before.text)
-            self._check(before, unchanged)
+            # drafts are let off only in the drafts folder: a note leaving it must now keep every rule, such as its
+            # required properties, while a move within it stays a draft's (audit 3i M3)
+            self._check(before, unchanged, drafts_ok=True)
             self._check_rewrite(unchanged, moved, shown=old)
             afters = [parse_note(note.path, plan.rewrites[note.path]) for note in originals]
             for prior, after in zip(originals, afters, strict=True):
@@ -855,6 +929,11 @@ class Store:
                     "back), then try again."
                 )
             return RenameResult(old, plan.new, moved.hash, written, plan.link_count, plan.shared_with)
+
+
+def _body(note: Note) -> str:
+    """A note's text after its frontmatter."""
+    return "".join(note.lines[note.body_start :])
 
 
 def _on_disk(path: Path) -> str | None:

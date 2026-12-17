@@ -323,7 +323,10 @@
   border-inline-start-color: var(--color-accent);
 }
 
-.markdown .callout[data-callout-kind="abstract"] > .callout-title > .callout-icon,
+.markdown
+  .callout[data-callout-kind="abstract"]
+  > .callout-title
+  > .callout-icon,
 .markdown .callout[data-callout-kind="tip"] > .callout-title > .callout-icon {
   background: var(--color-accent);
 }
@@ -332,7 +335,10 @@
   border-inline-start-color: var(--color-ok);
 }
 
-.markdown .callout[data-callout-kind="success"] > .callout-title > .callout-icon {
+.markdown
+  .callout[data-callout-kind="success"]
+  > .callout-title
+  > .callout-icon {
   background: var(--color-ok);
 }
 
@@ -341,8 +347,14 @@
   border-inline-start-color: var(--color-warn);
 }
 
-.markdown .callout[data-callout-kind="question"] > .callout-title > .callout-icon,
-.markdown .callout[data-callout-kind="warning"] > .callout-title > .callout-icon {
+.markdown
+  .callout[data-callout-kind="question"]
+  > .callout-title
+  > .callout-icon,
+.markdown
+  .callout[data-callout-kind="warning"]
+  > .callout-title
+  > .callout-icon {
   background: var(--color-warn);
 }
 
@@ -352,7 +364,10 @@
   border-inline-start-color: var(--color-error);
 }
 
-.markdown .callout[data-callout-kind="failure"] > .callout-title > .callout-icon,
+.markdown
+  .callout[data-callout-kind="failure"]
+  > .callout-title
+  > .callout-icon,
 .markdown .callout[data-callout-kind="danger"] > .callout-title > .callout-icon,
 .markdown .callout[data-callout-kind="bug"] > .callout-title > .callout-icon {
   background: var(--color-error);
@@ -362,7 +377,10 @@
   border-inline-start-color: var(--color-group-5);
 }
 
-.markdown .callout[data-callout-kind="example"] > .callout-title > .callout-icon {
+.markdown
+  .callout[data-callout-kind="example"]
+  > .callout-title
+  > .callout-icon {
   background: var(--color-group-5);
 }
 
@@ -505,6 +523,40 @@
   }
 }
 
+/* a source's card (Task 3i): its kind, when it was retrieved, and its link */
+.markdown .source-card {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--color-border);
+  border-inline-start: 3px solid var(--color-accent);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-raised);
+  font-size: var(--text-sm);
+}
+
+.markdown .source-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  align-items: center;
+  margin: 0;
+  color: var(--color-text-muted);
+}
+
+.markdown .source-kind {
+  display: inline-flex;
+  gap: var(--space-1);
+  align-items: center;
+  color: var(--color-accent);
+  font-weight: 600;
+}
+
+.markdown .source-link {
+  overflow-wrap: anywhere;
+}
+
 /* a note's properties (read-only), and who wrote it */
 .markdown .note-properties {
   margin: 0 0 var(--space-5);
@@ -589,7 +641,9 @@
   overflow-y: auto;
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-md);
-  background: var(--color-bg); /* the ground: its links, tags and text are the checked pairs */
+  background: var(
+    --color-bg
+  ); /* the ground: its links, tags and text are the checked pairs */
   box-shadow: 0 8px 32px var(--color-scrim);
   font-size: var(--text-sm);
 }

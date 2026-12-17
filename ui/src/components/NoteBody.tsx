@@ -5,6 +5,7 @@
 //   engine and kept current as it changes, to a depth of 5. A note embedded inside itself is shown once, with a
 //   notice; deeper than 5, the embed stays a link.
 // - Code blocks are coloured once Shiki has loaded (notes/highlight.ts); their Copy and Wrap buttons work here.
+// - A source shows its kind, retrieved date and link first (SourceCard.tsx, Task 3i).
 // - The note's properties come first, read-only, with the agents who wrote it (NoteProperties.tsx).
 // - Resting the pointer on a link to a note shows that note (or its section) in a preview, with a mouse or trackpad
 //   only; the preview stays while the pointer is on it, and Escape closes it.
@@ -45,6 +46,7 @@ import { noteVersions } from "../notes/reader.ts";
 import { SHAPE_KINDS, useSettledChange } from "../notes/settled.ts";
 import { titleOfPath } from "../notes/tree.ts";
 import { NoteProperties } from "./NoteProperties.tsx";
+import { SourceCard } from "./SourceCard.tsx";
 
 export const MAX_EMBED_DEPTH = 5; // as Obsidian: deeper embeds stay links
 
@@ -115,6 +117,7 @@ export function NoteBody({ note }: { note: NoteRendered }) {
       {...hover.handlers}
     >
       <p className="visually-hidden note-announce" role="status" />
+      <SourceCard note={note} />
       <NoteProperties note={note} />
       <EmbedCache value={embeds}>
         <Drawn value={drawn}>

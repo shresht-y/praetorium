@@ -713,6 +713,66 @@ describe("the Notes screen", () => {
     expect(currentNote()).toBe("20-Reference/Patterns/Retry backoff.md");
   });
 
+  test("Task 3i: a source shows its kind, date and link above its properties; its backlinks are the bullets citing it", async () => {
+    const path = "Sources/2026-12-16 LLM Wiki.md";
+    const engine = vault();
+    engine.graph = { ...VAULT, nodes: [...VAULT.nodes, note(path)] };
+    engine.notes[path] = {
+      ...renderedNote(
+        path,
+        "# LLM Wiki\n\nThree layers: sources, the wiki and a schema.\n",
+      ),
+      properties: {
+        type: "source",
+        kind: "paper",
+        retrieved: "2026-12-16",
+        url: "https://example.com/llm-wiki",
+        summary: "An idea file for LLM-kept wikis.",
+      },
+    };
+    engine.backlinks[path] = {
+      linked: [
+        {
+          note: "20-Reference/Overview.md",
+          line: 9,
+          kind: "wikilink",
+          embed: false,
+          heading: null,
+          block: null,
+          text: "- 2026-12-16: wikis die of upkeep. Source: [[2026-12-16 LLM Wiki]] ^b-1a2b",
+        },
+      ],
+      unlinked: [],
+    };
+    openAt(path);
+    const user = userEvent.setup();
+    show(<NotesScreen />);
+    const card = await screen.findByRole("region", { name: "Source" });
+    expect(card.querySelector(".source-kind")?.textContent).toBe("Paper");
+    expect(
+      within(card).getByRole("link", { name: "https://example.com/llm-wiki" }),
+    ).toBeDefined();
+    const properties = screen.getByRole("region", { name: "Properties" });
+    expect(
+      card.compareDocumentPosition(properties) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy(); // the card first, then the properties as written
+
+    const side = await screen.findByRole("complementary", {
+      name: "About this note",
+    });
+    await waitFor(() => {
+      expect(
+        within(side).getByRole("heading", { name: /Backlinks/ }).textContent,
+      ).toBe("Backlinks 1");
+    });
+    const citing = within(side).getByRole("link", {
+      name: /wikis die of upkeep\. Source:/,
+    });
+    await user.click(citing);
+    expect(currentNote()).toBe("20-Reference/Overview.md");
+  });
+
   test("the outline: each heading and its cost; a click goes to it", async () => {
     const engine = vault();
     engine.notes["Home.md"] = {
